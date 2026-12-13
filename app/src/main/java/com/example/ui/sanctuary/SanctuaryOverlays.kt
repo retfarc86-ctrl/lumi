@@ -3,31 +3,38 @@ package com.example.ui.sanctuary
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -38,40 +45,49 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Restaurant
 import androidx.compose.material.icons.outlined.SportsEsports
+import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.BubbleChart
+import androidx.compose.material.icons.rounded.Eco
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.LocalFlorist
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Restaurant
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.WbTwilight
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -79,13 +95,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -93,14 +110,23 @@ import com.example.R
 import com.example.data.AuraColor
 import com.example.data.CompanionMood
 import com.example.data.CompanionProfile
+import com.example.data.GrowthStage
+import com.example.data.LumiGesture
 import com.example.data.LumiMindUiState
 import com.example.data.PlayToy
 import com.example.data.SanctuaryMode
 import com.example.data.TimeOfDayPhase
 import com.example.data.TimeOfDayPreference
 import com.example.data.TreatItem
+import com.example.data.VoiceEmotion
+import com.example.data.WeatherAmbience
+import com.example.data.WeatherAmbiencePreference
+import com.example.ui.theme.FrostedGlassSurface
+import com.example.ui.theme.LocalSanctuaryAtmosphere
 import com.example.ui.theme.OrbBluePrimary
+import com.example.ui.theme.SmoothGlassProgressBar
 import com.example.ui.theme.SoftCoralSecondary
+import com.example.ui.theme.lumiPressScale
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -117,13 +143,31 @@ fun TopSanctuaryHud(
     modifier: Modifier = Modifier,
     isCharging: Boolean = false,
     soundEnabled: Boolean = true,
-    onToggleSound: () -> Unit = {}
+    onToggleSound: () -> Unit = {},
+    weatherPreference: WeatherAmbiencePreference = WeatherAmbiencePreference.AUTO,
+    resolvedWeather: WeatherAmbience = WeatherAmbience.CLEAR,
+    onSelectWeather: (WeatherAmbiencePreference) -> Unit = {}
 ) {
+    val atmo = LocalSanctuaryAtmosphere.current
     val effFullness = profile.effectiveFullness()
     val effHappiness = profile.effectiveHappiness()
     val aura = profile.resolvedAura()
+    val stage = profile.growthStage()
     val timeToggleCd = stringResource(R.string.cd_time_of_day)
     val soundToggleCd = stringResource(R.string.cd_sound_toggle)
+    val weatherToggleCd = stringResource(R.string.cd_weather_toggle)
+    val expandHudCd = stringResource(R.string.cd_expand_hud)
+
+    var expanded by remember { mutableStateOf(false) }
+    var weatherTrayOpen by remember { mutableStateOf(false) }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "hudChevron"
+    )
 
     val phaseIcon = when (resolvedPhase) {
         TimeOfDayPhase.MORNING -> Icons.Rounded.WbTwilight
@@ -132,181 +176,385 @@ fun TopSanctuaryHud(
         TimeOfDayPhase.NIGHT -> Icons.Rounded.NightsStay
     }
 
-    Surface(
+    val weatherIcon = weatherIconFor(resolvedWeather)
+
+    val fullnessColor = if (atmo.isDark) Color(0xFF74B8FF) else OrbBluePrimary
+    val happinessColor = if (atmo.isDark) Color(0xFFFF9BB5) else SoftCoralSecondary
+
+    FrostedGlassSurface(
         modifier = modifier
             .statusBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 12.dp)
-            .widthIn(max = 520.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .widthIn(max = 500.dp)
             .fillMaxWidth()
             .testTag("top_sanctuary_hud"),
-        color = MaterialTheme.colorScheme.background.copy(alpha = 0.88f),
-        shape = MaterialTheme.shapes.large,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+        shape = RoundedCornerShape(26.dp)
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 9.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
+                val expandInteraction = remember { MutableInteractionSource() }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable(onClick = onProfileTap)
-                        .padding(vertical = 4.dp)
+                        .lumiPressScale(expandInteraction, pressedScale = 0.97f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .semantics { contentDescription = expandHudCd }
+                        .clickable(
+                            interactionSource = expandInteraction,
+                            indication = ripple(bounded = true),
+                            onClick = { expanded = !expanded }
+                        )
+                        .padding(vertical = 4.dp, horizontal = 2.dp)
                 ) {
+                    // Luminous orb indicator
                     Box(
                         modifier = Modifier
-                            .size(12.dp)
+                            .size(13.dp)
                             .clip(CircleShape)
-                            .background(aura.bodyCore)
+                            .background(
+                                Brush.radialGradient(
+                                    colors = listOf(Color.White, aura.bodyCore, aura.haloGlow)
+                                )
+                            )
                     )
-                    Spacer(Modifier.width(10.dp))
+                    Spacer(Modifier.width(9.dp))
                     Text(
                         text = profile.name,
                         style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = atmo.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(Modifier.width(8.dp))
-                    Surface(
-                        color = if (isCharging) Color(0xFFFFE599).copy(alpha = 0.45f)
-                        else aura.bodyCore.copy(alpha = 0.12f),
-                        shape = RoundedCornerShape(50)
+                    Spacer(Modifier.width(7.dp))
+                    // Subtle mood + charging pill
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(
+                                if (isCharging) Color(0xFFFFD866).copy(alpha = if (atmo.isDark) 0.24f else 0.36f)
+                                else atmo.accentContainer
+                            )
+                            .padding(horizontal = 8.dp, vertical = 2.5.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             if (isCharging) {
                                 Icon(
                                     imageVector = Icons.Rounded.Bolt,
                                     contentDescription = stringResource(R.string.charging_badge),
-                                    tint = Color(0xFFC58A00),
-                                    modifier = Modifier.size(12.dp)
+                                    tint = if (atmo.isDark) Color(0xFFFFDE7A) else Color(0xFFB57C00),
+                                    modifier = Modifier.size(11.dp)
                                 )
                                 Spacer(Modifier.width(2.dp))
                             }
                             Text(
                                 text = stringResource(mood.labelRes),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (isCharging) Color(0xFF8C6200) else aura.bodyCore,
+                                color = if (isCharging) {
+                                    if (atmo.isDark) Color(0xFFFFE599) else Color(0xFF8C6000)
+                                } else {
+                                    atmo.accent
+                                },
                                 maxLines = 1
                             )
                         }
                     }
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.stat_bond_level, profile.bondLevel.toInt()),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = atmo.textSecondary,
+                        maxLines = 1
+                    )
+                    Spacer(Modifier.width(2.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = atmo.textMuted,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .graphicsLayer { rotationZ = chevronRotation }
+                    )
                 }
 
                 Spacer(Modifier.width(4.dp))
 
-                // Quick subtle sound toggle
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = CircleShape,
+                // Minimal quiet icon controls
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    HudMiniIconButton(
+                        icon = if (soundEnabled) Icons.AutoMirrored.Rounded.VolumeUp
+                        else Icons.AutoMirrored.Rounded.VolumeOff,
+                        active = soundEnabled,
+                        contentDesc = soundToggleCd,
+                        testTag = "hud_sound_toggle",
+                        onClick = onToggleSound
+                    )
+                    HudMiniIconButton(
+                        icon = weatherIcon,
+                        active = weatherTrayOpen || resolvedWeather != WeatherAmbience.CLEAR,
+                        contentDesc = weatherToggleCd,
+                        testTag = "weather_toggle_button",
+                        onClick = { weatherTrayOpen = !weatherTrayOpen }
+                    )
+                    HudMiniIconButton(
+                        icon = phaseIcon,
+                        active = true,
+                        label = stringResource(timePreference.labelRes),
+                        contentDesc = timeToggleCd,
+                        testTag = "time_phase_toggle",
+                        onClick = onCycleTimePreference
+                    )
+                }
+            }
+
+            // Collapsible seasonal weather ambience pill tray
+            AnimatedVisibility(
+                visible = weatherTrayOpen,
+                enter = fadeIn(tween(180)) + expandVertically(tween(220)),
+                exit = fadeOut(tween(140)) + shrinkVertically(tween(180))
+            ) {
+                LazyRow(
                     modifier = Modifier
-                        .testTag("hud_sound_toggle")
-                        .semantics { contentDescription = soundToggleCd }
-                        .clip(CircleShape)
-                        .minimumInteractiveComponentSize()
-                        .clickable(onClick = onToggleSound)
+                        .fillMaxWidth()
+                        .padding(top = 8.dp, bottom = 2.dp)
+                        .testTag("weather_picker_tray"),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Box(
-                        modifier = Modifier.padding(7.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (soundEnabled) Icons.AutoMirrored.Rounded.VolumeUp
-                            else Icons.AutoMirrored.Rounded.VolumeOff,
-                            contentDescription = null,
-                            tint = if (soundEnabled) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
-                }
-
-                Spacer(Modifier.width(4.dp))
-
-                // Time-of-day atmospheric switcher pill
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(50),
-                    modifier = Modifier
-                        .testTag("time_phase_toggle")
-                        .semantics { contentDescription = timeToggleCd }
-                        .clip(RoundedCornerShape(50))
-                        .minimumInteractiveComponentSize()
-                        .clickable(onClick = onCycleTimePreference)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = phaseIcon,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = stringResource(timePreference.labelRes),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                Spacer(Modifier.width(4.dp))
-
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    shape = RoundedCornerShape(50)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Spacer(Modifier.width(3.dp))
-                        Text(
-                            text = stringResource(R.string.stat_bond_level, profile.bondLevel.toInt()),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
+                    items(WeatherAmbiencePreference.entries) { pref ->
+                        val selected = pref == weatherPreference
+                        val pillIcon = weatherPrefIconFor(pref)
+                        val pillInteraction = remember { MutableInteractionSource() }
+                        Box(
+                            modifier = Modifier
+                                .lumiPressScale(pillInteraction, pressedScale = 0.93f)
+                                .clip(RoundedCornerShape(50))
+                                .background(if (selected) atmo.accentContainer else atmo.glassSubtleFill)
+                                .then(
+                                    if (selected) Modifier.border(1.dp, atmo.accent.copy(alpha = 0.65f), RoundedCornerShape(50))
+                                    else Modifier
+                                )
+                                .testTag("weather_pill_${pref.name.lowercase()}")
+                                .clickable(
+                                    interactionSource = pillInteraction,
+                                    indication = ripple(bounded = true),
+                                    onClick = {
+                                        onSelectWeather(pref)
+                                        weatherTrayOpen = false
+                                    }
+                                )
+                                .padding(horizontal = 10.dp, vertical = 7.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = pillIcon,
+                                    contentDescription = null,
+                                    tint = if (selected) atmo.accent else atmo.textSecondary,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = stringResource(pref.labelRes),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                    ),
+                                    color = if (selected) atmo.accent else atmo.textPrimary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            // Collapsed state: ultra-slim dual luminous micro-bars so Lumi keeps maximum stage space
+            AnimatedVisibility(
+                visible = !expanded,
+                enter = fadeIn(tween(180)) + expandVertically(tween(220)),
+                exit = fadeOut(tween(150)) + shrinkVertically(tween(200))
             ) {
-                MiniStatusMeter(
-                    label = stringResource(R.string.stat_fullness),
-                    value = effFullness,
-                    accentColor = OrbBluePrimary,
-                    icon = Icons.Rounded.Restaurant,
-                    modifier = Modifier.weight(1f)
-                )
-                MiniStatusMeter(
-                    label = stringResource(R.string.stat_happiness),
-                    value = effHappiness,
-                    accentColor = SoftCoralSecondary,
-                    icon = Icons.Rounded.Favorite,
-                    modifier = Modifier.weight(1f)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp, bottom = 1.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    SmoothGlassProgressBar(
+                        progress = effFullness / 100f,
+                        color = fullnessColor,
+                        height = 3.5.dp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    SmoothGlassProgressBar(
+                        progress = effHappiness / 100f,
+                        color = happinessColor,
+                        height = 3.5.dp,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            // Expanded state: detailed care percentages + stage info + quick shortcut to Growth/Memories
+            AnimatedVisibility(
+                visible = expanded,
+                enter = fadeIn(tween(220)) + expandVertically(
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy)
+                ),
+                exit = fadeOut(tween(160)) + shrinkVertically(tween(200))
+            ) {
+                Column(modifier = Modifier.padding(top = 10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        MiniStatusMeter(
+                            label = stringResource(R.string.stat_fullness),
+                            value = effFullness,
+                            accentColor = fullnessColor,
+                            icon = Icons.Rounded.Restaurant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        MiniStatusMeter(
+                            label = stringResource(R.string.stat_happiness),
+                            value = effHappiness,
+                            accentColor = happinessColor,
+                            icon = Icons.Rounded.Favorite,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    val profileShortcutInteraction = remember { MutableInteractionSource() }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .lumiPressScale(profileShortcutInteraction, pressedScale = 0.98f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(atmo.glassSubtleFill)
+                            .clickable(
+                                interactionSource = profileShortcutInteraction,
+                                indication = ripple(bounded = true),
+                                onClick = {
+                                    expanded = false
+                                    onProfileTap()
+                                }
+                            )
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = atmo.accent,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "${stringResource(R.string.growth_stage_badge, stage.stageNumber)} ・ ${stringResource(stage.labelRes)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = atmo.textPrimary
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = stringResource(R.string.hud_open_chronicle),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = atmo.accent
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = atmo.accent,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal fun weatherIconFor(weather: WeatherAmbience): ImageVector = when (weather) {
+    WeatherAmbience.CLEAR -> Icons.Rounded.WbSunny
+    WeatherAmbience.GENTLE_RAIN -> Icons.Rounded.WaterDrop
+    WeatherAmbience.SAKURA -> Icons.Rounded.LocalFlorist
+    WeatherAmbience.FIREFLY_BREEZE -> Icons.Rounded.AutoAwesome
+    WeatherAmbience.AUTUMN_LEAVES -> Icons.Rounded.Eco
+    WeatherAmbience.WINTER_SNOW -> Icons.Rounded.AcUnit
+}
+
+internal fun weatherPrefIconFor(pref: WeatherAmbiencePreference): ImageVector = when (pref) {
+    WeatherAmbiencePreference.AUTO -> Icons.Rounded.AutoAwesome
+    WeatherAmbiencePreference.CLEAR -> Icons.Rounded.WbSunny
+    WeatherAmbiencePreference.GENTLE_RAIN -> Icons.Rounded.WaterDrop
+    WeatherAmbiencePreference.SAKURA -> Icons.Rounded.LocalFlorist
+    WeatherAmbiencePreference.FIREFLY_BREEZE -> Icons.Rounded.AutoAwesome
+    WeatherAmbiencePreference.AUTUMN_LEAVES -> Icons.Rounded.Eco
+    WeatherAmbiencePreference.WINTER_SNOW -> Icons.Rounded.AcUnit
+}
+
+@Composable
+private fun HudMiniIconButton(
+    icon: ImageVector,
+    active: Boolean,
+    contentDesc: String,
+    testTag: String,
+    onClick: () -> Unit,
+    label: String? = null
+) {
+    val atmo = LocalSanctuaryAtmosphere.current
+    val interaction = remember { MutableInteractionSource() }
+    val shape = if (label != null) RoundedCornerShape(50) else CircleShape
+
+    Box(
+        modifier = Modifier
+            .testTag(testTag)
+            .semantics { contentDescription = contentDesc }
+            .lumiPressScale(interaction, pressedScale = 0.90f)
+            .minimumInteractiveComponentSize()
+            .clip(shape)
+            .background(atmo.glassSubtleFill)
+            .clickable(
+                interactionSource = interaction,
+                indication = ripple(bounded = true),
+                onClick = onClick
+            )
+            .padding(
+                horizontal = if (label != null) 9.dp else 8.dp,
+                vertical = 7.dp
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (active) atmo.accent else atmo.textMuted,
+                modifier = Modifier.size(15.dp)
+            )
+            if (label != null) {
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = atmo.textSecondary,
+                    maxLines = 1
                 )
             }
         }
@@ -321,6 +569,7 @@ private fun MiniStatusMeter(
     icon: ImageVector,
     modifier: Modifier = Modifier
 ) {
+    val atmo = LocalSanctuaryAtmosphere.current
     Column(modifier = modifier) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -338,25 +587,20 @@ private fun MiniStatusMeter(
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = atmo.textSecondary
                 )
             }
             Text(
                 text = "$value%",
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurface
+                color = atmo.textPrimary
             )
         }
-        Spacer(Modifier.height(4.dp))
-        LinearProgressIndicator(
-            progress = { (value / 100f).coerceIn(0f, 1f) },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(6.dp)
-                .clip(RoundedCornerShape(50)),
+        Spacer(Modifier.height(5.dp))
+        SmoothGlassProgressBar(
+            progress = value / 100f,
             color = accentColor,
-            trackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
-            strokeCap = StrokeCap.Round
+            height = 6.dp
         )
     }
 }
@@ -374,45 +618,54 @@ fun NapLampControls(
     isListeningVoice: Boolean = false,
     voicePartialText: String = "",
     voiceReactionWhisper: String? = null,
+    voiceEmotion: VoiceEmotion? = null,
     onToggleVoiceTalk: () -> Unit = {}
 ) {
+    val atmo = LocalSanctuaryAtmosphere.current
     val senseCd = stringResource(R.string.cd_sense_mind)
     val deskCd = stringResource(R.string.cd_desk_mode)
     val voiceCd = stringResource(R.string.cd_voice_talk)
-    val scrollState = rememberScrollState()
+    val isThinking = mindState is LumiMindUiState.Thinking
 
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn() + slideInVertically { it / 2 },
-        exit = fadeOut() + slideOutVertically { it / 2 },
+        enter = fadeIn(tween(240)) + slideInVertically { it / 2 },
+        exit = fadeOut(tween(180)) + slideOutVertically { it / 2 },
         modifier = modifier
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 2.dp)
         ) {
-            if (isListeningVoice) {
+            // Contextual floating voice listening bubble
+            AnimatedVisibility(
+                visible = isListeningVoice,
+                enter = fadeIn(tween(200)) + slideInVertically { it / 3 },
+                exit = fadeOut(tween(160)) + slideOutVertically { it / 3 }
+            ) {
                 val pulseTransition = rememberInfiniteTransition(label = "voiceListeningDot")
                 val dotAlpha by pulseTransition.animateFloat(
                     initialValue = 0.35f,
                     targetValue = 1.0f,
                     animationSpec = infiniteRepeatable(
-                        animation = tween(durationMillis = 650),
+                        animation = tween(durationMillis = 620),
                         repeatMode = RepeatMode.Reverse
                     ),
                     label = "voiceDotAlpha"
                 )
-                Surface(
-                    color = MaterialTheme.colorScheme.background.copy(alpha = 0.94f),
-                    shape = RoundedCornerShape(20.dp),
-                    border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                FrostedGlassSurface(
+                    elevated = true,
+                    shape = RoundedCornerShape(22.dp),
+                    borderAccent = atmo.accent,
                     modifier = Modifier
-                        .padding(bottom = 8.dp)
+                        .padding(bottom = 10.dp)
                         .widthIn(max = 360.dp)
                         .testTag("voice_listening_bubble")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
@@ -421,41 +674,11 @@ fun NapLampControls(
                                 .clip(CircleShape)
                                 .background(SoftCoralSecondary.copy(alpha = dotAlpha))
                         )
-                        Spacer(Modifier.width(9.dp))
+                        Spacer(Modifier.width(10.dp))
                         Text(
                             text = voicePartialText.ifBlank { stringResource(R.string.voice_listening_hint) },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            } else if (!voiceReactionWhisper.isNullOrBlank()) {
-                Surface(
-                    color = MaterialTheme.colorScheme.background.copy(alpha = 0.92f),
-                    shape = RoundedCornerShape(20.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    modifier = Modifier
-                        .padding(bottom = 8.dp)
-                        .widthIn(max = 360.dp)
-                        .testTag("voice_whisper_banner")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(Modifier.width(7.dp))
-                        Text(
-                            text = voiceReactionWhisper,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = atmo.textPrimary,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -463,19 +686,78 @@ fun NapLampControls(
                 }
             }
 
+            // Contextual voice emotion whisper banner
+            AnimatedVisibility(
+                visible = !isListeningVoice && !voiceReactionWhisper.isNullOrBlank(),
+                enter = fadeIn(tween(240)) + slideInVertically { it / 3 },
+                exit = fadeOut(tween(200)) + slideOutVertically { it / 3 }
+            ) {
+                val whisperText = voiceReactionWhisper ?: ""
+                val whisperAccent = voiceEmotion?.accentColor ?: atmo.accent
+                FrostedGlassSurface(
+                    elevated = true,
+                    shape = RoundedCornerShape(22.dp),
+                    borderAccent = whisperAccent,
+                    modifier = Modifier
+                        .padding(bottom = 10.dp)
+                        .widthIn(max = 360.dp)
+                        .testTag("voice_whisper_banner")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp),
+                        horizontalAlignment = Alignment.Start
+                    ) {
+                        if (voiceEmotion != null) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(whisperAccent)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(voiceEmotion.labelRes),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = whisperAccent
+                                )
+                            }
+                            Spacer(Modifier.height(3.dp))
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = whisperAccent,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(7.dp))
+                            Text(
+                                text = whisperText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = atmo.textPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Mind error retry banner
             if (mindState is LumiMindUiState.Error) {
                 Surface(
-                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.94f),
-                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.92f),
+                    shape = RoundedCornerShape(18.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
                     modifier = Modifier
-                        .padding(bottom = 8.dp)
-                        .widthIn(max = 420.dp)
+                        .padding(bottom = 10.dp)
+                        .widthIn(max = 400.dp)
                         .testTag("mind_error_banner")
                         .clickable(onClick = onSenseMind)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
@@ -510,186 +792,177 @@ fun NapLampControls(
                 }
             }
 
-            val voiceBg by animateColorAsState(
-                targetValue = if (isListeningVoice) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.background.copy(alpha = 0.92f),
-                label = "voiceBg"
+            // Quiet single-row thumb cluster (Hero Voice Pill + 3 Frosted Orb Actions — zero horizontal scroll)
+            val voiceFill by animateColorAsState(
+                targetValue = if (isListeningVoice) atmo.accent else atmo.glassFillElevated,
+                animationSpec = tween(260),
+                label = "voiceHeroFill"
             )
-            val voiceFg by animateColorAsState(
-                targetValue = if (isListeningVoice) MaterialTheme.colorScheme.onPrimary
-                else MaterialTheme.colorScheme.primary,
-                label = "voiceFg"
+            val voiceContent by animateColorAsState(
+                targetValue = if (isListeningVoice) atmo.onAccent else atmo.textPrimary,
+                animationSpec = tween(260),
+                label = "voiceHeroContent"
             )
-            val pillBg by animateColorAsState(
-                targetValue = if (isNapping) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.background.copy(alpha = 0.90f),
-                label = "napBg"
-            )
-            val pillFg by animateColorAsState(
-                targetValue = if (isNapping) MaterialTheme.colorScheme.onPrimary
-                else MaterialTheme.colorScheme.onSurfaceVariant,
-                label = "napFg"
-            )
-            val isThinking = mindState is LumiMindUiState.Thinking
 
             Row(
-                modifier = Modifier
-                    .horizontalScroll(scrollState)
-                    .padding(horizontal = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.widthIn(max = 420.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    color = voiceBg,
+                // Hero Voice Talk Pill
+                FrostedGlassSurface(
                     shape = RoundedCornerShape(50),
-                    border = BorderStroke(
-                        1.dp,
-                        if (isListeningVoice) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                    ),
+                    tintOverride = voiceFill,
+                    borderAccent = if (isListeningVoice) atmo.accent else atmo.accent.copy(alpha = 0.55f),
+                    borderWidth = if (isListeningVoice) 1.5.dp else 1.dp,
+                    onClick = onToggleVoiceTalk,
+                    pressedScale = 0.93f,
                     modifier = Modifier
+                        .height(48.dp)
                         .testTag("voice_talk_button")
                         .semantics { contentDescription = voiceCd }
-                        .clip(RoundedCornerShape(50))
-                        .minimumInteractiveComponentSize()
-                        .clickable(onClick = onToggleVoiceTalk)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .padding(horizontal = 18.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
                     ) {
                         Icon(
                             imageVector = if (isListeningVoice) Icons.Rounded.GraphicEq else Icons.Rounded.Mic,
                             contentDescription = null,
-                            tint = voiceFg,
-                            modifier = Modifier.size(16.dp)
+                            tint = if (isListeningVoice) atmo.onAccent else atmo.accent,
+                            modifier = Modifier.size(18.dp)
                         )
-                        Spacer(Modifier.width(5.dp))
+                        Spacer(Modifier.width(7.dp))
                         Text(
                             text = stringResource(
                                 if (isListeningVoice) R.string.voice_listening_label else R.string.voice_talk_action
                             ),
                             style = MaterialTheme.typography.labelLarge,
-                            color = if (isListeningVoice) voiceFg else MaterialTheme.colorScheme.onSurface
+                            color = voiceContent,
+                            maxLines = 1
                         )
                     }
                 }
 
-                Surface(
-                    color = pillBg,
-                    shape = RoundedCornerShape(50),
-                    border = BorderStroke(
-                        1.dp,
-                        if (isNapping) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                    ),
-                    modifier = Modifier
-                        .testTag("nap_lamp_button")
-                        .clip(RoundedCornerShape(50))
-                        .minimumInteractiveComponentSize()
-                        .clickable(onClick = onToggleNap)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = if (isNapping) Icons.Rounded.WbSunny else Icons.Rounded.Bedtime,
-                            contentDescription = null,
-                            tint = pillFg,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = stringResource(if (isNapping) R.string.nap_lamp_wake else R.string.nap_lamp_start),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = pillFg
-                        )
-                    }
-                }
+                // Compact Glass Orb: Nap Lamp
+                GlassActionOrb(
+                    icon = if (isNapping) Icons.Rounded.WbSunny else Icons.Rounded.Bedtime,
+                    label = stringResource(if (isNapping) R.string.action_wake_short else R.string.action_nap_short),
+                    contentDesc = stringResource(if (isNapping) R.string.nap_lamp_wake else R.string.nap_lamp_start),
+                    active = isNapping,
+                    testTag = "nap_lamp_button",
+                    onClick = onToggleNap
+                )
 
-                Surface(
-                    color = if (isThinking) MaterialTheme.colorScheme.primaryContainer
-                    else MaterialTheme.colorScheme.background.copy(alpha = 0.90f),
-                    shape = RoundedCornerShape(50),
-                    border = BorderStroke(
-                        1.dp,
-                        if (isThinking) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
-                        else MaterialTheme.colorScheme.outline
-                    ),
-                    modifier = Modifier
-                        .testTag("sense_mind_button")
-                        .semantics { contentDescription = senseCd }
-                        .clip(RoundedCornerShape(50))
-                        .minimumInteractiveComponentSize()
-                        .clickable(enabled = !isThinking, onClick = onSenseMind)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (isThinking) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(14.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.Psychology,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = stringResource(if (isThinking) R.string.mind_thinking_label else R.string.mind_sense_action),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (isThinking) MaterialTheme.colorScheme.onPrimaryContainer
-                            else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
+                // Compact Glass Orb: Sense Inner Mind
+                GlassActionOrb(
+                    icon = Icons.Rounded.Psychology,
+                    label = stringResource(R.string.action_mind_short),
+                    contentDesc = senseCd,
+                    active = isThinking,
+                    loading = isThinking,
+                    enabled = !isThinking,
+                    testTag = "sense_mind_button",
+                    onClick = onSenseMind
+                )
 
-                Surface(
-                    color = MaterialTheme.colorScheme.background.copy(alpha = 0.90f),
-                    shape = RoundedCornerShape(50),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    modifier = Modifier
-                        .testTag("desk_mode_button")
-                        .semantics { contentDescription = deskCd }
-                        .clip(RoundedCornerShape(50))
-                        .minimumInteractiveComponentSize()
-                        .clickable(onClick = onEnterDeskMode)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Schedule,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = stringResource(R.string.desk_mode_enter),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
+                // Compact Glass Orb: Ambient Desk Clock
+                GlassActionOrb(
+                    icon = Icons.Rounded.Schedule,
+                    label = stringResource(R.string.action_desk_short),
+                    contentDesc = deskCd,
+                    active = false,
+                    testTag = "desk_mode_button",
+                    onClick = onEnterDeskMode
+                )
             }
 
-            Spacer(Modifier.height(6.dp))
-
-            Text(
-                text = stringResource(if (isNapping) R.string.hint_nap_active else R.string.hint_home),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
-            )
+            // Quiet hint only when napping so awake home screen stays spacious and pure
+            AnimatedVisibility(
+                visible = isNapping,
+                enter = fadeIn(tween(240)),
+                exit = fadeOut(tween(180))
+            ) {
+                Text(
+                    text = stringResource(R.string.hint_nap_active),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = atmo.textSecondary.copy(alpha = 0.85f),
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
         }
+    }
+}
+
+@Composable
+private fun GlassActionOrb(
+    icon: ImageVector,
+    label: String,
+    contentDesc: String,
+    active: Boolean,
+    testTag: String,
+    onClick: () -> Unit,
+    loading: Boolean = false,
+    enabled: Boolean = true
+) {
+    val atmo = LocalSanctuaryAtmosphere.current
+    val fill by animateColorAsState(
+        targetValue = if (active) atmo.accent else atmo.glassFill,
+        animationSpec = tween(250),
+        label = "orbFill"
+    )
+    val iconTint by animateColorAsState(
+        targetValue = if (active) atmo.onAccent else atmo.accent,
+        animationSpec = tween(250),
+        label = "orbTint"
+    )
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.padding(top = 2.dp)
+    ) {
+        FrostedGlassSurface(
+            shape = CircleShape,
+            tintOverride = fill,
+            borderAccent = if (active) atmo.accent else null,
+            onClick = onClick,
+            enabled = enabled,
+            pressedScale = 0.90f,
+            modifier = Modifier
+                .size(48.dp)
+                .testTag(testTag)
+                .semantics { contentDescription = contentDesc }
+        ) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                if (loading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = iconTint
+                    )
+                } else {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+            color = atmo.textSecondary,
+            maxLines = 1
+        )
     }
 }
 
@@ -700,10 +973,11 @@ fun FeedTreatTray(
     onSelectTreat: (TreatItem) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val atmo = LocalSanctuaryAtmosphere.current
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn() + slideInVertically { it / 2 },
-        exit = fadeOut() + slideOutVertically { it / 2 },
+        enter = fadeIn(tween(240)) + slideInVertically { it / 2 },
+        exit = fadeOut(tween(180)) + slideOutVertically { it / 2 },
         modifier = modifier
     ) {
         Column(
@@ -713,7 +987,7 @@ fun FeedTreatTray(
             Text(
                 text = stringResource(R.string.hint_feed),
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = atmo.textSecondary
             )
             Spacer(Modifier.height(10.dp))
             LazyRow(
@@ -738,20 +1012,20 @@ private fun TreatCard(
     isFavorite: Boolean,
     onClick: () -> Unit
 ) {
-    Surface(
+    val atmo = LocalSanctuaryAtmosphere.current
+    FrostedGlassSurface(
+        elevated = true,
+        shape = RoundedCornerShape(22.dp),
+        borderAccent = if (isFavorite) SoftCoralSecondary else null,
+        borderWidth = if (isFavorite) 1.5.dp else 1.dp,
+        onClick = onClick,
+        pressedScale = 0.92f,
         modifier = Modifier
-            .width(116.dp)
+            .width(114.dp)
             .testTag("treat_card_${treat.name.lowercase()}")
             .minimumInteractiveComponentSize()
-            .clickable(onClick = onClick),
-        color = MaterialTheme.colorScheme.background.copy(alpha = 0.94f),
-        shape = MaterialTheme.shapes.medium,
-        border = BorderStroke(
-            width = if (isFavorite) 1.5.dp else 1.dp,
-            color = if (isFavorite) SoftCoralSecondary.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outline
-        )
     ) {
-        Box {
+        Box(modifier = Modifier.fillMaxWidth()) {
             if (isFavorite) {
                 Icon(
                     imageVector = Icons.Rounded.Favorite,
@@ -759,7 +1033,7 @@ private fun TreatCard(
                     tint = SoftCoralSecondary,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(7.dp)
+                        .padding(8.dp)
                         .size(13.dp)
                 )
             }
@@ -770,20 +1044,38 @@ private fun TreatCard(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.radialGradient(
-                                colors = listOf(Color.White, treat.primaryColor, treat.accentColor)
+                    modifier = Modifier.size(42.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.radialGradient(
+                                    colors = listOf(
+                                        treat.accentColor.copy(alpha = 0.35f),
+                                        Color.Transparent
+                                    )
+                                )
                             )
-                        )
-                )
-                Spacer(Modifier.height(8.dp))
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.radialGradient(
+                                    colors = listOf(Color.White, treat.primaryColor, treat.accentColor)
+                                )
+                            )
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
                 Text(
                     text = stringResource(treat.nameRes),
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = atmo.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -791,7 +1083,7 @@ private fun TreatCard(
                 Text(
                     text = "+${treat.fullnessGain}",
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
+                    color = atmo.accent
                 )
             }
         }
@@ -805,13 +1097,19 @@ fun PlayToyBar(
     onSelectToy: (PlayToy) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val atmo = LocalSanctuaryAtmosphere.current
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn() + slideInVertically { it / 2 },
-        exit = fadeOut() + slideOutVertically { it / 2 },
+        enter = fadeIn(tween(240)) + slideInVertically { it / 2 },
+        exit = fadeOut(tween(180)) + slideOutVertically { it / 2 },
         modifier = modifier
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp)
+        ) {
             val hintRes = when (selectedToy) {
                 PlayToy.LIGHT_BALL -> R.string.hint_play_ball
                 PlayToy.BUBBLES -> R.string.hint_play_bubbles
@@ -820,57 +1118,91 @@ fun PlayToyBar(
             Text(
                 text = stringResource(hintRes),
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = atmo.textSecondary
             )
             Spacer(Modifier.height(10.dp))
-            Surface(
-                color = MaterialTheme.colorScheme.background.copy(alpha = 0.92f),
+
+            val toys = PlayToy.entries
+            val selectedIndex = toys.indexOf(selectedToy).coerceAtLeast(0)
+
+            FrostedGlassSurface(
+                elevated = true,
                 shape = RoundedCornerShape(50),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                modifier = Modifier
+                    .widthIn(max = 390.dp)
+                    .fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier.padding(5.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(5.dp)
                 ) {
-                    PlayToy.entries.forEach { toy ->
-                        val isSelected = toy == selectedToy
-                        val bg by animateColorAsState(
-                            targetValue = if (isSelected) MaterialTheme.colorScheme.primary
-                            else Color.Transparent,
-                            label = "toyBg"
-                        )
-                        val contentColor by animateColorAsState(
-                            targetValue = if (isSelected) MaterialTheme.colorScheme.onPrimary
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                            label = "toyFg"
-                        )
-                        val toyIcon = when (toy) {
-                            PlayToy.LIGHT_BALL -> Icons.Rounded.WbSunny
-                            PlayToy.BUBBLES -> Icons.Rounded.BubbleChart
-                            PlayToy.FIREFLY_CHASE -> Icons.Rounded.AutoAwesome
-                        }
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(bg)
-                                .testTag("toy_button_${toy.name.lowercase()}")
-                                .minimumInteractiveComponentSize()
-                                .clickable { onSelectToy(toy) }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = toyIcon,
-                                contentDescription = null,
-                                tint = contentColor,
-                                modifier = Modifier.size(16.dp)
+                    val itemWidth = maxWidth / toys.size
+                    val indicatorOffset by animateDpAsState(
+                        targetValue = itemWidth * selectedIndex,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioLowBouncy,
+                            stiffness = Spring.StiffnessMedium
+                        ),
+                        label = "toySlideOffset"
+                    )
+
+                    // Sliding active capsule
+                    Box(
+                        modifier = Modifier
+                            .offset(x = indicatorOffset)
+                            .width(itemWidth)
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(atmo.accent)
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        toys.forEach { toy ->
+                            val isSelected = toy == selectedToy
+                            val contentColor by animateColorAsState(
+                                targetValue = if (isSelected) atmo.onAccent else atmo.textSecondary,
+                                animationSpec = tween(220),
+                                label = "toyFg"
                             )
-                            Spacer(Modifier.width(5.dp))
-                            Text(
-                                text = stringResource(toy.labelRes),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = contentColor
-                            )
+                            val toyIcon = when (toy) {
+                                PlayToy.LIGHT_BALL -> Icons.Rounded.WbSunny
+                                PlayToy.BUBBLES -> Icons.Rounded.BubbleChart
+                                PlayToy.FIREFLY_CHASE -> Icons.Rounded.AutoAwesome
+                            }
+                            val interaction = remember { MutableInteractionSource() }
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp)
+                                    .lumiPressScale(interaction, pressedScale = 0.95f)
+                                    .clip(RoundedCornerShape(50))
+                                    .testTag("toy_button_${toy.name.lowercase()}")
+                                    .clickable(
+                                        interactionSource = interaction,
+                                        indication = null,
+                                        onClick = { onSelectToy(toy) }
+                                    ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = toyIcon,
+                                    contentDescription = null,
+                                    tint = contentColor,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = stringResource(toy.labelRes),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = contentColor,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }
@@ -886,65 +1218,99 @@ fun FloatingSanctuaryDock(
     modifier: Modifier = Modifier,
     cravedMode: SanctuaryMode? = null
 ) {
-    Surface(
+    val atmo = LocalSanctuaryAtmosphere.current
+    val modes = remember {
+        listOf(
+            SanctuaryMode.HOME,
+            SanctuaryMode.FEED,
+            SanctuaryMode.PLAY,
+            SanctuaryMode.MEMORIES
+        )
+    }
+    val selectedIndex = modes.indexOf(activeMode).coerceAtLeast(0)
+
+    FrostedGlassSurface(
+        elevated = true,
+        shape = RoundedCornerShape(32.dp),
         modifier = modifier
             .navigationBarsPadding()
-            .padding(horizontal = 18.dp, vertical = 14.dp)
-            .widthIn(max = 460.dp)
+            .padding(horizontal = 18.dp, vertical = 12.dp)
+            .widthIn(max = 450.dp)
             .fillMaxWidth()
-            .testTag("sanctuary_dock"),
-        color = MaterialTheme.colorScheme.background.copy(alpha = 0.94f),
-        shape = RoundedCornerShape(30.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        tonalElevation = 4.dp
+            .testTag("sanctuary_dock")
     ) {
-        Row(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 7.dp, vertical = 6.dp)
         ) {
-            DockItem(
-                mode = SanctuaryMode.HOME,
-                label = stringResource(R.string.nav_home),
-                selectedIcon = Icons.Rounded.Home,
-                unselectedIcon = Icons.Outlined.Home,
-                selected = activeMode == SanctuaryMode.HOME,
-                cravingPulse = cravedMode == SanctuaryMode.HOME,
-                onClick = { onSelectMode(SanctuaryMode.HOME) },
-                modifier = Modifier.weight(1f)
+            val slotWidth = maxWidth / modes.size
+            val indicatorOffset by animateDpAsState(
+                targetValue = slotWidth * selectedIndex,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioLowBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                ),
+                label = "dockSlideOffset"
             )
-            DockItem(
-                mode = SanctuaryMode.FEED,
-                label = stringResource(R.string.nav_feed),
-                selectedIcon = Icons.Rounded.Restaurant,
-                unselectedIcon = Icons.Outlined.Restaurant,
-                selected = activeMode == SanctuaryMode.FEED,
-                cravingPulse = cravedMode == SanctuaryMode.FEED,
-                onClick = { onSelectMode(SanctuaryMode.FEED) },
-                modifier = Modifier.weight(1f)
+
+            // Spring-sliding active pill behind icons
+            Box(
+                modifier = Modifier
+                    .offset(x = indicatorOffset)
+                    .width(slotWidth)
+                    .height(52.dp)
+                    .padding(horizontal = 2.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(atmo.accentContainer)
             )
-            DockItem(
-                mode = SanctuaryMode.PLAY,
-                label = stringResource(R.string.nav_play),
-                selectedIcon = Icons.Rounded.SportsEsports,
-                unselectedIcon = Icons.Outlined.SportsEsports,
-                selected = activeMode == SanctuaryMode.PLAY,
-                cravingPulse = cravedMode == SanctuaryMode.PLAY,
-                onClick = { onSelectMode(SanctuaryMode.PLAY) },
-                modifier = Modifier.weight(1f)
-            )
-            DockItem(
-                mode = SanctuaryMode.MEMORIES,
-                label = stringResource(R.string.nav_memories),
-                selectedIcon = Icons.Rounded.AutoStories,
-                unselectedIcon = Icons.Outlined.AutoStories,
-                selected = activeMode == SanctuaryMode.MEMORIES,
-                cravingPulse = cravedMode == SanctuaryMode.MEMORIES,
-                onClick = { onSelectMode(SanctuaryMode.MEMORIES) },
-                modifier = Modifier.weight(1f)
-            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                DockItem(
+                    mode = SanctuaryMode.HOME,
+                    label = stringResource(R.string.nav_home),
+                    selectedIcon = Icons.Rounded.Home,
+                    unselectedIcon = Icons.Outlined.Home,
+                    selected = activeMode == SanctuaryMode.HOME,
+                    cravingPulse = cravedMode == SanctuaryMode.HOME,
+                    onClick = { onSelectMode(SanctuaryMode.HOME) },
+                    modifier = Modifier.weight(1f)
+                )
+                DockItem(
+                    mode = SanctuaryMode.FEED,
+                    label = stringResource(R.string.nav_feed),
+                    selectedIcon = Icons.Rounded.Restaurant,
+                    unselectedIcon = Icons.Outlined.Restaurant,
+                    selected = activeMode == SanctuaryMode.FEED,
+                    cravingPulse = cravedMode == SanctuaryMode.FEED,
+                    onClick = { onSelectMode(SanctuaryMode.FEED) },
+                    modifier = Modifier.weight(1f)
+                )
+                DockItem(
+                    mode = SanctuaryMode.PLAY,
+                    label = stringResource(R.string.nav_play),
+                    selectedIcon = Icons.Rounded.SportsEsports,
+                    unselectedIcon = Icons.Outlined.SportsEsports,
+                    selected = activeMode == SanctuaryMode.PLAY,
+                    cravingPulse = cravedMode == SanctuaryMode.PLAY,
+                    onClick = { onSelectMode(SanctuaryMode.PLAY) },
+                    modifier = Modifier.weight(1f)
+                )
+                DockItem(
+                    mode = SanctuaryMode.MEMORIES,
+                    label = stringResource(R.string.nav_memories),
+                    selectedIcon = Icons.Rounded.AutoStories,
+                    unselectedIcon = Icons.Outlined.AutoStories,
+                    selected = activeMode == SanctuaryMode.MEMORIES,
+                    cravingPulse = cravedMode == SanctuaryMode.MEMORIES,
+                    onClick = { onSelectMode(SanctuaryMode.MEMORIES) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
     }
 }
@@ -960,10 +1326,12 @@ private fun DockItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val atmo = LocalSanctuaryAtmosphere.current
+    val interaction = remember { MutableInteractionSource() }
     val pulseTransition = rememberInfiniteTransition(label = "cravingPulse")
     val glowAlpha by pulseTransition.animateFloat(
-        initialValue = 0.14f,
-        targetValue = 0.42f,
+        initialValue = 0.16f,
+        targetValue = 0.48f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = 1200),
             repeatMode = RepeatMode.Reverse
@@ -971,52 +1339,59 @@ private fun DockItem(
         label = "cravingGlowAlpha"
     )
     val showCraving = cravingPulse && !selected
-    val pillColor by animateColorAsState(
-        targetValue = when {
-            selected -> MaterialTheme.colorScheme.primaryContainer
-            showCraving -> SoftCoralSecondary.copy(alpha = glowAlpha * 0.45f)
-            else -> Color.Transparent
-        },
-        label = "dockPill"
-    )
     val contentColor by animateColorAsState(
         targetValue = when {
-            selected -> MaterialTheme.colorScheme.primary
+            selected -> atmo.accent
             showCraving -> SoftCoralSecondary
-            else -> MaterialTheme.colorScheme.onSurfaceVariant
+            else -> atmo.textSecondary
         },
+        animationSpec = tween(220),
         label = "dockIcon"
+    )
+    val iconScale by animateFloatAsState(
+        targetValue = if (selected) 1.08f else 1.0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "dockIconScale"
     )
 
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(22.dp))
-            .background(pillColor)
+            .height(52.dp)
+            .padding(horizontal = 2.dp)
+            .lumiPressScale(interaction, pressedScale = 0.92f)
+            .clip(RoundedCornerShape(24.dp))
             .then(
                 if (showCraving) {
-                    Modifier.border(
-                        width = 1.2.dp,
-                        color = SoftCoralSecondary.copy(alpha = glowAlpha),
-                        shape = RoundedCornerShape(22.dp)
-                    )
+                    Modifier
+                        .background(SoftCoralSecondary.copy(alpha = glowAlpha * 0.35f))
+                        .border(
+                            width = 1.2.dp,
+                            color = SoftCoralSecondary.copy(alpha = glowAlpha),
+                            shape = RoundedCornerShape(24.dp)
+                        )
                 } else {
                     Modifier
                 }
             )
             .testTag("dock_tab_${mode.name.lowercase()}")
-            .minimumInteractiveComponentSize()
-            .clickable(onClick = onClick)
-            .padding(vertical = 8.dp),
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick
+            ),
         contentAlignment = Alignment.Center
     ) {
         if (showCraving) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(end = 14.dp, top = 2.dp)
+                    .padding(end = 14.dp, top = 5.dp)
                     .size(7.dp)
                     .clip(CircleShape)
-                    .background(SoftCoralSecondary.copy(alpha = (glowAlpha * 2f).coerceIn(0.4f, 1f)))
+                    .background(SoftCoralSecondary.copy(alpha = (glowAlpha * 2f).coerceIn(0.45f, 1f)))
             )
         }
         Column(
@@ -1027,12 +1402,19 @@ private fun DockItem(
                 imageVector = if (selected) selectedIcon else unselectedIcon,
                 contentDescription = label,
                 tint = contentColor,
-                modifier = Modifier.size(22.dp)
+                modifier = Modifier
+                    .size(21.dp)
+                    .graphicsLayer {
+                        scaleX = iconScale
+                        scaleY = iconScale
+                    }
             )
             Spacer(Modifier.height(2.dp))
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                ),
                 color = contentColor,
                 maxLines = 1
             )
@@ -1049,6 +1431,7 @@ fun AmbientDeskOverlay(
     onExitDeskMode: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val atmo = LocalSanctuaryAtmosphere.current
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -1060,6 +1443,16 @@ fun AmbientDeskOverlay(
     val dateFormatter = remember { SimpleDateFormat("M月d日 (E)", Locale.JAPAN) }
     val dateObj = remember(nowMillis) { Date(nowMillis) }
     val interactionSource = remember { MutableInteractionSource() }
+    val pulseTransition = rememberInfiniteTransition(label = "deskDot")
+    val dotScale by pulseTransition.animateFloat(
+        initialValue = 0.85f,
+        targetValue = 1.25f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(2200),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "deskDotScale"
+    )
 
     Box(
         modifier = modifier
@@ -1072,7 +1465,7 @@ fun AmbientDeskOverlay(
             )
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(horizontal = 24.dp, vertical = 28.dp)
+            .padding(horizontal = 24.dp, vertical = 30.dp)
     ) {
         Column(
             modifier = Modifier.align(Alignment.TopCenter),
@@ -1081,13 +1474,13 @@ fun AmbientDeskOverlay(
             Text(
                 text = timeFormatter.format(dateObj),
                 style = MaterialTheme.typography.displayLarge.copy(
-                    fontSize = 62.sp,
+                    fontSize = 68.sp,
                     fontWeight = FontWeight.Light,
-                    letterSpacing = 2.sp
+                    letterSpacing = 2.5.sp
                 ),
-                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.82f)
+                color = atmo.textPrimary.copy(alpha = 0.88f)
             )
-            Spacer(Modifier.height(2.dp))
+            Spacer(Modifier.height(4.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1095,27 +1488,28 @@ fun AmbientDeskOverlay(
                 Text(
                     text = dateFormatter.format(dateObj),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                    color = atmo.textSecondary.copy(alpha = 0.85f)
                 )
                 if (isCharging) {
-                    Surface(
-                        color = Color(0xFFFFE599).copy(alpha = 0.45f),
-                        shape = RoundedCornerShape(50)
+                    FrostedGlassSurface(
+                        shape = RoundedCornerShape(50),
+                        tintOverride = Color(0xFFFFD966).copy(alpha = if (atmo.isDark) 0.22f else 0.35f),
+                        borderAccent = Color(0xFFFFC933)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Bolt,
                                 contentDescription = null,
-                                tint = Color(0xFFC58A00),
+                                tint = if (atmo.isDark) Color(0xFFFFE58F) else Color(0xFFB57C00),
                                 modifier = Modifier.size(12.dp)
                             )
                             Text(
                                 text = "$batteryPercent%",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF8C6200)
+                                color = if (atmo.isDark) Color(0xFFFFE58F) else Color(0xFF8C6000)
                             )
                         }
                     }
@@ -1129,16 +1523,145 @@ fun AmbientDeskOverlay(
         ) {
             Box(
                 modifier = Modifier
-                    .size(8.dp)
+                    .size(9.dp)
+                    .graphicsLayer {
+                        scaleX = dotScale
+                        scaleY = dotScale
+                    }
                     .clip(CircleShape)
-                    .background(auraColor.bodyCore.copy(alpha = 0.5f))
+                    .background(auraColor.haloGlow.copy(alpha = 0.72f))
             )
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
             Text(
                 text = "$companionName ・ ${stringResource(R.string.desk_mode_exit_hint)}",
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f)
+                color = atmo.textSecondary.copy(alpha = 0.72f)
             )
+        }
+    }
+}
+
+@Composable
+fun EvolutionCelebrationOverlay(
+    stage: GrowthStage,
+    companionName: String,
+    auraColor: AuraColor,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val atmo = LocalSanctuaryAtmosphere.current
+    val newlyUnlocked = remember(stage) {
+        LumiGesture.entries.filter { it.requiredStage == stage }
+    }
+    val dismissInteraction = remember { MutableInteractionSource() }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = if (atmo.isDark) 0.42f else 0.18f))
+            .navigationBarsPadding()
+            .padding(horizontal = 22.dp, vertical = 28.dp),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        FrostedGlassSurface(
+            elevated = true,
+            shape = RoundedCornerShape(30.dp),
+            borderAccent = auraColor.haloGlow,
+            borderWidth = 1.5.dp,
+            modifier = Modifier
+                .widthIn(max = 400.dp)
+                .fillMaxWidth()
+                .testTag("evolution_celebration_card")
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 22.dp, vertical = 22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(atmo.accentContainer)
+                        .padding(horizontal = 13.dp, vertical = 5.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = atmo.accent,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.growth_celebration_badge),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = atmo.accent
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                Text(
+                    text = "$companionName ・ ${stringResource(R.string.growth_stage_badge, stage.stageNumber)}「${stringResource(stage.labelRes)}」",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = atmo.textPrimary,
+                    textAlign = TextAlign.Center
+                )
+
+                Spacer(Modifier.height(8.dp))
+
+                Text(
+                    text = stringResource(stage.descRes),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = atmo.textSecondary,
+                    textAlign = TextAlign.Center
+                )
+
+                if (newlyUnlocked.isNotEmpty()) {
+                    Spacer(Modifier.height(14.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        newlyUnlocked.forEach { gesture ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(atmo.accentContainer)
+                                    .padding(horizontal = 11.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = "+ ${stringResource(gesture.labelRes)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = atmo.accent
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(18.dp))
+
+                Button(
+                    onClick = onDismiss,
+                    interactionSource = dismissInteraction,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = atmo.accent,
+                        contentColor = atmo.onAccent
+                    ),
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .lumiPressScale(dismissInteraction, pressedScale = 0.96f)
+                        .testTag("evolution_celebration_dismiss")
+                ) {
+                    Text(
+                        text = stringResource(R.string.growth_celebration_dismiss),
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+            }
         }
     }
 }

@@ -197,6 +197,117 @@ enum class TimeOfDayPreference(@StringRes val labelRes: Int) {
     }
 }
 
+enum class WeatherAmbience(@StringRes val labelRes: Int) {
+    CLEAR(R.string.weather_clear),
+    GENTLE_RAIN(R.string.weather_rain),
+    SAKURA(R.string.weather_sakura),
+    FIREFLY_BREEZE(R.string.weather_firefly),
+    AUTUMN_LEAVES(R.string.weather_autumn),
+    WINTER_SNOW(R.string.weather_snow);
+
+    companion object {
+        fun fromMonth(monthZeroBased: Int): WeatherAmbience = when (monthZeroBased) {
+            in 2..4 -> SAKURA          // Mar - May
+            in 5..7 -> FIREFLY_BREEZE  // Jun - Aug
+            in 8..10 -> AUTUMN_LEAVES  // Sep - Nov
+            else -> WINTER_SNOW        // Dec - Feb
+        }
+    }
+}
+
+enum class WeatherAmbiencePreference(@StringRes val labelRes: Int) {
+    AUTO(R.string.weather_auto),
+    CLEAR(R.string.weather_clear),
+    GENTLE_RAIN(R.string.weather_rain),
+    SAKURA(R.string.weather_sakura),
+    FIREFLY_BREEZE(R.string.weather_firefly),
+    AUTUMN_LEAVES(R.string.weather_autumn),
+    WINTER_SNOW(R.string.weather_snow);
+
+    fun resolve(monthZeroBased: Int): WeatherAmbience = when (this) {
+        AUTO -> WeatherAmbience.fromMonth(monthZeroBased)
+        CLEAR -> WeatherAmbience.CLEAR
+        GENTLE_RAIN -> WeatherAmbience.GENTLE_RAIN
+        SAKURA -> WeatherAmbience.SAKURA
+        FIREFLY_BREEZE -> WeatherAmbience.FIREFLY_BREEZE
+        AUTUMN_LEAVES -> WeatherAmbience.AUTUMN_LEAVES
+        WINTER_SNOW -> WeatherAmbience.WINTER_SNOW
+    }
+
+    companion object {
+        fun fromRaw(raw: String): WeatherAmbiencePreference =
+            entries.firstOrNull { it.name == raw.uppercase() } ?: AUTO
+    }
+}
+
+enum class CompanionRhythmTab(@StringRes val labelRes: Int) {
+    CLOCK(R.string.rhythm_tab_clock),
+    FOCUS(R.string.rhythm_tab_focus),
+    BREATHE(R.string.rhythm_tab_breathe)
+}
+
+enum class FocusPreset(
+    @StringRes val labelRes: Int,
+    val minutes: Int,
+    val isBreak: Boolean = false
+) {
+    SHORT_15(R.string.focus_preset_15, 15, false),
+    POMODORO_25(R.string.focus_preset_25, 25, false),
+    DEEP_45(R.string.focus_preset_45, 45, false),
+    BREAK_5(R.string.focus_preset_break, 5, true)
+}
+
+data class FocusTimerUiState(
+    val preset: FocusPreset = FocusPreset.POMODORO_25,
+    val totalSeconds: Int = FocusPreset.POMODORO_25.minutes * 60,
+    val remainingSeconds: Int = FocusPreset.POMODORO_25.minutes * 60,
+    val isRunning: Boolean = false,
+    val completedCelebration: Boolean = false,
+    val todayFocusMinutes: Int = 0,
+    val todayFocusSessions: Int = 0
+) {
+    val progressFraction: Float
+        get() = if (totalSeconds <= 0) 0f
+        else ((totalSeconds - remainingSeconds).toFloat() / totalSeconds.toFloat()).coerceIn(0f, 1f)
+}
+
+enum class BreathingPattern(
+    @StringRes val labelRes: Int,
+    val inhaleSec: Int,
+    val holdSec: Int,
+    val exhaleSec: Int,
+    val defaultCycles: Int = 4
+) {
+    CALM_4_2_6(R.string.breathe_pattern_calm, 4, 2, 6, 4),
+    SLEEP_4_7_8(R.string.breathe_pattern_sleep, 4, 7, 8, 4)
+}
+
+enum class BreathingPhase(@StringRes val labelRes: Int) {
+    INHALE(R.string.breathe_phase_inhale),
+    HOLD(R.string.breathe_phase_hold),
+    EXHALE(R.string.breathe_phase_exhale)
+}
+
+data class BreathingGuideUiState(
+    val pattern: BreathingPattern = BreathingPattern.CALM_4_2_6,
+    val isRunning: Boolean = false,
+    val phase: BreathingPhase = BreathingPhase.INHALE,
+    val phaseProgress: Float = 0f,
+    val phaseSecondsLeft: Int = 4,
+    val currentCycle: Int = 1,
+    val totalCycles: Int = 4,
+    val completedCelebration: Boolean = false,
+    val todayBreathingSessions: Int = 0
+)
+
+data class InkDissolvePulse(
+    val id: Long = System.nanoTime(),
+    val normX: Float = 0.5f,
+    val normY: Float = 0.24f,
+    val isMajorTick: Boolean = false,
+    val isUserTap: Boolean = false
+)
+
 enum class SanctuaryMode {
     HOME,
     FEED,
@@ -261,6 +372,135 @@ enum class MindGazeTarget {
     }
 }
 
+enum class GrowthStage(
+    val stageNumber: Int,
+    val minLevel: Long,
+    @StringRes val labelRes: Int,
+    @StringRes val descRes: Int
+) {
+    SPROUT(
+        stageNumber = 1,
+        minLevel = 1L,
+        labelRes = R.string.growth_stage_sprout,
+        descRes = R.string.growth_stage_sprout_desc
+    ),
+    GLOW(
+        stageNumber = 2,
+        minLevel = 2L,
+        labelRes = R.string.growth_stage_glow,
+        descRes = R.string.growth_stage_glow_desc
+    ),
+    RADIANT(
+        stageNumber = 3,
+        minLevel = 4L,
+        labelRes = R.string.growth_stage_radiant,
+        descRes = R.string.growth_stage_radiant_desc
+    ),
+    ASTRAL(
+        stageNumber = 4,
+        minLevel = 7L,
+        labelRes = R.string.growth_stage_astral,
+        descRes = R.string.growth_stage_astral_desc
+    );
+
+    fun nextStage(): GrowthStage? = entries.getOrNull(ordinal + 1)
+
+    companion object {
+        fun fromBondLevel(bondLevel: Long): GrowthStage = when {
+            bondLevel >= ASTRAL.minLevel -> ASTRAL
+            bondLevel >= RADIANT.minLevel -> RADIANT
+            bondLevel >= GLOW.minLevel -> GLOW
+            else -> SPROUT
+        }
+
+        fun fromRaw(raw: String): GrowthStage =
+            entries.firstOrNull { it.name == raw.uppercase() } ?: SPROUT
+    }
+}
+
+enum class LumiGesture(
+    @StringRes val labelRes: Int,
+    val requiredStage: GrowthStage,
+    val durationSec: Float
+) {
+    CURIOUS_LEAN(
+        labelRes = R.string.gesture_curious_lean,
+        requiredStage = GrowthStage.SPROUT,
+        durationSec = 1.55f
+    ),
+    NOD_YES(
+        labelRes = R.string.gesture_nod_yes,
+        requiredStage = GrowthStage.GLOW,
+        durationSec = 1.35f
+    ),
+    SHY_SNUGGLE(
+        labelRes = R.string.gesture_shy_snuggle,
+        requiredStage = GrowthStage.GLOW,
+        durationSec = 1.75f
+    ),
+    TWIRL_DANCE(
+        labelRes = R.string.gesture_twirl_dance,
+        requiredStage = GrowthStage.RADIANT,
+        durationSec = 1.45f
+    ),
+    STAR_HOP(
+        labelRes = R.string.gesture_star_hop,
+        requiredStage = GrowthStage.RADIANT,
+        durationSec = 1.50f
+    ),
+    COMFORT_GLOW(
+        labelRes = R.string.gesture_comfort_glow,
+        requiredStage = GrowthStage.ASTRAL,
+        durationSec = 2.15f
+    );
+
+    companion object {
+        fun fromRaw(raw: String): LumiGesture? =
+            entries.firstOrNull { it.name == raw.uppercase() }
+    }
+}
+
+enum class VoiceEmotion(
+    @StringRes val labelRes: Int,
+    val accentColor: Color
+) {
+    WARM_AFFECTION(
+        labelRes = R.string.emotion_warm_affection,
+        accentColor = Color(0xFFFF8DAA)
+    ),
+    CHEERFUL_PLAY(
+        labelRes = R.string.emotion_cheerful_play,
+        accentColor = Color(0xFFFFC857)
+    ),
+    CURIOUS_WONDER(
+        labelRes = R.string.emotion_curious_wonder,
+        accentColor = Color(0xFF4FB8FF)
+    ),
+    GENTLE_COMFORT(
+        labelRes = R.string.emotion_gentle_comfort,
+        accentColor = Color(0xFFFFB88C)
+    ),
+    SLEEPY_SOOTHE(
+        labelRes = R.string.emotion_sleepy_soothe,
+        accentColor = Color(0xFF9B95FF)
+    ),
+    SURPRISED_DELIGHT(
+        labelRes = R.string.emotion_surprised_delight,
+        accentColor = Color(0xFF5CE1C6)
+    );
+
+    companion object {
+        fun fromRaw(raw: String): VoiceEmotion? =
+            entries.firstOrNull { it.name == raw.uppercase() }
+    }
+}
+
+data class GestureTriggerEvent(
+    val id: Long = System.nanoTime(),
+    val gesture: LumiGesture,
+    val emotion: VoiceEmotion? = null
+)
+
 data class LumiThought(
     val id: Long = System.nanoTime(),
     val symbol: ThoughtSymbol,
@@ -268,7 +508,9 @@ data class LumiThought(
     val gazeTarget: MindGazeTarget,
     val energyLevel: Float,
     val hesitationSeconds: Float,
-    val quietImpression: String
+    val quietImpression: String,
+    val voiceEmotion: VoiceEmotion? = null,
+    val gestureCue: LumiGesture? = null
 )
 
 sealed interface LumiMindUiState {
@@ -278,12 +520,20 @@ sealed interface LumiMindUiState {
     data class Error(val message: String) : LumiMindUiState
 }
 
-enum class PersonalityArchetype(@StringRes val labelRes: Int) {
-    SPROUTING(R.string.personality_sprouting),
-    AFFECTIONATE(R.string.personality_affectionate),
-    CURIOUS(R.string.personality_curious),
-    SERENE(R.string.personality_serene),
-    HARMONIOUS(R.string.personality_harmonious)
+enum class PersonalityArchetype(
+    @StringRes val labelRes: Int,
+    @StringRes val motifDescRes: Int
+) {
+    SPROUTING(R.string.personality_sprouting, R.string.evolution_motif_sprouting),
+    AFFECTIONATE(R.string.personality_affectionate, R.string.evolution_motif_affectionate),
+    CURIOUS(R.string.personality_curious, R.string.evolution_motif_curious),
+    SERENE(R.string.personality_serene, R.string.evolution_motif_serene),
+    HARMONIOUS(R.string.personality_harmonious, R.string.evolution_motif_harmonious);
+
+    companion object {
+        fun fromRaw(raw: String): PersonalityArchetype =
+            entries.firstOrNull { it.name == raw.uppercase() } ?: SPROUTING
+    }
 }
 
 @Keep
@@ -313,6 +563,29 @@ data class CompanionProfile(
     fun resolvedAura(): AuraColor = AuraColor.fromRaw(auraColor)
 
     fun resolvedCharm(): LightCharm = LightCharm.fromRaw(equippedCharm)
+
+    fun growthStage(): GrowthStage = GrowthStage.fromBondLevel(bondLevel)
+
+    fun isGestureUnlocked(gesture: LumiGesture): Boolean =
+        growthStage().stageNumber >= gesture.requiredStage.stageNumber
+
+    fun unlockedGestures(): List<LumiGesture> =
+        LumiGesture.entries.filter { isGestureUnlocked(it) }
+
+    fun levelsUntilNextStage(): Int? {
+        val next = growthStage().nextStage() ?: return null
+        return (next.minLevel - bondLevel).coerceAtLeast(1L).toInt()
+    }
+
+    fun stageProgressFraction(): Float {
+        val stage = growthStage()
+        val next = stage.nextStage() ?: return 1f
+        val spanLevels = (next.minLevel - stage.minLevel).coerceAtLeast(1L)
+        val totalSpanExp = spanLevels * 100L
+        val currentStageStartExp = (stage.minLevel - 1L) * 100L
+        val progressExp = (bondExp - currentStageStartExp).coerceAtLeast(0L)
+        return (progressExp.toFloat() / totalSpanExp.toFloat()).coerceIn(0f, 1f)
+    }
 
     fun isCharmUnlocked(charm: LightCharm): Boolean = when (charm) {
         LightCharm.NONE, LightCharm.DEW_DROP -> true

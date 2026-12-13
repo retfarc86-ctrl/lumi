@@ -30,7 +30,7 @@
     <string name="stat_days_together">%1$d日目</string>
 
     <!-- Interactive Hints -->
-    <string name="hint_home">なでたり、つついたり、ぎゅっと長押ししてみてね</string>
+    <string name="hint_home">なでたり、ダブルタップ、長押しや声でふれあってみてね</string>
     <string name="hint_nap_active">すやすや休憩中…そっと触れると起きるよ</string>
     <string name="hint_feed">あげたい光のおやつをタップしてね</string>
     <string name="hint_play_ball">画面をタップして、ひかり玉をころがそう</string>
@@ -149,6 +149,106 @@
     <string name="voice_permission_denied">マイクの許可があると、ルミに声で話しかけられます</string>
     <string name="voice_unavailable">この端末では音声認識を利用できません</string>
     <string name="voice_no_match">うまく聞き取れませんでした。もう一度話しかけてみてね</string>
+
+    <!-- Growth & Evolution -->
+    <string name="growth_chronicle_title">せいちょうのきろく</string>
+    <string name="growth_stage_badge">Stage %1$d</string>
+    <string name="growth_stage_sprout">めばえ</string>
+    <string name="growth_stage_glow">ほのか</string>
+    <string name="growth_stage_radiant">かがやき</string>
+    <string name="growth_stage_astral">ほしあかり</string>
+    <string name="growth_stage_sprout_desc">生まれたての透き通る光球。これから君との時間で色づいていくよ。</string>
+    <string name="growth_stage_glow_desc">内側に小さな光核が灯り、うなずきや照れ仕草を覚えたよ。</string>
+    <string name="growth_stage_radiant_desc">性格に合わせた光のオーラが芽生え、くるりダンスや星ジャンプを披露するよ。</string>
+    <string name="growth_stage_astral_desc">多重の光輪と星くずをまとう完成フォルム。すべての仕草で寄り添うよ。</string>
+    <string name="growth_next_milestone">つぎの進化まで あとLv.%1$d</string>
+    <string name="growth_max_stage">ほしあかりの完成フォルムに到達</string>
+    <string name="growth_gestures_title">おぼえた仕草（タップで披露）</string>
+    <string name="growth_gesture_locked_hint">Stage %1$d（Lv.%2$d〜）で解放されるよ</string>
+    <string name="growth_celebration_badge">あたらしい光に進化したよ</string>
+    <string name="growth_celebration_dismiss">そっと見守る</string>
+    <string name="evolution_motif_sprouting">無垢な光核</string>
+    <string name="evolution_motif_affectionate">桜色の花びら光輪</string>
+    <string name="evolution_motif_curious">双子スピカの公転</string>
+    <string name="evolution_motif_serene">静謐な三日月ミスト</string>
+    <string name="evolution_motif_harmonious">虹色のオーロラ帯</string>
+
+    <!-- Living Gestures -->
+    <string name="gesture_curious_lean">くびかしげ</string>
+    <string name="gesture_nod_yes">こっくり頷き</string>
+    <string name="gesture_shy_snuggle">てれくさ揺れ</string>
+    <string name="gesture_twirl_dance">くるりダンス</string>
+    <string name="gesture_star_hop">ほしジャンプ</string>
+    <string name="gesture_comfort_glow">ぬくもり光輪</string>
+
+    <!-- Voice Emotion Nuances -->
+    <string name="emotion_warm_affection">あたたかな気持ち</string>
+    <string name="emotion_cheerful_play">わくわく</string>
+    <string name="emotion_curious_wonder">ふしぎ</string>
+    <string name="emotion_gentle_comfort">そっと寄り添い</string>
+    <string name="emotion_sleepy_soothe">やすらぎ</string>
+    <string name="emotion_surprised_delight">うれしい驚き</string>
+
+    <!-- UI/UX Refinement Labels -->
+    <string name="tab_growth_style">成長・すがた</string>
+    <string name="tab_memories">おもいで</string>
+    <string name="tab_settings">せってい</string>
+    <string name="cd_expand_hud">ステータス詳細を開閉</string>
+    <string name="action_nap_short">おやすみ</string>
+    <string name="action_wake_short">おこす</string>
+    <string name="action_mind_short">きもち</string>
+    <string name="action_desk_short">よりそい</string>
+    <string name="hud_open_chronicle">成長・設定を見る</string>
+    <string name="loading_lumi_room">ルミのおへやを準備しています…</string>
+
+    <!-- Seasonal Weather Sanctuary -->
+    <string name="weather_section_title">季節・お天気の情景</string>
+    <string name="weather_auto">季節じどう</string>
+    <string name="weather_clear">はれ</string>
+    <string name="weather_rain">しとしと雨</string>
+    <string name="weather_sakura">さくら吹雪</string>
+    <string name="weather_firefly">ほたる風</string>
+    <string name="weather_autumn">あきのもみじ</string>
+    <string name="weather_snow">こなゆき</string>
+    <string name="cd_weather_toggle">季節・お天気の演出を切り替え</string>
+
+    <!-- Companion Rhythm Mode (Ink Clock, Focus Timer, Deep Breathing) -->
+    <string name="rhythm_tab_clock">時計</string>
+    <string name="rhythm_tab_focus">集中</string>
+    <string name="rhythm_tab_breathe">深呼吸</string>
+    <string name="rhythm_exit_action">おへやへ戻る</string>
+    <string name="clock_ink_hint">数字がインクのように溶けて、空間を今の時間の色に染めていくよ（タップも可）</string>
+    <string name="focus_preset_15">15分</string>
+    <string name="focus_preset_25">25分</string>
+    <string name="focus_preset_45">45分</string>
+    <string name="focus_preset_break">5分休憩</string>
+    <string name="focus_start">集中をはじめる</string>
+    <string name="focus_break_start">休憩をはじめる</string>
+    <string name="focus_pause">一時停止</string>
+    <string name="focus_resume">つづける</string>
+    <string name="focus_reset">リセット</string>
+    <string name="focus_running_hint">ルミがそっと隣で寄り添っているよ</string>
+    <string name="focus_break_hint">肩の力をぬいて、ちょっと一息つこう</string>
+    <string name="focus_completed_title">おつかれさま！やりきったね</string>
+    <string name="focus_completed_break_cta">5分休憩する</string>
+    <string name="focus_completed_next_cta">もう1セット</string>
+    <string name="focus_today_summary">きょうの集中 %1$d分・%2$d回</string>
+    <string name="breathe_pattern_calm">4-2-6 整える</string>
+    <string name="breathe_pattern_sleep">4-7-8 おやすみ</string>
+    <string name="breathe_phase_inhale">ゆっくり すう</string>
+    <string name="breathe_phase_hold">そっと とめる</string>
+    <string name="breathe_phase_exhale">ふぅっと はく</string>
+    <string name="breathe_start">深呼吸をはじめる</string>
+    <string name="breathe_stop">おわる</string>
+    <string name="breathe_idle_hint">ルミの呼吸と光に合わせて、こころをゆっくり整えよう</string>
+    <string name="breathe_cycle_label">サイクル %1$d / %2$d</string>
+    <string name="breathe_completed_title">すっきりと整ったね</string>
+    <string name="breathe_today_summary">きょうの深呼吸 %1$d回</string>
+    <string name="rhythm_stats_section_title">きょうの生活リズム</string>
+    <string name="rhythm_stats_focus_label">集中タイム</string>
+    <string name="rhythm_stats_focus_value">%1$d分（%2$d回）</string>
+    <string name="rhythm_stats_breathe_label">深呼吸リラックス</string>
+    <string name="rhythm_stats_breathe_value">%1$d回</string>
 
     <!-- Errors & Messages -->
     <string name="error_load_companion">データの読み込みに失敗しました</string>

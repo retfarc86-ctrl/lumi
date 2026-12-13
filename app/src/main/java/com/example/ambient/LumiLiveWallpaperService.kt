@@ -17,8 +17,11 @@ import androidx.compose.ui.graphics.toArgb
 import com.example.data.AmbientSnapshot
 import com.example.data.AmbientSnapshotCache
 import com.example.data.AuraColor
+import com.example.data.GrowthStage
 import com.example.data.LightCharm
+import com.example.data.PersonalityArchetype
 import com.example.data.TimeOfDayPhase
+import com.example.data.WeatherAmbience
 import java.util.Calendar
 import kotlin.math.PI
 import kotlin.math.abs
@@ -165,12 +168,13 @@ class LumiLiveWallpaperService : WallpaperService() {
             val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
             val phase = snapshot.timePreference.resolvePhase(hour)
 
-            // 1. Bright circadian porcelain backdrop (clean upper zone for lock-screen clock)
+            // 1. Circadian backdrop harmonized with the main sanctuary (deep indigo moonlit night)
+            val isNight = phase == TimeOfDayPhase.NIGHT
             val (topBg, midBg, botBg) = when (phase) {
-                TimeOfDayPhase.MORNING -> Triple(0xFFF7FBFF.toInt(), 0xFFF0F7FF.toInt(), 0xFFE8F3FF.toInt())
-                TimeOfDayPhase.DAY -> Triple(0xFFFFFFFF.toInt(), 0xFFFAFBFD.toInt(), 0xFFF4F8FE.toInt())
-                TimeOfDayPhase.DUSK -> Triple(0xFFFFFBF6.toInt(), 0xFFFFF5EE.toInt(), 0xFFFDF0F4.toInt())
-                TimeOfDayPhase.NIGHT -> Triple(0xFFEEF3FB.toInt(), 0xFFE7EEF9.toInt(), 0xFFDEE7F6.toInt())
+                TimeOfDayPhase.MORNING -> Triple(0xFFF3F9FF.toInt(), 0xFFEAF5FF.toInt(), 0xFFE0EEFF.toInt())
+                TimeOfDayPhase.DAY -> Triple(0xFFFFFFFF.toInt(), 0xFFF8FBFF.toInt(), 0xFFEEF5FE.toInt())
+                TimeOfDayPhase.DUSK -> Triple(0xFFFFF7F0.toInt(), 0xFFFDEEE8.toInt(), 0xFFF8E3EC.toInt())
+                TimeOfDayPhase.NIGHT -> Triple(0xFF111A2E.toInt(), 0xFF192642.toInt(), 0xFF233458.toInt())
             }
             fillPaint.shader = LinearGradient(
                 0f, 0f, 0f, h,
@@ -179,6 +183,32 @@ class LumiLiveWallpaperService : WallpaperService() {
                 Shader.TileMode.CLAMP
             )
             canvas.drawRect(0f, 0f, w, h, fillPaint)
+
+            // Quiet crescent moon at night (gracefully clear of lock-screen clock)
+            if (isNight) {
+                val moonX = w * 0.82f
+                val moonY = h * 0.20f
+                val moonR = (minDim * 0.052f).coerceIn(18f, 34f)
+                fillPaint.shader = RadialGradient(
+                    moonX, moonY, moonR * 3.6f,
+                    intArrayOf(withAlpha(0xFFFFF4D2.toInt(), 0.24f), Color.TRANSPARENT),
+                    floatArrayOf(0f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawCircle(moonX, moonY, moonR * 3.6f, fillPaint)
+                fillPaint.shader = null
+                fillPaint.color = withAlpha(0xFFFFF7DE.toInt(), 0.90f)
+                canvas.save()
+                canvas.translate(moonX, moonY)
+                canvas.rotate(-18f)
+                tempPath.reset()
+                tempPath.moveTo(0f, -moonR)
+                tempPath.cubicTo(-moonR * 0.88f, -moonR * 0.92f, -moonR * 0.88f, moonR * 0.92f, 0f, moonR)
+                tempPath.cubicTo(-moonR * 0.38f, moonR * 0.62f, -moonR * 0.38f, -moonR * 0.62f, 0f, -moonR)
+                tempPath.close()
+                canvas.drawPath(tempPath, fillPaint)
+                canvas.restore()
+            }
 
             // Position Lumi comfortably below the lock-screen clock (~57% height)
             val radius = (minDim * 0.21f).coerceIn(78f, 195f)
@@ -192,25 +222,34 @@ class LumiLiveWallpaperService : WallpaperService() {
             val haloArgb = aura.haloGlow.toArgb()
 
             // Soft atmospheric bloom behind Lumi
-            val bloomR = minDim * 0.58f
+            val bloomR = minDim * (if (isNight) 0.66f else 0.58f)
             fillPaint.shader = RadialGradient(
                 cx, cy, bloomR,
-                intArrayOf(withAlpha(haloArgb, 0.14f), withAlpha(edgeArgb, 0.04f), Color.TRANSPARENT),
+                intArrayOf(
+                    withAlpha(haloArgb, if (isNight) 0.28f else 0.14f),
+                    withAlpha(edgeArgb, if (isNight) 0.10f else 0.04f),
+                    Color.TRANSPARENT
+                ),
                 floatArrayOf(0f, 0.55f, 1f),
                 Shader.TileMode.CLAMP
             )
             canvas.drawCircle(cx, cy, bloomR, fillPaint)
 
-            // Subtle ambient motes
+            // Subtle ambient motes (brighter starlight at night)
             fillPaint.shader = null
+            val moteBase = if (isNight) 0xFFE3F0FF.toInt() else haloArgb
             motes.forEach { m ->
                 val mx = ((m.nx + sin(timeSec * m.speed * 0.35f + m.phase) * 0.02f).coerceIn(0f, 1f)) * w
                 val rawY = (m.ny - timeSec * m.speed * 0.01f) % 1f
                 val my = (if (rawY < 0f) rawY + 1f else rawY) * h
-                val twinkle = 0.16f + 0.32f * ((sin(timeSec * 1.5f + m.phase) + 1f) * 0.5f)
-                fillPaint.color = withAlpha(haloArgb, twinkle)
+                val twinkle = 0.20f + (if (isNight) 0.52f else 0.32f) * ((sin(timeSec * 1.5f + m.phase) + 1f) * 0.5f)
+                fillPaint.color = withAlpha(moteBase, twinkle)
                 canvas.drawCircle(mx, my, m.radiusScale, fillPaint)
             }
+
+            // Lightweight seasonal weather overlay synced with Lumi's weather preference
+            val weather = snapshot.weatherPreference.resolve(Calendar.getInstance().get(Calendar.MONTH))
+            drawWallpaperWeather(canvas, weather, isNight, w, h, timeSec)
 
             // Touch ripple feedback
             if (rippleAlpha > 0.01f) {
@@ -220,20 +259,21 @@ class LumiLiveWallpaperService : WallpaperService() {
                 canvas.drawCircle(rippleX, rippleY, rippleRadius, strokePaint)
             }
 
-            // 2. Delicate floor shadow
-            val shadowW = radius * 1.48f
-            val shadowH = radius * 0.25f
+            // 2. Delicate floor reflection & shadow
+            val shadowW = radius * 1.52f
+            val shadowH = radius * 0.26f
             fillPaint.shader = RadialGradient(
                 cx, floorY, shadowW * 0.58f,
-                intArrayOf(withAlpha(coreArgb, 0.13f), Color.TRANSPARENT),
+                intArrayOf(withAlpha(if (isNight) haloArgb else coreArgb, if (isNight) 0.20f else 0.14f), Color.TRANSPARENT),
                 floatArrayOf(0f, 1f),
                 Shader.TileMode.CLAMP
             )
             tempRect.set(cx - shadowW / 2f, floorY - shadowH / 2f, cx + shadowW / 2f, floorY + shadowH / 2f)
             canvas.drawOval(tempRect, fillPaint)
 
-            // 3. Breathing translucent luminous sphere
-            val breath = 1f + sin(timeSec * 1.85f) * 0.022f
+            // 3. Asymmetric natural breathing translucent luminous sphere
+            val breathWave = sin(timeSec * 1.85f) + 0.24f * sin(timeSec * 3.7f - 0.65f)
+            val breath = 1f + breathWave * 0.022f
             val scaleX = breath + if (happyTimer > 0f) sin(timeSec * 16f) * 0.04f else 0f
             val scaleY = (2f - breath) - if (happyTimer > 0f) sin(timeSec * 16f) * 0.04f else 0f
 
@@ -251,19 +291,41 @@ class LumiLiveWallpaperService : WallpaperService() {
             canvas.translate(cx, cy)
             canvas.scale(scaleX, scaleY)
 
-            // Misty outer halo
-            val haloR = radius * 1.24f
+            // Misty outer halo (grows deeper with evolution stage)
+            val stage = snapshot.growthStage
+            val personality = snapshot.personality
+            val stageHaloScale = when (stage) {
+                GrowthStage.SPROUT -> 1.0f
+                GrowthStage.GLOW -> 1.05f
+                GrowthStage.RADIANT -> 1.10f
+                GrowthStage.ASTRAL -> 1.16f
+            }
+            val haloR = radius * 1.24f * stageHaloScale
             fillPaint.shader = RadialGradient(
                 0f, 0f, haloR,
                 intArrayOf(
-                    withAlpha(haloArgb, 0.24f),
-                    withAlpha(edgeArgb, 0.12f),
+                    withAlpha(haloArgb, 0.25f),
+                    withAlpha(edgeArgb, 0.13f),
                     Color.TRANSPARENT
                 ),
-                floatArrayOf(0.65f, 0.85f, 1f),
+                floatArrayOf(0.64f, 0.85f, 1f),
                 Shader.TileMode.CLAMP
             )
             canvas.drawCircle(0f, 0f, haloR, fillPaint)
+
+            // Stage 3+ subtle evolved ring behind orb
+            if (stage.stageNumber >= GrowthStage.RADIANT.stageNumber) {
+                strokePaint.shader = null
+                val motifColor = when (personality) {
+                    PersonalityArchetype.AFFECTIONATE -> aura.cheekBlush.toArgb()
+                    PersonalityArchetype.CURIOUS -> 0xFFFFD873.toInt()
+                    PersonalityArchetype.SERENE -> 0xFF9FB8FF.toInt()
+                    else -> edgeArgb
+                }
+                strokePaint.color = withAlpha(motifColor, 0.34f)
+                strokePaint.strokeWidth = 2.6f
+                canvas.drawCircle(0f, 0f, radius * (1.28f + sin(timeSec * 1.3f) * 0.03f), strokePaint)
+            }
 
             // Main jelly-glass orb
             fillPaint.shader = RadialGradient(
@@ -279,23 +341,55 @@ class LumiLiveWallpaperService : WallpaperService() {
             )
             canvas.drawCircle(0f, 0f, radius, fillPaint)
 
-            // Soft top highlight
+            // Stage 2+ inner light nucleus
+            if (stage.stageNumber >= GrowthStage.GLOW.stageNumber) {
+                val coreR = radius * (if (stage == GrowthStage.ASTRAL) 0.54f else 0.44f) * (0.9f + 0.1f * sin(timeSec * 2.2f))
+                fillPaint.shader = RadialGradient(
+                    0f, radius * 0.22f, coreR,
+                    intArrayOf(withAlpha(Color.WHITE, 0.40f), Color.TRANSPARENT),
+                    floatArrayOf(0f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawCircle(0f, radius * 0.22f, coreR, fillPaint)
+            }
+
+            // Subtle lower floor bounce-light + soft top highlight
+            fillPaint.shader = RadialGradient(
+                0f, radius * 0.66f, radius * 0.54f,
+                intArrayOf(withAlpha(Color.WHITE, 0.20f), Color.TRANSPARENT),
+                floatArrayOf(0f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(0f, 0f, radius * 0.96f, fillPaint)
+
             fillPaint.shader = RadialGradient(
                 -radius * 0.28f, -radius * 0.34f, radius * 0.72f,
-                intArrayOf(withAlpha(Color.WHITE, 0.26f), withAlpha(Color.WHITE, 0.04f), Color.TRANSPARENT),
+                intArrayOf(withAlpha(Color.WHITE, 0.32f), withAlpha(Color.WHITE, 0.06f), Color.TRANSPARENT),
                 floatArrayOf(0f, 0.55f, 1f),
                 Shader.TileMode.CLAMP
             )
             canvas.drawCircle(0f, 0f, radius, fillPaint)
 
+            // Glossy jelly specular crescent + glint dot
+            strokePaint.shader = null
+            strokePaint.color = withAlpha(Color.WHITE, 0.46f)
+            strokePaint.strokeWidth = radius * 0.064f
+            tempPath.reset()
+            tempPath.moveTo(-radius * 0.52f, -radius * 0.26f)
+            tempPath.quadTo(-radius * 0.40f, -radius * 0.60f, -radius * 0.08f, -radius * 0.64f)
+            canvas.drawPath(tempPath, strokePaint)
+            fillPaint.shader = null
+            fillPaint.color = withAlpha(Color.WHITE, 0.58f)
+            canvas.drawCircle(-radius * 0.56f, -radius * 0.14f, radius * 0.034f, fillPaint)
+
             // Rim sheen
             strokePaint.shader = LinearGradient(
                 0f, -radius, 0f, radius,
-                intArrayOf(withAlpha(Color.WHITE, 0.52f), withAlpha(edgeArgb, 0.32f), withAlpha(coreArgb, 0.25f)),
+                intArrayOf(withAlpha(Color.WHITE, 0.65f), withAlpha(edgeArgb, 0.32f), withAlpha(Color.WHITE, 0.25f)),
                 null,
                 Shader.TileMode.CLAMP
             )
-            strokePaint.strokeWidth = 2.6f
+            strokePaint.strokeWidth = if (stage == GrowthStage.ASTRAL) 3.1f else 2.6f
             canvas.drawCircle(0f, 0f, radius - 1.5f, strokePaint)
             strokePaint.shader = null
 
@@ -346,7 +440,20 @@ class LumiLiveWallpaperService : WallpaperService() {
                 }
             }
 
-            // 5. Equipped Light Charm
+            // 5. Stage 4 Astral constellation stars
+            if (stage == GrowthStage.ASTRAL) {
+                fillPaint.shader = null
+                val twoPi = 2f * PI.toFloat()
+                for (i in 0 until 4) {
+                    val angle = -timeSec * 0.42f + i * (twoPi / 4f)
+                    val sx = cos(angle) * radius * 1.40f
+                    val sy = sin(angle) * radius * 1.40f
+                    val twinkle = 0.55f + 0.45f * ((sin(timeSec * 3.0f + i * 1.6f) + 1f) * 0.5f)
+                    drawStar(canvas, sx, sy, radius * (0.06f + 0.03f * twinkle), withAlpha(0xFFFFF1B8.toInt(), twinkle))
+                }
+            }
+
+            // 6. Equipped Light Charm
             drawCharm(canvas, snapshot.equippedCharm, radius, aura, timeSec)
 
             canvas.restore()
@@ -439,6 +546,85 @@ class LumiLiveWallpaperService : WallpaperService() {
             tempPath.close()
             fillPaint.color = color
             canvas.drawPath(tempPath, fillPaint)
+        }
+
+        private fun drawWallpaperWeather(
+            canvas: Canvas,
+            weather: WeatherAmbience,
+            isNight: Boolean,
+            w: Float,
+            h: Float,
+            timeSec: Float
+        ) {
+            if (weather == WeatherAmbience.CLEAR) return
+            fillPaint.shader = null
+            strokePaint.shader = null
+
+            when (weather) {
+                WeatherAmbience.GENTLE_RAIN -> {
+                    strokePaint.color = withAlpha(if (isNight) 0xFFB8DAFF.toInt() else 0xFF7CB2F5.toInt(), 0.36f)
+                    strokePaint.strokeWidth = 2.2f
+                    motes.forEach { m ->
+                        val rawY = (m.ny + timeSec * (0.42f + m.speed * 0.35f)) % 1.08f
+                        val rawX = (m.nx - timeSec * 0.07f + 10f) % 1f
+                        val x = rawX * w
+                        val y = rawY * h
+                        canvas.drawLine(x, y, x - 5f, y + 28f, strokePaint)
+                    }
+                }
+
+                WeatherAmbience.SAKURA -> {
+                    motes.forEachIndexed { idx, m ->
+                        val y = ((m.ny + timeSec * (0.045f + m.speed * 0.03f)) % 1.05f) * h
+                        val x = ((m.nx + timeSec * 0.028f + sin(timeSec * 1.2f + m.phase) * 0.03f) % 1f) * w
+                        fillPaint.color = withAlpha(if (idx % 2 == 0) 0xFFFFB7CE.toInt() else 0xFFFFD8E6.toInt(), 0.72f)
+                        canvas.save()
+                        canvas.translate(x, y)
+                        canvas.rotate((timeSec * 40f + idx * 35f) % 360f)
+                        tempRect.set(-6f, -3.5f, 6f, 3.5f)
+                        canvas.drawOval(tempRect, fillPaint)
+                        canvas.restore()
+                    }
+                }
+
+                WeatherAmbience.FIREFLY_BREEZE -> {
+                    motes.forEach { m ->
+                        val x = ((m.nx + sin(timeSec * 0.45f + m.phase) * 0.05f).coerceIn(0.04f, 0.96f)) * w
+                        val y = ((m.ny + cos(timeSec * 0.38f + m.phase) * 0.04f).coerceIn(0.10f, 0.86f)) * h
+                        val glow = 0.25f + 0.65f * ((sin(timeSec * 2.1f + m.phase) + 1f) * 0.5f)
+                        fillPaint.color = withAlpha(0xFFFFE07D.toInt(), glow * 0.45f)
+                        canvas.drawCircle(x, y, m.radiusScale * 3.2f, fillPaint)
+                        fillPaint.color = withAlpha(0xFFFFF8D6.toInt(), glow * 0.92f)
+                        canvas.drawCircle(x, y, m.radiusScale * 1.1f, fillPaint)
+                    }
+                }
+
+                WeatherAmbience.AUTUMN_LEAVES -> {
+                    val palette = intArrayOf(0xFFE06D44.toInt(), 0xFFF29D4B.toInt(), 0xFFD9534F.toInt())
+                    motes.forEachIndexed { idx, m ->
+                        val y = ((m.ny + timeSec * (0.05f + m.speed * 0.035f)) % 1.05f) * h
+                        val x = ((m.nx + sin(timeSec * 1.1f + m.phase) * 0.05f + 1f) % 1f) * w
+                        fillPaint.color = withAlpha(palette[idx % palette.size], 0.72f)
+                        canvas.save()
+                        canvas.translate(x, y)
+                        canvas.rotate((timeSec * 48f + idx * 42f) % 360f)
+                        tempRect.set(-7.5f, -4f, 7.5f, 4f)
+                        canvas.drawOval(tempRect, fillPaint)
+                        canvas.restore()
+                    }
+                }
+
+                WeatherAmbience.WINTER_SNOW -> {
+                    motes.forEach { m ->
+                        val y = ((m.ny + timeSec * (0.035f + m.speed * 0.025f)) % 1.05f) * h
+                        val x = ((m.nx + sin(timeSec * 0.85f + m.phase) * 0.025f + 1f) % 1f) * w
+                        fillPaint.color = withAlpha(if (isNight) 0xFFFFFFFF.toInt() else 0xFFDCEBFF.toInt(), 0.78f)
+                        canvas.drawCircle(x, y, m.radiusScale * 1.35f, fillPaint)
+                    }
+                }
+
+                WeatherAmbience.CLEAR -> Unit
+            }
         }
 
         private fun withAlpha(argb: Int, alphaFraction: Float): Int {

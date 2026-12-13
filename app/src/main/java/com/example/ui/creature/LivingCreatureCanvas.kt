@@ -30,22 +30,36 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntSize
 import com.example.R
 import com.example.data.AuraColor
+import com.example.data.BreathingGuideUiState
+import com.example.data.BreathingPhase
 import com.example.data.CompanionMood
+import com.example.data.CompanionRhythmTab
+import com.example.data.FocusTimerUiState
+import com.example.data.GestureTriggerEvent
+import com.example.data.GrowthStage
+import com.example.data.InkDissolvePulse
 import com.example.data.LightCharm
+import com.example.data.LumiGesture
 import com.example.data.LumiMindUiState
 import com.example.data.LumiThought
 import com.example.data.MindGazeTarget
 import com.example.data.MindIntent
+import com.example.data.PersonalityArchetype
 import com.example.data.PlayToy
 import com.example.data.SanctuaryMode
 import com.example.data.TimeOfDayPhase
 import com.example.data.TreatItem
+import com.example.data.VoiceEmotion
+import com.example.data.WeatherAmbience
 import com.example.sensory.DeviceSensorState
 import com.example.sensory.HapticCue
 import com.example.sensory.SensoryFeedbackEngine
 import com.example.sensory.SoundCue
 import com.example.viewmodel.PendingTreatEvent
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
 import kotlin.random.Random
@@ -55,7 +69,10 @@ private enum class AutonomousBehavior {
     CURIOUS_PEEK,
     STRETCH,
     HAPPY_SPIN,
-    DOZING
+    DOZING,
+    SOFT_NOD,
+    PLAYFUL_WINK,
+    DROWSY_BOB
 }
 
 @Composable
@@ -86,7 +103,18 @@ fun LivingCreatureCanvas(
     isDeskMode: Boolean = false,
     sensoryEngine: SensoryFeedbackEngine? = null,
     isListeningVoice: Boolean = false,
-    voiceLevel: Float = 0f
+    voiceLevel: Float = 0f,
+    growthStage: GrowthStage = GrowthStage.SPROUT,
+    personality: PersonalityArchetype = PersonalityArchetype.SPROUTING,
+    gestureEvent: GestureTriggerEvent? = null,
+    activeVoiceEmotion: VoiceEmotion? = null,
+    onDoubleTapGesture: () -> Unit = {},
+    evolutionCelebrationStage: GrowthStage? = null,
+    weatherAmbience: WeatherAmbience = WeatherAmbience.CLEAR,
+    rhythmTab: CompanionRhythmTab = CompanionRhythmTab.CLOCK,
+    inkDissolvePulse: InkDissolvePulse? = null,
+    focusTimerState: FocusTimerUiState = FocusTimerUiState(),
+    breathingState: BreathingGuideUiState = BreathingGuideUiState()
 ) {
     val haptic = LocalHapticFeedback.current
     val canvasCd = stringResource(R.string.cd_lumi_canvas)
@@ -107,11 +135,17 @@ fun LivingCreatureCanvas(
     val latestSensory by rememberUpdatedState(sensoryEngine)
     val latestIsListeningVoice by rememberUpdatedState(isListeningVoice)
     val latestVoiceLevel by rememberUpdatedState(voiceLevel)
+    val latestGrowthStage by rememberUpdatedState(growthStage)
+    val latestWeather by rememberUpdatedState(weatherAmbience)
+    val latestRhythmTab by rememberUpdatedState(rhythmTab)
+    val latestFocusState by rememberUpdatedState(focusTimerState)
+    val latestBreathingState by rememberUpdatedState(breathingState)
     val latestOnPet by rememberUpdatedState(onPetCompleted)
     val latestOnWake by rememberUpdatedState(onWakeFromNap)
     val latestOnTreatConsumed by rememberUpdatedState(onTreatConsumed)
     val latestOnPlayAction by rememberUpdatedState(onPlayAction)
     val latestOnThoughtBubbleTapped by rememberUpdatedState(onThoughtBubbleTapped)
+    val latestOnDoubleTapGesture by rememberUpdatedState(onDoubleTapGesture)
 
     fun triggerHaptic(cue: HapticCue, fallback: HapticFeedbackType = HapticFeedbackType.TextHandleMove) {
         val engine = latestSensory
@@ -126,23 +160,48 @@ fun LivingCreatureCanvas(
     var frameTick by remember { mutableLongStateOf(0L) }
     var timeSec by remember { mutableFloatStateOf(0f) }
 
-    // Kinematics
+    // Kinematics & 2nd-order jelly spring oscillators
     var posX by remember { mutableFloatStateOf(0f) }
     var posY by remember { mutableFloatStateOf(0f) }
     var velX by remember { mutableFloatStateOf(0f) }
     var velY by remember { mutableFloatStateOf(0f) }
     var squashX by remember { mutableFloatStateOf(1f) }
     var squashY by remember { mutableFloatStateOf(1f) }
+    var squashVelX by remember { mutableFloatStateOf(0f) }
+    var squashVelY by remember { mutableFloatStateOf(0f) }
+    // 360-degree directional soft-body strain spring (e1 = A*cos(2θ), e2 = A*sin(2θ))
+    var strainE1 by remember { mutableFloatStateOf(0f) }
+    var strainE2 by remember { mutableFloatStateOf(0f) }
+    var strainVelE1 by remember { mutableFloatStateOf(0f) }
+    var strainVelE2 by remember { mutableFloatStateOf(0f) }
+    var pullFaceX by remember { mutableFloatStateOf(0f) }
+    var pullFaceY by remember { mutableFloatStateOf(0f) }
     var tiltDeg by remember { mutableFloatStateOf(0f) }
     var spinAngleDeg by remember { mutableFloatStateOf(0f) }
     var gazeX by remember { mutableFloatStateOf(0f) }
     var gazeY by remember { mutableFloatStateOf(0f) }
     var targetGazeX by remember { mutableFloatStateOf(0f) }
     var targetGazeY by remember { mutableFloatStateOf(0f) }
+    var saccadeTimer by remember { mutableFloatStateOf(1.8f) }
+    var idleGazeX by remember { mutableFloatStateOf(0f) }
+    var idleGazeY by remember { mutableFloatStateOf(0f) }
 
-    // Blink & non-verbal reaction timers
-    var blinkTimer by remember { mutableFloatStateOf(2.6f) }
+    // Secondary follow-through inertia for charms & aura motifs + subtle sky parallax
+    var followX by remember { mutableFloatStateOf(0f) }
+    var followY by remember { mutableFloatStateOf(0f) }
+    var followVelX by remember { mutableFloatStateOf(0f) }
+    var followVelY by remember { mutableFloatStateOf(0f) }
+    var parallaxX by remember { mutableFloatStateOf(0f) }
+    var parallaxY by remember { mutableFloatStateOf(0f) }
+
+    // Expressive dual-eye blink, double-blink, wink & drowsy half-lid timers
+    var blinkTimer by remember { mutableFloatStateOf(2.4f) }
     var blinkProgress by remember { mutableFloatStateOf(0f) }
+    var leftBlinkProgress by remember { mutableFloatStateOf(0f) }
+    var rightBlinkProgress by remember { mutableFloatStateOf(0f) }
+    var doubleBlinkPending by remember { mutableStateOf(false) }
+    var winkSide by remember { mutableIntStateOf(1) }
+    var drowsyLidAmount by remember { mutableFloatStateOf(0f) }
     var petHappyTimer by remember { mutableFloatStateOf(0f) }
     var eatingTimer by remember { mutableFloatStateOf(0f) }
     var eatingTreatKind by remember { mutableStateOf<TreatItem?>(null) }
@@ -154,23 +213,35 @@ fun LivingCreatureCanvas(
     var reunionTimer by remember { mutableFloatStateOf(0f) }
     var carryingBody by remember { mutableStateOf(false) }
 
-    // Multi-tap tickle detection
+    // Multi-tap tickle & omnidirectional stretch drag detection
     var lastPokeMillis by remember { mutableLongStateOf(0L) }
     var pokeStreak by remember { mutableIntStateOf(0) }
     var petStrokeAccum by remember { mutableFloatStateOf(0f) }
     var activeFinger by remember { mutableStateOf<Offset?>(null) }
+    var dragStartPos by remember { mutableStateOf<Offset?>(null) }
+    var dragStartedOnBody by remember { mutableStateOf(false) }
+    var lastStretchHapticLevel by remember { mutableIntStateOf(0) }
 
     // Autonomous behavior & inner mind deliberation timers
     var autoBehavior by remember { mutableStateOf(AutonomousBehavior.NONE) }
     var autoBehaviorTimer by remember { mutableFloatStateOf(0f) }
-    var nextAutoBehaviorIn by remember { mutableFloatStateOf(4.2f) }
+    var nextAutoBehaviorIn by remember { mutableFloatStateOf(3.4f) }
     var autoPeekDir by remember { mutableFloatStateOf(1f) }
+    var autoStretchAngleRad by remember { mutableFloatStateOf(PI.toFloat() * 0.5f) }
     var zzzEmitTimer by remember { mutableFloatStateOf(1.4f) }
     var mindHesitationTimer by remember { mutableFloatStateOf(0f) }
     var mindActionTimer by remember { mutableFloatStateOf(0f) }
     var activeThoughtRef by remember { mutableStateOf<LumiThought?>(null) }
 
-    // Particles, ripples, toys
+    // Living gesture choreography & voice-emotion glow timers
+    var activeGesture by remember { mutableStateOf<LumiGesture?>(null) }
+    var gestureTimer by remember { mutableFloatStateOf(0f) }
+    var gestureDuration by remember { mutableFloatStateOf(1f) }
+    var gestureEmotionTint by remember { mutableStateOf<VoiceEmotion?>(null) }
+    var emotionAuraTimer by remember { mutableFloatStateOf(0f) }
+    var starHopSecondTriggered by remember { mutableStateOf(false) }
+
+    // Particles, ripples, toys, poetic sky layers
     val particles = remember { mutableStateListOf<SparkleParticle>() }
     val ripples = remember { mutableStateListOf<AuraRipple>() }
     val bubbles = remember { mutableStateListOf<BubbleEntity>() }
@@ -181,8 +252,21 @@ fun LivingCreatureCanvas(
     var bubblePopStreak by remember { mutableIntStateOf(0) }
     var fireflyCatchCooldown by remember { mutableFloatStateOf(0f) }
 
+    val bokehOrbs = remember { createDefaultBokehOrbs() }
+    val internalMotes = remember { createDefaultInternalMotes() }
+    val shootingStar = remember { ShootingStarState() }
+    val watercolorWash = remember { WatercolorTimeWashState() }
+    val weatherState = remember { SeasonalWeatherState() }
+
+    // Lumi's living curiosity toward the watercolor ink clock & focus timer
+    var clockCuriosityTimer by remember { mutableFloatStateOf(0f) }
+    var clockCuriosityX by remember { mutableFloatStateOf(0.5f) }
+    var clockCuriosityY by remember { mutableFloatStateOf(0.24f) }
+    var clockPeekBoost by remember { mutableFloatStateOf(0f) }
+    var lastClockInterestTime by remember { mutableFloatStateOf(-10f) }
+
     val ambientMotes = remember {
-        List(26) { idx ->
+        List(28) { idx ->
             val rng = Random(idx * 97 + 13)
             AmbientMote(
                 normX = rng.nextFloat(),
@@ -199,6 +283,7 @@ fun LivingCreatureCanvas(
         val h = canvasSize.height.toFloat().coerceAtLeast(1f)
         val verticalRatio = when {
             previewOnly -> 0.50f
+            latestIsDeskMode -> 0.56f
             latestIsNapping -> 0.54f
             else -> 0.48f
         }
@@ -265,12 +350,19 @@ fun LivingCreatureCanvas(
         while (particles.size > 95) particles.removeAt(0)
     }
 
+    fun pickStretchAngleRad(): Float = when (Random.nextInt(3)) {
+        0 -> PI.toFloat() * 0.5f // Vertical upward stretch
+        1 -> 0f // Wide horizontal mochi stretch
+        else -> (if (Random.nextBoolean()) 1f else -1f) * (PI.toFloat() * 0.21f) // Playful diagonal stretch
+    }
+
     // Wake-up stretch when leaving nap mode
     var prevNapping by remember { mutableStateOf(isNapping) }
     LaunchedEffect(isNapping) {
         if (prevNapping && !isNapping) {
             autoBehavior = AutonomousBehavior.STRETCH
-            autoBehaviorTimer = 1.4f
+            autoStretchAngleRad = pickStretchAngleRad()
+            autoBehaviorTimer = 1.45f
             spawnSymbols(Offset(posX, posY - creatureRadius() * 0.8f), 6, latestAura.haloGlow, ParticleShape.SPARKLE)
             latestSensory?.playSound(SoundCue.CURIOUS_NOTE)
         }
@@ -337,6 +429,82 @@ fun LivingCreatureCanvas(
         }
     }
 
+    // Play signature living gesture choreography (from voice response, double-tap, or Growth Chronicle)
+    LaunchedEffect(gestureEvent?.id) {
+        val ev = gestureEvent ?: return@LaunchedEffect
+        if (previewOnly) return@LaunchedEffect
+        val origin = if (posX == 0f && posY == 0f) homeCenter() else Offset(posX, posY)
+        val r = creatureRadius()
+        activeGesture = ev.gesture
+        gestureDuration = ev.gesture.durationSec
+        gestureTimer = ev.gesture.durationSec
+        starHopSecondTriggered = false
+        if (ev.emotion != null) {
+            gestureEmotionTint = ev.emotion
+            emotionAuraTimer = 3.2f
+        }
+        val accent = ev.emotion?.accentColor ?: latestAura.haloGlow
+
+        if (evolutionCelebrationStage == null) {
+            latestSensory?.playGestureReaction(ev.gesture, ev.emotion)
+        }
+
+        when (ev.gesture) {
+            LumiGesture.CURIOUS_LEAN -> {
+                velY -= 110f
+                spawnRipple(origin, r * 1.7f, accent, 0.44f)
+                spawnSymbols(Offset(origin.x + r * 0.52f, origin.y - r * 0.72f), 2, accent, ParticleShape.QUESTION, upwardDrift = 36f)
+            }
+            LumiGesture.NOD_YES -> {
+                velY += 130f
+                petHappyTimer = maxOf(petHappyTimer, 1.1f)
+                spawnRipple(origin, r * 1.8f, accent, 0.46f)
+                spawnSymbols(Offset(origin.x, origin.y - r * 0.6f), 5, accent, ParticleShape.SPARKLE, upwardDrift = 55f)
+            }
+            LumiGesture.SHY_SNUGGLE -> {
+                petHappyTimer = maxOf(petHappyTimer, 1.75f)
+                spawnRipple(origin, r * 2.0f, latestAura.cheekBlush, 0.50f)
+                spawnSymbols(origin, 8, latestAura.cheekBlush, ParticleShape.HEART, upwardDrift = 58f)
+            }
+            LumiGesture.TWIRL_DANCE -> {
+                excitedTimer = maxOf(excitedTimer, 1.45f)
+                velY -= 260f
+                spawnRipple(origin, r * 2.2f, accent, 0.52f)
+                spawnSymbols(origin, 9, accent, ParticleShape.NOTE, upwardDrift = 72f)
+                spawnSymbols(origin, 6, latestAura.haloGlow, ParticleShape.SPARKLE, upwardDrift = 65f)
+            }
+            LumiGesture.STAR_HOP -> {
+                excitedTimer = maxOf(excitedTimer, 1.55f)
+                velY -= 310f
+                squashX = 0.86f
+                squashY = 1.22f
+                spawnRipple(origin, r * 2.3f, Color(0xFFFFD873), 0.56f)
+                spawnSymbols(origin, 12, Color(0xFFFFD873), ParticleShape.SPARKLE, upwardDrift = 92f)
+            }
+            LumiGesture.COMFORT_GLOW -> {
+                hugBlissTimer = maxOf(hugBlissTimer, 2.15f)
+                spawnRipple(origin, r * 2.65f, accent, 0.56f)
+                spawnRipple(origin, r * 2.05f, latestAura.cheekBlush, 0.44f)
+                spawnSymbols(origin, 8, accent, ParticleShape.HEART, upwardDrift = 48f)
+            }
+        }
+    }
+
+    // Celebratory luminous bloom when Lumi evolves to a new growth stage
+    LaunchedEffect(evolutionCelebrationStage) {
+        val stage = evolutionCelebrationStage ?: return@LaunchedEffect
+        if (previewOnly) return@LaunchedEffect
+        val origin = if (posX == 0f && posY == 0f) homeCenter() else Offset(posX, posY)
+        val r = creatureRadius()
+        excitedTimer = maxOf(excitedTimer, 2.4f)
+        velY -= 280f
+        spawnRipple(origin, r * 3.1f, Color(0xFFFFD873), 0.68f)
+        spawnRipple(origin, r * 2.4f, latestAura.haloGlow, 0.62f)
+        spawnSymbols(origin, 18, Color(0xFFFFD873), ParticleShape.SPARKLE, upwardDrift = 105f)
+        spawnSymbols(origin, 8, latestAura.cheekBlush, ParticleShape.HEART, upwardDrift = 75f)
+        latestSensory?.playEvolutionCelebration()
+    }
+
     // Incoming treat flight
     LaunchedEffect(pendingTreat?.id) {
         val event = pendingTreat ?: return@LaunchedEffect
@@ -393,6 +561,82 @@ fun LivingCreatureCanvas(
         }
     }
 
+    // React to watercolor ink dissolves emitted when clock/timer digits change or are tapped
+    LaunchedEffect(inkDissolvePulse?.id) {
+        val pulse = inkDissolvePulse ?: return@LaunchedEffect
+        val isFocusRunning = latestRhythmTab == CompanionRhythmTab.FOCUS && latestFocusState.isRunning
+        val (primaryInk, secondaryInk) = resolveTimeInkPigments(
+            timePhase = latestTimePhase,
+            isNapping = latestIsNapping,
+            isFocusRunning = isFocusRunning,
+            focusProgress = latestFocusState.progressFraction,
+            auraColor = latestAura
+        )
+        watercolorWash.emitInkDissolve(
+            normX = pulse.normX,
+            normY = pulse.normY,
+            isMajor = pulse.isMajorTick,
+            isUserTap = pulse.isUserTap,
+            primaryColor = primaryInk,
+            secondaryColor = secondaryInk
+        )
+
+        if (!previewOnly && latestIsDeskMode && !latestIsNapping &&
+            !(latestRhythmTab == CompanionRhythmTab.BREATHE && latestBreathingState.isRunning)
+        ) {
+            when {
+                pulse.isUserTap -> {
+                    clockCuriosityX = pulse.normX
+                    clockCuriosityY = pulse.normY
+                    clockCuriosityTimer = 2.8f
+                    clockPeekBoost = 1.0f
+                    lastClockInterestTime = timeSec
+                    velY -= 145f
+                    squashX = 1.14f
+                    squashY = 0.88f
+                    if (canvasSize.width > 0) {
+                        spawnSymbols(
+                            Offset(posX + creatureRadius() * 0.45f, posY - creatureRadius() * 0.85f),
+                            3,
+                            primaryInk,
+                            ParticleShape.SPARKLE,
+                            upwardDrift = 48f
+                        )
+                    }
+                }
+                isFocusRunning && pulse.isMajorTick -> {
+                    // Calm, non-distracting nod of quiet encouragement when a focus minute dissolves
+                    clockCuriosityX = pulse.normX
+                    clockCuriosityY = pulse.normY
+                    clockCuriosityTimer = 1.6f
+                    clockPeekBoost = 0.25f
+                    lastClockInterestTime = timeSec
+                    if (autoBehavior == AutonomousBehavior.NONE) {
+                        autoBehavior = AutonomousBehavior.SOFT_NOD
+                        autoBehaviorTimer = 1.15f
+                    }
+                }
+                pulse.isMajorTick || (timeSec - lastClockInterestTime > 6.5f && Random.nextFloat() < 0.42f) -> {
+                    // Curious upward peek + head tilt to watch the dissolving digit and falling droplets
+                    clockCuriosityX = pulse.normX
+                    clockCuriosityY = pulse.normY
+                    clockCuriosityTimer = if (pulse.isMajorTick) 3.4f else 2.2f
+                    clockPeekBoost = if (pulse.isMajorTick) 0.92f else 0.42f
+                    lastClockInterestTime = timeSec
+                    if (pulse.isMajorTick && canvasSize.width > 0) {
+                        spawnSymbols(
+                            Offset(posX + creatureRadius() * 0.52f, posY - creatureRadius() * 0.88f),
+                            1,
+                            primaryInk,
+                            ParticleShape.QUESTION,
+                            upwardDrift = 30f
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     // 60fps Non-Verbal Physics & Autonomous Behavior Loop
     LaunchedEffect(Unit) {
         var lastNanos = 0L
@@ -408,9 +652,31 @@ fun LivingCreatureCanvas(
 
                 val home = homeCenter()
                 val radius = creatureRadius()
+                val currentFloorY = canvasSize.height * (if (previewOnly) 0.78f else 0.68f)
                 if (posX == 0f && posY == 0f) {
                     posX = home.x
                     posY = home.y
+                    followX = home.x
+                    followY = home.y
+                }
+
+                // Update quiet night shooting stars, watercolor time wash & seasonal weather particles
+                shootingStar.update(dt, latestIsNapping || latestTimePhase == TimeOfDayPhase.NIGHT)
+                watercolorWash.update(dt, isRhythmActive = latestIsDeskMode)
+                weatherState.update(
+                    dt = dt,
+                    weather = latestWeather,
+                    width = canvasSize.width.toFloat(),
+                    height = canvasSize.height.toFloat(),
+                    creatureCenter = Offset(posX, posY),
+                    creatureRadius = radius,
+                    floorY = currentFloorY
+                )
+                if (clockCuriosityTimer > 0f) {
+                    clockCuriosityTimer = (clockCuriosityTimer - dt).coerceAtLeast(0f)
+                }
+                if (clockPeekBoost > 0f) {
+                    clockPeekBoost = (clockPeekBoost - dt * 0.55f).coerceAtLeast(0f)
                 }
 
                 // Autonomous life behavior scheduler (when idle in HOME mode)
@@ -427,7 +693,10 @@ fun LivingCreatureCanvas(
                     autoBehavior = AutonomousBehavior.DOZING
                     autoBehaviorTimer = 1f
                 } else if (busyWithInteraction) {
-                    if (autoBehavior == AutonomousBehavior.DOZING || autoBehavior == AutonomousBehavior.CURIOUS_PEEK) {
+                    if (autoBehavior == AutonomousBehavior.DOZING ||
+                        autoBehavior == AutonomousBehavior.CURIOUS_PEEK ||
+                        autoBehavior == AutonomousBehavior.DROWSY_BOB
+                    ) {
                         autoBehavior = AutonomousBehavior.NONE
                         autoBehaviorTimer = 0f
                     }
@@ -436,7 +705,7 @@ fun LivingCreatureCanvas(
                         autoBehaviorTimer = (autoBehaviorTimer - dt).coerceAtLeast(0f)
                         if (autoBehaviorTimer == 0f) {
                             autoBehavior = AutonomousBehavior.NONE
-                            nextAutoBehaviorIn = 3.5f + Random.nextFloat() * 4.0f
+                            nextAutoBehaviorIn = 3.2f + Random.nextFloat() * 3.8f
                         }
                     } else {
                         nextAutoBehaviorIn -= dt
@@ -445,18 +714,32 @@ fun LivingCreatureCanvas(
                             val calmBias = ((latestCalm - 20L).coerceAtLeast(0L) / 220f).coerceIn(0f, 0.22f)
                             val curiosityBias = ((latestCuriosity - 20L).coerceAtLeast(0L) / 220f).coerceIn(0f, 0.22f)
                             when {
-                                (latestTimePhase == TimeOfDayPhase.NIGHT || calmBias > 0.14f) && roll < (0.38f + calmBias) -> {
+                                (latestTimePhase == TimeOfDayPhase.NIGHT || calmBias > 0.14f) && roll < (0.26f + calmBias * 0.6f) -> {
+                                    autoBehavior = AutonomousBehavior.DROWSY_BOB
+                                    autoBehaviorTimer = 2.6f
+                                }
+                                (latestTimePhase == TimeOfDayPhase.NIGHT || calmBias > 0.16f) && roll < (0.44f + calmBias) -> {
                                     autoBehavior = AutonomousBehavior.DOZING
                                     autoBehaviorTimer = 4.2f
                                 }
-                                latestTimePhase == TimeOfDayPhase.MORNING && roll < 0.45f -> {
+                                latestTimePhase == TimeOfDayPhase.MORNING && roll < 0.42f -> {
                                     autoBehavior = AutonomousBehavior.STRETCH
-                                    autoBehaviorTimer = 1.5f
+                                    autoStretchAngleRad = pickStretchAngleRad()
+                                    autoBehaviorTimer = 1.45f
                                 }
-                                roll < (0.34f + curiosityBias) -> {
+                                roll < (0.24f + curiosityBias * 0.5f) -> {
+                                    autoBehavior = AutonomousBehavior.SOFT_NOD
+                                    autoBehaviorTimer = 1.15f
+                                }
+                                roll < (0.40f + curiosityBias * 0.6f) -> {
+                                    autoBehavior = AutonomousBehavior.PLAYFUL_WINK
+                                    winkSide = if (Random.nextBoolean()) 1 else -1
+                                    autoBehaviorTimer = 0.85f
+                                }
+                                roll < (0.62f + curiosityBias) -> {
                                     autoBehavior = AutonomousBehavior.CURIOUS_PEEK
                                     autoPeekDir = if (Random.nextBoolean()) 1f else -1f
-                                    autoBehaviorTimer = 2.6f
+                                    autoBehaviorTimer = 2.5f
                                     spawnSymbols(
                                         Offset(posX + autoPeekDir * radius * 0.72f, posY - radius * 0.85f),
                                         1,
@@ -465,8 +748,9 @@ fun LivingCreatureCanvas(
                                         upwardDrift = 32f
                                     )
                                 }
-                                roll < 0.68f -> {
+                                roll < 0.82f -> {
                                     autoBehavior = AutonomousBehavior.STRETCH
+                                    autoStretchAngleRad = pickStretchAngleRad()
                                     autoBehaviorTimer = 1.45f
                                 }
                                 else -> {
@@ -549,10 +833,13 @@ fun LivingCreatureCanvas(
 
                 val finger = activeFinger
                 if (carryingBody && finger != null) {
-                    targetX = finger.x.coerceIn(radius, canvasSize.width - radius)
-                    targetY = finger.y.coerceIn(canvasSize.height * 0.16f, canvasSize.height * 0.72f)
-                    targetGazeX = ((home.x - posX) / (radius * 2f)).coerceIn(-0.8f, 0.8f)
-                    targetGazeY = 0.25f
+                    // Elastic mochi tether: Lumi follows ~62% toward your finger while staying softly anchored to home
+                    val dxHome = finger.x - home.x
+                    val dyHome = finger.y - home.y
+                    targetX = (home.x + dxHome * 0.62f).coerceIn(radius * 0.82f, canvasSize.width - radius * 0.82f)
+                    targetY = (home.y + dyHome * 0.62f).coerceIn(canvasSize.height * 0.16f, canvasSize.height * 0.72f)
+                    targetGazeX = ((finger.x - posX) / (radius * 1.35f)).coerceIn(-1f, 1f)
+                    targetGazeY = ((finger.y - posY) / (radius * 1.35f)).coerceIn(-1f, 1f)
                 } else if (finger != null && latestMode != SanctuaryMode.PLAY) {
                     val affectionPull = (0.85f + ((latestAffection - 20L).coerceAtLeast(0L) / 160f)).coerceIn(0.85f, 1.25f)
                     val dx = finger.x - home.x
@@ -575,6 +862,35 @@ fun LivingCreatureCanvas(
                     targetY = fy
                     targetGazeX = ((firefly.x - posX) / (radius * 1.5f)).coerceIn(-1f, 1f)
                     targetGazeY = ((firefly.y - posY) / (radius * 1.5f)).coerceIn(-1f, 1f)
+                } else if (latestIsDeskMode &&
+                    latestRhythmTab == CompanionRhythmTab.BREATHE &&
+                    latestBreathingState.isRunning
+                ) {
+                    // Synchronized serene breathing posture right in the center of the breathing halo
+                    val breathEased = 0.5f - 0.5f * cos(latestBreathingState.phaseProgress.coerceIn(0f, 1f) * PI.toFloat())
+                    val breathLift = when (latestBreathingState.phase) {
+                        BreathingPhase.INHALE -> -radius * 0.10f * breathEased
+                        BreathingPhase.HOLD -> -radius * 0.10f
+                        BreathingPhase.EXHALE -> -radius * 0.10f * (1f - breathEased)
+                    }
+                    targetX = home.x
+                    targetY = home.y + breathLift
+                    targetGazeX = 0f
+                    targetGazeY = -0.02f
+                } else if (latestIsDeskMode && clockCuriosityTimer > 0f && !latestIsNapping) {
+                    // Lumi notices the dissolving ink clock, peeks gently upward, and follows falling ink droplets!
+                    val trackedDrop = watercolorWash.latestTrackedDropletPosition(
+                        canvasSize.width.toFloat(),
+                        canvasSize.height.toFloat()
+                    )
+                    val lookPt = trackedDrop ?: Offset(
+                        clockCuriosityX * canvasSize.width.toFloat(),
+                        clockCuriosityY * canvasSize.height.toFloat()
+                    )
+                    targetGazeX = ((lookPt.x - posX) / (radius * 1.85f)).coerceIn(-0.85f, 0.85f)
+                    targetGazeY = ((lookPt.y - posY) / (radius * 1.55f)).coerceIn(-0.92f, 0.35f)
+                    targetX = home.x + ((lookPt.x - home.x) * 0.08f).coerceIn(-radius * 0.22f, radius * 0.22f)
+                    targetY = home.y - radius * 0.13f * clockPeekBoost + sin(timeSec * floatSpeed) * (floatAmp * 0.65f)
                 } else if (latestIsListeningVoice) {
                     // Attentive forward gaze while listening closely to the owner's voice
                     targetX = home.x
@@ -632,24 +948,120 @@ fun LivingCreatureCanvas(
                     targetX = home.x + autoPeekDir * radius * 0.28f
                     targetGazeX = autoPeekDir * 0.78f
                     targetGazeY = -0.36f
+                } else if (autoBehavior == AutonomousBehavior.SOFT_NOD) {
+                    val nodP = (1f - (autoBehaviorTimer / 1.15f)).coerceIn(0f, 1f)
+                    val nodWave = sin(nodP * twoPi() * 2f)
+                    targetY += nodWave * (radius * 0.085f)
+                    targetGazeX = 0f
+                    targetGazeY = nodWave * 0.24f
+                } else if (autoBehavior == AutonomousBehavior.PLAYFUL_WINK) {
+                    targetGazeX = winkSide * 0.14f
+                    targetGazeY = -0.06f
+                } else if (autoBehavior == AutonomousBehavior.DROWSY_BOB) {
+                    val bobP = (1f - (autoBehaviorTimer / 2.6f)).coerceIn(0f, 1f)
+                    // Slow heavy droop then gentle startled wake catch
+                    val droop = if (bobP < 0.74f) {
+                        sin((bobP / 0.74f) * (Math.PI.toFloat() * 0.5f))
+                    } else {
+                        val recover = (bobP - 0.74f) / 0.26f
+                        (1f - recover) * 0.6f - sin(recover * Math.PI.toFloat()) * 0.28f
+                    }
+                    targetY += droop * (radius * 0.14f)
+                    targetGazeX = 0f
+                    targetGazeY = droop * 0.44f
                 } else {
-                    val cyclePhase = (timeSec % 9.5f)
-                    when {
-                        cyclePhase < 3.0f -> {
+                    // Weather curiosity: glance at nearby drifting sakura/leaves/fireflies/snow, or up at rain dew-shield
+                    val curiousWeatherPt = if (!latestIsNapping && !previewOnly) {
+                        weatherState.nearestCuriousParticle(
+                            weather = latestWeather,
+                            creatureCenter = Offset(posX, posY),
+                            width = canvasSize.width.toFloat(),
+                            height = canvasSize.height.toFloat(),
+                            maxDist = radius * 2.5f
+                        )
+                    } else null
+
+                    if (latestWeather == WeatherAmbience.GENTLE_RAIN && weatherState.rainShieldGlow > 0.45f && !latestIsNapping) {
+                        targetGazeX = sin(timeSec * 1.4f) * 0.16f
+                        targetGazeY = -0.42f
+                    } else if (curiousWeatherPt != null && sin(timeSec * 0.55f) > 0.25f) {
+                        targetGazeX = ((curiousWeatherPt.x - posX) / (radius * 2.1f)).coerceIn(-0.72f, 0.72f)
+                        targetGazeY = ((curiousWeatherPt.y - posY) / (radius * 2.1f)).coerceIn(-0.68f, 0.52f)
+                    } else {
+                        // Lifelike micro-saccades: eyes dart smoothly to natural focal points, then rest
+                        saccadeTimer -= dt
+                        if (saccadeTimer <= 0f) {
+                            val roll = Random.nextFloat()
+                            when {
+                                roll < 0.44f -> {
+                                    // Attentive eye contact with gentle micro-variance
+                                    idleGazeX = (Random.nextFloat() - 0.5f) * 0.14f
+                                    idleGazeY = (Random.nextFloat() - 0.5f) * 0.10f
+                                    saccadeTimer = 1.6f + Random.nextFloat() * 2.2f
+                                }
+                                roll < 0.72f -> {
+                                    // Curious glance sideways / slightly up (e.g., toward moon or sun rays)
+                                    idleGazeX = (if (Random.nextBoolean()) 1f else -1f) * (0.34f + Random.nextFloat() * 0.34f)
+                                    idleGazeY = -0.14f - Random.nextFloat() * 0.26f
+                                    saccadeTimer = 1.2f + Random.nextFloat() * 1.6f
+                                }
+                                else -> {
+                                    // Soft contemplative downward glance
+                                    idleGazeX = (Random.nextFloat() - 0.5f) * 0.32f
+                                    idleGazeY = 0.14f + Random.nextFloat() * 0.18f
+                                    saccadeTimer = 1.3f + Random.nextFloat() * 1.5f
+                                }
+                            }
+                        }
+                        targetGazeX = idleGazeX
+                        targetGazeY = idleGazeY
+                    }
+                }
+
+                // Active living gesture choreography kinematics
+                val gestureNow = activeGesture
+                val gestureProgress = if (gestureNow != null && gestureDuration > 0f) {
+                    (1f - (gestureTimer / gestureDuration)).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+                if (gestureNow != null && gestureTimer > 0f) {
+                    when (gestureNow) {
+                        LumiGesture.NOD_YES -> {
+                            // Two gentle vertical nodding bobs
+                            targetY += sin(gestureProgress * twoPi() * 2f) * (radius * 0.16f)
                             targetGazeX = 0f
-                            targetGazeY = 0f
+                            targetGazeY = sin(gestureProgress * twoPi() * 2f) * 0.34f
                         }
-                        cyclePhase < 5.2f -> {
-                            targetGazeX = 0.62f
-                            targetGazeY = -0.32f
+                        LumiGesture.CURIOUS_LEAN -> {
+                            targetX += radius * 0.14f
+                            targetY -= radius * 0.08f
+                            targetGazeX = 0.28f
+                            targetGazeY = -0.10f
                         }
-                        cyclePhase < 7.2f -> {
-                            targetGazeX = -0.52f
-                            targetGazeY = -0.18f
+                        LumiGesture.SHY_SNUGGLE -> {
+                            targetX += sin(gestureProgress * twoPi() * 2f) * (radius * 0.14f)
+                            targetY += radius * 0.04f
+                            targetGazeX = -sin(gestureProgress * twoPi() * 2f) * 0.25f
+                            targetGazeY = 0.22f
                         }
-                        else -> {
-                            targetGazeX = 0.14f
-                            targetGazeY = 0.16f
+                        LumiGesture.STAR_HOP -> {
+                            if (!starHopSecondTriggered && gestureProgress >= 0.48f) {
+                                starHopSecondTriggered = true
+                                velY -= 295f
+                                squashX = 0.86f
+                                squashY = 1.22f
+                                spawnRipple(Offset(posX, posY), radius * 2.1f, latestAura.haloGlow, 0.48f)
+                                spawnSymbols(Offset(posX, posY - radius * 0.4f), 8, Color(0xFFFFD873), ParticleShape.SPARKLE, upwardDrift = 85f)
+                            }
+                        }
+                        LumiGesture.COMFORT_GLOW -> {
+                            targetY += sin(gestureProgress * twoPi()) * (radius * 0.06f)
+                            targetGazeX = 0f
+                            targetGazeY = -0.02f
+                        }
+                        LumiGesture.TWIRL_DANCE -> {
+                            targetY -= sin(gestureProgress * Math.PI.toFloat()) * (radius * 0.18f)
                         }
                     }
                 }
@@ -666,17 +1078,72 @@ fun LivingCreatureCanvas(
                 posX += velX * dt
                 posY += velY * dt
 
-                // Breathing & choreography squash-stretch
-                val breathRate = if (latestIsNapping || autoBehavior == AutonomousBehavior.DOZING) 1.25f else 2.2f
-                val breathAmp = if (latestIsNapping || autoBehavior == AutonomousBehavior.DOZING) 0.045f else 0.024f
-                val breath = 1f + sin(timeSec * breathRate) * breathAmp
-                var desiredSX = breath
-                var desiredSY = 2f - breath
+                // Secondary inertia follow-through for charms & aura rings
+                followVelX += ((posX - followX) * 28f - followVelX * 7.2f) * dt
+                followVelY += ((posY - followY) * 28f - followVelY * 7.2f) * dt
+                followX += followVelX * dt
+                followY += followVelY * dt
+
+                // Subtle device-tilt parallax for distant sky depth
+                val targetParallaxX = (dev.tiltX * 26f * tiltScale).coerceIn(-28f, 28f)
+                val targetParallaxY = (dev.tiltY * 18f * tiltScale).coerceIn(-20f, 20f)
+                parallaxX += (targetParallaxX - parallaxX) * (5.5f * dt).coerceAtMost(1f)
+                parallaxY += (targetParallaxY - parallaxY) * (5.5f * dt).coerceAtMost(1f)
+
+                // Natural asymmetric breathing curve (smooth inhale, slightly longer serene exhale)
+                val breathRate = if (latestIsNapping || autoBehavior == AutonomousBehavior.DOZING) 1.18f else 2.05f
+                val breathAmp = if (latestIsNapping || autoBehavior == AutonomousBehavior.DOZING) 0.044f else 0.025f
+                val breathWave = sin(timeSec * breathRate) + 0.24f * sin(timeSec * breathRate * 2f - 0.65f)
+                val breath = 1f + breathWave * breathAmp
+                val blinkMicroDip = blinkProgress * 0.024f
+                var desiredSX = breath + blinkMicroDip
+                var desiredSY = (2f - breath) - blinkMicroDip
 
                 when {
                     carryingBody -> {
-                        desiredSX = 0.87f
-                        desiredSY = 1.18f
+                        // Directional 360-degree stretch is driven by the nematic strain spring below
+                        desiredSX = 1f
+                        desiredSY = 1f
+                    }
+                    latestIsDeskMode && latestRhythmTab == CompanionRhythmTab.BREATHE && latestBreathingState.isRunning -> {
+                        // Smooth guided breathing expansion & contraction synced with the breathing ring
+                        val eased = 0.5f - 0.5f * cos(latestBreathingState.phaseProgress.coerceIn(0f, 1f) * PI.toFloat())
+                        val breathScale = when (latestBreathingState.phase) {
+                            BreathingPhase.INHALE -> 0.92f + eased * 0.25f
+                            BreathingPhase.HOLD -> 1.17f + sin(timeSec * 2.6f) * 0.014f
+                            BreathingPhase.EXHALE -> 1.17f - eased * 0.25f
+                        }
+                        desiredSX = breathScale
+                        desiredSY = breathScale
+                    }
+                    gestureNow == LumiGesture.CURIOUS_LEAN && gestureTimer > 0f -> {
+                        val leanSwell = 1.07f + sin(gestureProgress * Math.PI.toFloat()) * 0.05f
+                        desiredSX = leanSwell
+                        desiredSY = leanSwell
+                    }
+                    gestureNow == LumiGesture.NOD_YES && gestureTimer > 0f -> {
+                        val nodBounce = sin(gestureProgress * twoPi() * 2f) * 0.07f
+                        desiredSX = 1f + nodBounce
+                        desiredSY = 1f - nodBounce
+                    }
+                    gestureNow == LumiGesture.SHY_SNUGGLE && gestureTimer > 0f -> {
+                        desiredSX = 1.08f
+                        desiredSY = 0.94f
+                    }
+                    gestureNow == LumiGesture.COMFORT_GLOW && gestureTimer > 0f -> {
+                        val comfortSwell = 1.11f + sin(timeSec * 3.2f) * 0.035f
+                        desiredSX = comfortSwell
+                        desiredSY = comfortSwell
+                    }
+                    autoBehavior == AutonomousBehavior.SOFT_NOD -> {
+                        val nodP = (1f - (autoBehaviorTimer / 1.15f)).coerceIn(0f, 1f)
+                        val nodSq = sin(nodP * twoPi() * 2f) * 0.045f
+                        desiredSX = 1f + nodSq
+                        desiredSY = 1f - nodSq
+                    }
+                    autoBehavior == AutonomousBehavior.DROWSY_BOB -> {
+                        desiredSX = breath + 0.035f
+                        desiredSY = (2f - breath) - 0.035f
                     }
                     hugBlissTimer > 0f -> {
                         val swell = 1.10f + sin(timeSec * 4.5f) * 0.03f
@@ -689,9 +1156,9 @@ fun LivingCreatureCanvas(
                         desiredSY = 1f - gig
                     }
                     autoBehavior == AutonomousBehavior.STRETCH -> {
-                        val stretchPhase = sin(((1.45f - autoBehaviorTimer) / 1.45f).coerceIn(0f, 1f) * Math.PI.toFloat())
-                        desiredSX = 1f - stretchPhase * 0.16f
-                        desiredSY = 1f + stretchPhase * 0.24f
+                        // Autonomous vertical, horizontal, and diagonal stretches use the directional strain spring
+                        desiredSX = 1f
+                        desiredSY = 1f
                     }
                     latestIsListeningVoice -> {
                         val voicePulse = latestVoiceLevel.coerceIn(0f, 1f) * 0.065f
@@ -718,11 +1185,77 @@ fun LivingCreatureCanvas(
                     }
                 }
 
-                squashX += (desiredSX - squashX) * (10f * dt).coerceAtMost(1f)
-                squashY += (desiredSY - squashY) * (10f * dt).coerceAtMost(1f)
+                // 2nd-order damped harmonic spring for organic jelly squash & bounce
+                squashVelX += ((desiredSX - squashX) * 115f - squashVelX * 13.5f) * dt
+                squashVelY += ((desiredSY - squashY) * 115f - squashVelY * 13.5f) * dt
+                squashX = (squashX + squashVelX * dt).coerceIn(0.68f, 1.38f)
+                squashY = (squashY + squashVelY * dt).coerceIn(0.68f, 1.38f)
 
-                // Tilt & joyful 360° spin
-                if (autoBehavior == AutonomousBehavior.HAPPY_SPIN && autoBehaviorTimer > 0f) {
+                // 360-degree directional soft-body strain target (finger pull, varied stretches, velocity motion)
+                var targetE1 = 0f
+                var targetE2 = 0f
+                var targetPullFaceX = 0f
+                var targetPullFaceY = 0f
+
+                if (carryingBody && finger != null) {
+                    val pullDx = (finger.x - posX) + (finger.x - home.x) * 0.28f
+                    val pullDy = (finger.y - posY) + (finger.y - home.y) * 0.28f
+                    val pullDist = hypot(pullDx, pullDy)
+                    if (pullDist > 6f) {
+                        val pullAngle = atan2(pullDy, pullDx)
+                        val pullMag = ((pullDist / (radius * 2.1f)).coerceIn(0f, 1.38f) * 0.40f).coerceIn(0.08f, 0.54f)
+                        targetE1 = pullMag * cos(2f * pullAngle)
+                        targetE2 = pullMag * sin(2f * pullAngle)
+                        val faceShiftMag = (pullMag * radius * 0.30f).coerceAtMost(radius * 0.16f)
+                        targetPullFaceX = cos(pullAngle) * faceShiftMag
+                        targetPullFaceY = sin(pullAngle) * faceShiftMag
+                    }
+                } else if (autoBehavior == AutonomousBehavior.STRETCH && autoBehaviorTimer > 0f) {
+                    val stretchPhase = sin(((1.45f - autoBehaviorTimer) / 1.45f).coerceIn(0f, 1f) * PI.toFloat())
+                    val stretchMag = stretchPhase * 0.30f
+                    targetE1 = stretchMag * cos(2f * autoStretchAngleRad)
+                    targetE2 = stretchMag * sin(2f * autoStretchAngleRad)
+                } else {
+                    var appliedPreStretch = false
+                    if (finger != null && dragStartedOnBody && latestMode != SanctuaryMode.PLAY) {
+                        val dx = finger.x - posX
+                        val dy = finger.y - posY
+                        val d = hypot(dx, dy)
+                        if (d > radius * 0.32f) {
+                            val a = atan2(dy, dx)
+                            val m = ((d - radius * 0.32f) / (radius * 1.35f)).coerceIn(0f, 0.20f)
+                            targetE1 = m * cos(2f * a)
+                            targetE2 = m * sin(2f * a)
+                            targetPullFaceX = cos(a) * (m * radius * 0.24f)
+                            targetPullFaceY = sin(a) * (m * radius * 0.24f)
+                            appliedPreStretch = true
+                        }
+                    }
+                    if (!appliedPreStretch) {
+                        val speed = hypot(velX, velY)
+                        if (speed > 65f) {
+                            val velAngle = atan2(velY, velX)
+                            val velMag = ((speed - 65f) / 720f).coerceIn(0f, 0.24f)
+                            targetE1 = velMag * cos(2f * velAngle)
+                            targetE2 = velMag * sin(2f * velAngle)
+                        }
+                    }
+                }
+
+                // Springy 2nd-order directional recoil: releasing a horizontal stretch naturally boings vertically!
+                val strainStiff = if (carryingBody) 128f else 158f
+                val strainDamp = if (carryingBody) 15.5f else 8.6f
+                strainVelE1 += ((targetE1 - strainE1) * strainStiff - strainVelE1 * strainDamp) * dt
+                strainVelE2 += ((targetE2 - strainE2) * strainStiff - strainVelE2 * strainDamp) * dt
+                strainE1 = (strainE1 + strainVelE1 * dt).coerceIn(-0.62f, 0.62f)
+                strainE2 = (strainE2 + strainVelE2 * dt).coerceIn(-0.62f, 0.62f)
+                pullFaceX += (targetPullFaceX - pullFaceX) * (12f * dt).coerceAtMost(1f)
+                pullFaceY += (targetPullFaceY - pullFaceY) * (12f * dt).coerceAtMost(1f)
+
+                // Tilt & joyful 360° spin (autonomous or TWIRL_DANCE gesture)
+                if (gestureNow == LumiGesture.TWIRL_DANCE && gestureTimer > 0f) {
+                    spinAngleDeg = gestureProgress * 360f
+                } else if (autoBehavior == AutonomousBehavior.HAPPY_SPIN && autoBehaviorTimer > 0f) {
                     val progress = (1f - (autoBehaviorTimer / 0.95f)).coerceIn(0f, 1f)
                     spinAngleDeg = progress * 360f
                 } else {
@@ -731,9 +1264,17 @@ fun LivingCreatureCanvas(
 
                 val extraTilt = when {
                     dizzyTimer > 0f -> sin(timeSec * 19f) * 18f * (dizzyTimer / 1.65f).coerceIn(0.25f, 1f)
+                    gestureNow == LumiGesture.CURIOUS_LEAN && gestureTimer > 0f ->
+                        18f * sin(gestureProgress * Math.PI.toFloat())
+                    gestureNow == LumiGesture.SHY_SNUGGLE && gestureTimer > 0f ->
+                        sin(gestureProgress * twoPi() * 2.5f) * 15f
+                    gestureNow == LumiGesture.COMFORT_GLOW && gestureTimer > 0f ->
+                        sin(gestureProgress * twoPi()) * 7f
                     reunionTimer > 0f -> sin(timeSec * 11f) * 10f
                     tickleTimer > 0f -> sin(timeSec * 28f) * 14f
                     autoBehavior == AutonomousBehavior.CURIOUS_PEEK -> autoPeekDir * 13f
+                    autoBehavior == AutonomousBehavior.PLAYFUL_WINK -> winkSide * 8.5f
+                    autoBehavior == AutonomousBehavior.DROWSY_BOB -> sin(timeSec * 1.4f) * 6.5f
                     eatingTimer > 0f && eatingTreatKind == TreatItem.PRISM_RAMUNE -> sin(timeSec * 16f) * 14f
                     latestIsListeningVoice -> 7.5f + sin(timeSec * 4.5f) * (2.5f + latestVoiceLevel.coerceIn(0f, 1f) * 4.5f)
                     latestMindState is LumiMindUiState.Thinking || mindHesitationTimer > 0f -> 8.5f
@@ -741,28 +1282,61 @@ fun LivingCreatureCanvas(
                         sin(timeSec * 12f) * 11f
                     currentThought != null && mindActionTimer > 0f && currentThought.intent == MindIntent.OBSERVE_CURIOUSLY ->
                         9.5f
+                    latestIsDeskMode && clockCuriosityTimer > 0f && !latestIsNapping ->
+                        (if (clockCuriosityX >= 0.5f) 1f else -1f) * (6.5f + 5.5f * clockPeekBoost)
                     else -> 0f
                 }
+                // Lead & Follow: eyes dart swiftly first, body tilt gently follows gaze
+                gazeX += (targetGazeX - gazeX) * (15.5f * dt).coerceAtMost(1f)
+                gazeY += (targetGazeY - gazeY) * (15.5f * dt).coerceAtMost(1f)
+
+                val gazeLeadTilt = gazeX * 6.5f
                 val sensorLean = dev.tiltX * 11f * tiltScale
-                val targetTilt = (velX * 0.015f).coerceIn(-12f, 12f) + extraTilt + sensorLean
-                tiltDeg += (targetTilt - tiltDeg) * (9f * dt).coerceAtMost(1f)
+                val targetTilt = (velX * 0.015f).coerceIn(-12f, 12f) + extraTilt + gazeLeadTilt + sensorLean
+                tiltDeg += (targetTilt - tiltDeg) * (7.2f * dt).coerceAtMost(1f)
 
-                // Smooth gaze
-                gazeX += (targetGazeX - gazeX) * (9.5f * dt).coerceAtMost(1f)
-                gazeY += (targetGazeY - gazeY) * (9.5f * dt).coerceAtMost(1f)
+                // Expressive blink, double-blink, playful wink & drowsy half-lid droop
+                val targetDrowsy = when {
+                    latestIsNapping || autoBehavior == AutonomousBehavior.DOZING -> 0.55f
+                    autoBehavior == AutonomousBehavior.DROWSY_BOB -> 0.48f
+                    latestTimePhase == TimeOfDayPhase.NIGHT && !busyWithInteraction -> 0.16f
+                    else -> 0f
+                }
+                drowsyLidAmount += (targetDrowsy - drowsyLidAmount) * (4.2f * dt).coerceAtMost(1f)
 
-                // Blink cycle
                 blinkTimer -= dt
                 if (blinkTimer <= 0f) {
-                    val blinkDuration = 0.18f
+                    val blinkDuration = 0.20f
                     val elapsed = -blinkTimer
                     if (elapsed < blinkDuration) {
-                        blinkProgress = sin((elapsed / blinkDuration) * Math.PI.toFloat())
+                        val t = (elapsed / blinkDuration).coerceIn(0f, 1f)
+                        // Fast crisp close (0..0.38), gentle soft open (0.38..1.0)
+                        blinkProgress = if (t < 0.38f) {
+                            sin((t / 0.38f) * (Math.PI.toFloat() * 0.5f))
+                        } else {
+                            cos(((t - 0.38f) / 0.62f) * (Math.PI.toFloat() * 0.5f))
+                        }
                     } else {
                         blinkProgress = 0f
-                        blinkTimer = 2.6f + Random.nextFloat() * 3.4f
+                        if (doubleBlinkPending) {
+                            doubleBlinkPending = false
+                            blinkTimer = 0.13f
+                        } else {
+                            doubleBlinkPending = Random.nextFloat() < 0.26f
+                            blinkTimer = 2.4f + Random.nextFloat() * 3.4f
+                        }
                     }
                 }
+
+                // Combine blink with occasional playful one-eye wink
+                val winkAmount = if (autoBehavior == AutonomousBehavior.PLAYFUL_WINK && autoBehaviorTimer > 0f) {
+                    val wp = (1f - (autoBehaviorTimer / 0.85f)).coerceIn(0f, 1f)
+                    sin(wp * Math.PI.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+                leftBlinkProgress = if (winkAmount > 0.05f && winkSide < 0) maxOf(blinkProgress, winkAmount) else blinkProgress
+                rightBlinkProgress = if (winkAmount > 0.05f && winkSide > 0) maxOf(blinkProgress, winkAmount) else blinkProgress
 
                 // Periodic floating Z when dozing/napping
                 if (latestIsNapping || autoBehavior == AutonomousBehavior.DOZING) {
@@ -792,6 +1366,14 @@ fun LivingCreatureCanvas(
                 if (dizzyTimer > 0f) dizzyTimer = (dizzyTimer - dt).coerceAtLeast(0f)
                 if (reunionTimer > 0f) reunionTimer = (reunionTimer - dt).coerceAtLeast(0f)
                 if (fireflyCatchCooldown > 0f) fireflyCatchCooldown = (fireflyCatchCooldown - dt).coerceAtLeast(0f)
+                if (gestureTimer > 0f) {
+                    gestureTimer = (gestureTimer - dt).coerceAtLeast(0f)
+                    if (gestureTimer == 0f) activeGesture = null
+                }
+                if (emotionAuraTimer > 0f) {
+                    emotionAuraTimer = (emotionAuraTimer - dt).coerceAtLeast(0f)
+                    if (emotionAuraTimer == 0f) gestureEmotionTint = null
+                }
 
                 // Treat flight + treat-specific non-verbal celebration choreography
                 activeTreat?.let { anim ->
@@ -982,9 +1564,10 @@ fun LivingCreatureCanvas(
     }
 
     val isLowBatteryNow = !deviceState.isCharging && deviceState.batteryPercent < 20
+    val isGuidedBreathingNow = isDeskMode && rhythmTab == CompanionRhythmTab.BREATHE && breathingState.isRunning
     val currentExpression = when {
         dizzyTimer > 0f -> FaceExpression.DIZZY
-        hugBlissTimer > 0f -> FaceExpression.HUG_BLISS
+        hugBlissTimer > 0f || isGuidedBreathingNow -> FaceExpression.HUG_BLISS
         eatingTimer > 0f -> if (eatingTreatKind == TreatItem.WARM_MILK) FaceExpression.HUG_BLISS else FaceExpression.EATING
         tickleTimer > 0f || petHappyTimer > 0f -> FaceExpression.HAPPY_PET
         carryingBody || surprisedTimer > 0f -> FaceExpression.SURPRISED
@@ -1090,19 +1673,22 @@ fun LivingCreatureCanvas(
                             return@detectTapGestures
                         }
 
-                        // Poke vs rapid Tickle on Lumi
+                        // Poke vs Double-Tap Unlocked Gesture vs rapid Tickle on Lumi
                         val dist = hypot(tapOffset.x - posX, tapOffset.y - posY)
                         if (dist <= creatureRadius() * 1.35f) {
                             val now = System.currentTimeMillis()
-                            if (now - lastPokeMillis < 650L) {
+                            if (now - lastPokeMillis < 550L) {
                                 pokeStreak++
                             } else {
                                 pokeStreak = 1
                             }
                             lastPokeMillis = now
 
-                            if (pokeStreak >= 2) {
-                                // Tickled giggling motion!
+                            if (!previewOnly && latestMode == SanctuaryMode.HOME && pokeStreak == 2) {
+                                // Double-tap trick: perform an unlocked living gesture!
+                                latestOnDoubleTapGesture()
+                            } else if (pokeStreak >= 2) {
+                                // Rapid triple-tap tickled giggling motion!
                                 tickleTimer = 1.25f
                                 velY -= 210f
                                 velX += (if (pokeStreak % 2 == 0) 140f else -140f)
@@ -1144,18 +1730,27 @@ fun LivingCreatureCanvas(
                             latestOnWake()
                         }
                         activeFinger = startOffset
+                        dragStartPos = startOffset
+                        dragStartedOnBody = hypot(startOffset.x - posX, startOffset.y - posY) <= creatureRadius() * 1.48f
                         petStrokeAccum = 0f
                         carryingBody = false
+                        lastStretchHapticLevel = 0
                     },
                     onDragEnd = {
                         if (carryingBody) {
-                            // Elastic landing bounce on release!
-                            squashX = 1.22f
-                            squashY = 0.80f
+                            // Elastic directional recoil bounce along the exact pulled axis!
+                            strainVelE1 -= strainE1 * 7.8f
+                            strainVelE2 -= strainE2 * 7.8f
                             carryingBody = false
-                            spawnRipple(Offset(posX, posY), creatureRadius() * 1.8f, latestAura.haloGlow, 0.42f)
+                            triggerHaptic(HapticCue.POKE_BOUNCE)
+                            latestSensory?.playSound(SoundCue.WATER_DROP)
+                            spawnRipple(Offset(posX, posY), creatureRadius() * 1.85f, latestAura.haloGlow, 0.45f)
+                            spawnSymbols(Offset(posX, posY), 5, latestAura.haloGlow, ParticleShape.SPARKLE)
                         }
                         activeFinger = null
+                        dragStartPos = null
+                        dragStartedOnBody = false
+                        lastStretchHapticLevel = 0
                         if (!previewOnly && petStrokeAccum > 140f) {
                             latestOnPet(false)
                         }
@@ -1164,6 +1759,9 @@ fun LivingCreatureCanvas(
                     onDragCancel = {
                         carryingBody = false
                         activeFinger = null
+                        dragStartPos = null
+                        dragStartedOnBody = false
+                        lastStretchHapticLevel = 0
                         petStrokeAccum = 0f
                     },
                     onDrag = { change, dragAmount ->
@@ -1190,13 +1788,30 @@ fun LivingCreatureCanvas(
 
                         val distFromHome = hypot(pt.x - homeCenter().x, pt.y - homeCenter().y)
                         val distFromBody = hypot(pt.x - posX, pt.y - posY)
+                        val startPt = dragStartPos
+                        val netPullFromStart = if (startPt != null) hypot(pt.x - startPt.x, pt.y - startPt.y) else 0f
 
-                        // Pulling Lumi far upward/sideways gently picks it up!
-                        if (distFromBody <= creatureRadius() * 1.4f && distFromHome > creatureRadius() * 1.55f && dragAmount.y < -2f) {
+                        // Pulling Lumi outward in ANY direction (left, right, up, down, diagonal) stretches it like soft mochi!
+                        if (!carryingBody && dragStartedOnBody &&
+                            (netPullFromStart > creatureRadius() * 0.85f || distFromHome > creatureRadius() * 1.30f)
+                        ) {
                             carryingBody = true
+                            lastStretchHapticLevel = 1
+                            triggerHaptic(HapticCue.PURR_TICK)
                         }
 
-                        if (!carryingBody && distFromBody <= creatureRadius() * 1.45f) {
+                        if (carryingBody) {
+                            val stretchLevel = when {
+                                distFromHome > creatureRadius() * 2.25f -> 3
+                                distFromHome > creatureRadius() * 1.70f -> 2
+                                else -> 1
+                            }
+                            if (stretchLevel > lastStretchHapticLevel) {
+                                lastStretchHapticLevel = stretchLevel
+                                triggerHaptic(HapticCue.PURR_TICK)
+                                spawnSymbols(pt, 2, latestAura.haloGlow, ParticleShape.SPARKLE)
+                            }
+                        } else if (distFromBody <= creatureRadius() * 1.45f) {
                             val strokeDist = hypot(dragAmount.x, dragAmount.y)
                             petStrokeAccum += strokeDist
                             petHappyTimer = 1.45f
@@ -1213,7 +1828,7 @@ fun LivingCreatureCanvas(
                                 if (!previewOnly) latestOnPet(false)
                                 petStrokeAccum = 0f
                             }
-                        } else if (!carryingBody && Random.nextFloat() < 0.25f) {
+                        } else if (Random.nextFloat() < 0.25f) {
                             spawnSymbols(pt, 1, latestAura.haloGlow, ParticleShape.DOT)
                         }
                     }
@@ -1228,14 +1843,63 @@ fun LivingCreatureCanvas(
         val radius = (size.minDimension * if (previewOnly) 0.26f else 0.225f).coerceIn(72f, 175f)
         val floorY = size.height * (if (previewOnly) 0.78f else 0.68f)
 
-        drawCircadianBackdrop(
+        drawPoeticCircadianSky(
             aura = auraColor,
             timePhase = timePhase,
             isNapping = isNapping,
             timeSec = timeSec,
             motes = ambientMotes,
-            creatureCenter = center
+            bokehOrbs = bokehOrbs,
+            creatureCenter = center,
+            floorY = floorY,
+            parallaxOffset = Offset(parallaxX, parallaxY),
+            shootingStar = shootingStar
         )
+
+        drawAccumulatingWatercolorWash(
+            washState = watercolorWash,
+            timePhase = timePhase,
+            isNapping = isNapping,
+            isFocusRunning = isDeskMode && rhythmTab == CompanionRhythmTab.FOCUS && focusTimerState.isRunning,
+            focusProgress = focusTimerState.progressFraction,
+            auraColor = auraColor,
+            timeSec = timeSec
+        )
+
+        weatherState.drawWeatherBackdropAndParticles(
+            scope = this,
+            weather = weatherAmbience,
+            timePhase = timePhase,
+            isNapping = isNapping,
+            auraColor = auraColor,
+            creatureCenter = center,
+            creatureRadius = radius,
+            timeSec = timeSec
+        )
+
+        if (!previewOnly && isDeskMode && rhythmTab == CompanionRhythmTab.FOCUS &&
+            (focusTimerState.isRunning || focusTimerState.progressFraction > 0f)
+        ) {
+            drawFocusCompanionRing(
+                center = center,
+                baseRadius = radius,
+                progress = focusTimerState.progressFraction,
+                isBreak = focusTimerState.preset.isBreak,
+                auraColor = auraColor,
+                timeSec = timeSec
+            )
+        }
+
+        if (!previewOnly && isDeskMode && rhythmTab == CompanionRhythmTab.BREATHE && breathingState.isRunning) {
+            drawBreathingGuideRing(
+                center = center,
+                baseRadius = radius,
+                phase = breathingState.phase,
+                phaseProgress = breathingState.phaseProgress,
+                auraColor = auraColor,
+                timeSec = timeSec
+            )
+        }
 
         drawAuraRipples(ripples)
 
@@ -1261,22 +1925,63 @@ fun LivingCreatureCanvas(
             )
         }
 
+        val emotionToGlow = gestureEmotionTint ?: activeVoiceEmotion
+        if (!previewOnly && emotionToGlow != null) {
+            val intensity = if (emotionAuraTimer > 0f) {
+                (emotionAuraTimer / 3.2f).coerceIn(0f, 1f)
+            } else {
+                0.55f
+            }
+            drawVoiceEmotionAura(
+                center = center,
+                baseRadius = radius,
+                emotion = emotionToGlow,
+                intensity = intensity,
+                timeSec = timeSec
+            )
+        }
+
+        val secondaryLag = Offset(
+            x = (followX - center.x).coerceIn(-radius * 0.22f, radius * 0.22f),
+            y = (followY - center.y).coerceIn(-radius * 0.22f, radius * 0.22f)
+        )
+
+        val totalTiltDeg = tiltDeg + spinAngleDeg
+        val currentStretchMag = hypot(strainE1, strainE2)
+        val screenStretchAngleDeg = if (currentStretchMag > 0.002f) {
+            0.5f * atan2(strainE2, strainE1) * (180f / PI.toFloat())
+        } else {
+            0f
+        }
+        val localStretchAngleDeg = screenStretchAngleDeg - totalTiltDeg
+
         drawDigitalCreature(
             center = center,
             baseRadius = radius,
             scaleX = squashX,
             scaleY = squashY,
-            tiltDeg = tiltDeg + spinAngleDeg,
+            tiltDeg = totalTiltDeg,
             gazeOffset = Offset(gazeX, gazeY),
             blinkProgress = blinkProgress,
             expression = currentExpression,
             aura = auraColor,
             blushIntensity = maxOf(
                 (petHappyTimer / 1.45f).coerceIn(0f, 1f),
-                (hugBlissTimer / 2.0f).coerceIn(0f, 1f)
+                (hugBlissTimer / 2.0f).coerceIn(0f, 1f),
+                if (weatherAmbience == WeatherAmbience.WINTER_SNOW) 0.24f else 0f
             ),
             timeSec = timeSec,
-            floorY = floorY
+            floorY = floorY,
+            growthStage = latestGrowthStage,
+            personality = personality,
+            leftBlinkProgress = leftBlinkProgress,
+            rightBlinkProgress = rightBlinkProgress,
+            drowsyLidAmount = drowsyLidAmount,
+            internalMotes = internalMotes,
+            auraFollowOffset = secondaryLag,
+            stretchAngleDeg = localStretchAngleDeg,
+            stretchIntensity = currentStretchMag,
+            pullFaceShift = Offset(pullFaceX, pullFaceY)
         )
 
         if (!previewOnly && equippedCharm != LightCharm.NONE) {
@@ -1286,9 +1991,12 @@ fun LivingCreatureCanvas(
                 baseRadius = radius,
                 scaleX = squashX,
                 scaleY = squashY,
-                tiltDeg = tiltDeg + spinAngleDeg,
+                tiltDeg = totalTiltDeg,
                 aura = auraColor,
-                timeSec = timeSec
+                timeSec = timeSec,
+                inertiaOffset = Offset(secondaryLag.x * 0.85f, secondaryLag.y * 0.85f),
+                stretchAngleDeg = localStretchAngleDeg,
+                stretchIntensity = currentStretchMag
             )
         }
 

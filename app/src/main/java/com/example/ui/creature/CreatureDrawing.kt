@@ -12,14 +12,18 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import com.example.data.AuraColor
+import com.example.data.GrowthStage
 import com.example.data.LightCharm
 import com.example.data.LumiThought
+import com.example.data.PersonalityArchetype
 import com.example.data.ThoughtSymbol
 import com.example.data.TimeOfDayPhase
 import com.example.data.TreatItem
+import com.example.data.VoiceEmotion
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.sin
 
 enum class FaceExpression {
@@ -114,41 +118,60 @@ fun DrawScope.drawCircadianBackdrop(
     motes: List<AmbientMote>,
     creatureCenter: Offset
 ) {
+    val isNightSky = isNapping || timePhase == TimeOfDayPhase.NIGHT
     val bgColors = when {
-        isNapping -> listOf(Color(0xFFEAF0FA), Color(0xFFE2EBF8), Color(0xFFD8E4F5))
-        timePhase == TimeOfDayPhase.MORNING -> listOf(Color(0xFFF7FBFF), Color(0xFFF0F7FF), Color(0xFFE8F3FF))
-        timePhase == TimeOfDayPhase.DAY -> listOf(Color(0xFFFFFFFF), Color(0xFFFAFBFD), Color(0xFFF4F8FE))
-        timePhase == TimeOfDayPhase.DUSK -> listOf(Color(0xFFFFFBF6), Color(0xFFFFF5EE), Color(0xFFFDF0F4))
-        else -> listOf(Color(0xFFEEF3FB), Color(0xFFE7EEF9), Color(0xFFDEE7F6))
+        isNapping -> listOf(Color(0xFF0E1526), Color(0xFF152038), Color(0xFF1D2B4A))
+        timePhase == TimeOfDayPhase.NIGHT -> listOf(Color(0xFF121B30), Color(0xFF1A2642), Color(0xFF233357))
+        timePhase == TimeOfDayPhase.MORNING -> listOf(Color(0xFFF5FAFF), Color(0xFFECF6FF), Color(0xFFE2F0FF))
+        timePhase == TimeOfDayPhase.DAY -> listOf(Color(0xFFFFFFFF), Color(0xFFF9FBFF), Color(0xFFF0F6FE))
+        else -> listOf(Color(0xFFFFF8F2), Color(0xFFFDF0EA), Color(0xFFF9E6EE))
     }
 
     drawRect(brush = Brush.verticalGradient(colors = bgColors))
 
-    // Subtle upper atmospheric wash tailored to time of day
+    // Upper atmospheric wash (moonlight / sunrise / sunset / airy daylight)
     val skyAccent = when {
-        isNapping -> Color(0xFF8FB4F5).copy(alpha = 0.16f)
-        timePhase == TimeOfDayPhase.MORNING -> Color(0xFF8CD5FF).copy(alpha = 0.16f)
-        timePhase == TimeOfDayPhase.DUSK -> Color(0xFFFFB997).copy(alpha = 0.18f)
-        timePhase == TimeOfDayPhase.NIGHT -> Color(0xFF91A8EB).copy(alpha = 0.16f)
-        else -> aura.haloGlow.copy(alpha = 0.08f)
+        isNapping -> Color(0xFF6B93E8).copy(alpha = 0.24f)
+        timePhase == TimeOfDayPhase.NIGHT -> Color(0xFF84A8FF).copy(alpha = 0.26f)
+        timePhase == TimeOfDayPhase.MORNING -> Color(0xFF7FD2FF).copy(alpha = 0.20f)
+        timePhase == TimeOfDayPhase.DUSK -> Color(0xFFFFA98A).copy(alpha = 0.24f)
+        else -> aura.haloGlow.copy(alpha = 0.10f)
     }
     drawCircle(
         brush = Brush.radialGradient(
             colors = listOf(skyAccent, Color.Transparent),
-            center = Offset(size.width * 0.78f, size.height * 0.10f),
-            radius = size.minDimension * 0.65f
+            center = Offset(size.width * 0.78f, size.height * 0.11f),
+            radius = size.minDimension * 0.72f
         ),
-        radius = size.minDimension * 0.65f,
-        center = Offset(size.width * 0.78f, size.height * 0.10f)
+        radius = size.minDimension * 0.72f,
+        center = Offset(size.width * 0.78f, size.height * 0.11f)
     )
 
-    // Soft atmospheric mist trailing behind Lumi
-    val bloomRadius = size.minDimension * 0.62f
+    // Subtle secondary horizon veil for Dusk & Night depth
+    if (timePhase == TimeOfDayPhase.DUSK || isNightSky) {
+        val horizonColor = if (isNightSky) {
+            Color(0xFF4763A8).copy(alpha = 0.18f)
+        } else {
+            Color(0xFFFFC2D4).copy(alpha = 0.22f)
+        }
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(horizonColor, Color.Transparent),
+                center = Offset(size.width * 0.18f, size.height * 0.88f),
+                radius = size.minDimension * 0.68f
+            ),
+            radius = size.minDimension * 0.68f,
+            center = Offset(size.width * 0.18f, size.height * 0.88f)
+        )
+    }
+
+    // Soft atmospheric mist trailing behind Lumi (glows warmly against night sky)
+    val bloomRadius = size.minDimension * (if (isNightSky) 0.72f else 0.62f)
     drawCircle(
         brush = Brush.radialGradient(
             colors = listOf(
-                aura.haloGlow.copy(alpha = if (isNapping) 0.18f else 0.13f),
-                aura.bodyEdge.copy(alpha = 0.05f),
+                aura.haloGlow.copy(alpha = if (isNightSky) 0.30f else 0.14f),
+                aura.bodyEdge.copy(alpha = if (isNightSky) 0.12f else 0.05f),
                 Color.Transparent
             ),
             center = creatureCenter,
@@ -158,22 +181,22 @@ fun DrawScope.drawCircadianBackdrop(
         center = creatureCenter
     )
 
-    // Drifting light motes (brighter soft stars at night/nap)
+    // Drifting light motes (crisp soft starlight at night/nap)
     val moteColor = when {
-        isNapping || timePhase == TimeOfDayPhase.NIGHT -> Color(0xFF7CA6F5)
-        timePhase == TimeOfDayPhase.DUSK -> Color(0xFFFFA98E)
+        isNightSky -> Color(0xFFDCEBFF)
+        timePhase == TimeOfDayPhase.DUSK -> Color(0xFFFFA58A)
         else -> aura.haloGlow
     }
-    val moteBoost = if (isNapping || timePhase == TimeOfDayPhase.NIGHT) 0.52f else 0.34f
+    val moteBoost = if (isNightSky) 0.74f else 0.36f
     motes.forEach { mote ->
         val mx = ((mote.normX + sin(timeSec * mote.speed * 0.38f + mote.phase) * 0.025f)
             .coerceIn(0f, 1f)) * size.width
         val rawY = (mote.normY - (timeSec * mote.speed * 0.012f)) % 1f
         val my = (if (rawY < 0f) rawY + 1f else rawY) * size.height
-        val twinkle = 0.22f + 0.50f * ((sin(timeSec * 1.7f + mote.phase) + 1f) * 0.5f)
+        val twinkle = 0.24f + 0.54f * ((sin(timeSec * 1.7f + mote.phase) + 1f) * 0.5f)
         drawCircle(
             color = moteColor.copy(alpha = twinkle * moteBoost),
-            radius = mote.sizeDp * density,
+            radius = mote.sizeDp * density * (if (isNightSky) 1.08f else 1f),
             center = Offset(mx, my)
         )
     }
@@ -204,18 +227,39 @@ fun DrawScope.drawDigitalCreature(
     aura: AuraColor,
     blushIntensity: Float,
     timeSec: Float,
-    floorY: Float
+    floorY: Float,
+    growthStage: GrowthStage = GrowthStage.SPROUT,
+    personality: PersonalityArchetype = PersonalityArchetype.SPROUTING,
+    leftBlinkProgress: Float = blinkProgress,
+    rightBlinkProgress: Float = blinkProgress,
+    drowsyLidAmount: Float = 0f,
+    internalMotes: List<InternalOrbMote> = emptyList(),
+    auraFollowOffset: Offset = Offset.Zero,
+    stretchAngleDeg: Float = 0f,
+    stretchIntensity: Float = 0f,
+    pullFaceShift: Offset = Offset.Zero
 ) {
-    // 1. Delicate cool floor shadow
+    // Directional soft-body stretch factors (volume-preserving along any 360-degree axis)
+    val clampedStretch = stretchIntensity.coerceIn(0f, 0.62f)
+    val stretchAlong = 1f + clampedStretch
+    val stretchPerp = 1f / (1f + clampedStretch * 0.72f)
+    val stretchRad = stretchAngleDeg * (PI.toFloat() / 180f)
+    val horizStretchExtent = if (clampedStretch > 0.002f) {
+        hypot(stretchAlong * cos(stretchRad), stretchPerp * sin(stretchRad))
+    } else {
+        1f
+    }
+
+    // 1. Delicate cool floor shadow (widens smoothly when Lumi stretches horizontally)
     val heightAboveFloor = (floorY - center.y).coerceAtLeast(baseRadius * 0.6f)
     val shadowFactor = (1f - ((heightAboveFloor - baseRadius * 1.2f) / (baseRadius * 3.5f))).coerceIn(0.45f, 1.15f)
-    val shadowWidth = baseRadius * 1.55f * shadowFactor * scaleX
+    val shadowWidth = baseRadius * 1.55f * shadowFactor * scaleX * horizStretchExtent
     val shadowHeight = baseRadius * 0.28f * shadowFactor
     drawOval(
         brush = Brush.radialGradient(
             colors = listOf(
-                aura.bodyCore.copy(alpha = 0.14f * shadowFactor),
-                aura.haloGlow.copy(alpha = 0.07f * shadowFactor),
+                aura.bodyCore.copy(alpha = 0.16f * shadowFactor),
+                aura.haloGlow.copy(alpha = 0.08f * shadowFactor),
                 Color.Transparent
             ),
             center = Offset(center.x, floorY),
@@ -225,19 +269,43 @@ fun DrawScope.drawDigitalCreature(
         size = Size(shadowWidth, shadowHeight)
     )
 
+    // Behind-body evolved personality motif & astral constellation rings (Stage 3+, gentle inertia follow)
+    val motifCenter = Offset(center.x + auraFollowOffset.x * 0.65f, center.y + auraFollowOffset.y * 0.65f)
+    if (growthStage.stageNumber >= GrowthStage.RADIANT.stageNumber) {
+        drawEvolutionBackdropMotif(
+            center = motifCenter,
+            baseRadius = baseRadius,
+            aura = aura,
+            growthStage = growthStage,
+            personality = personality,
+            timeSec = timeSec
+        )
+    }
+
     withTransform({
         translate(left = center.x, top = center.y)
         rotate(degrees = tiltDeg, pivot = Offset.Zero)
+        if (clampedStretch > 0.002f) {
+            rotate(degrees = stretchAngleDeg, pivot = Offset.Zero)
+            scale(scaleX = stretchAlong, scaleY = stretchPerp, pivot = Offset.Zero)
+            rotate(degrees = -stretchAngleDeg, pivot = Offset.Zero)
+        }
         scale(scaleX = scaleX, scaleY = scaleY, pivot = Offset.Zero)
     }) {
-        // 2. Soft misty outer aura ring
+        // 2. Soft misty outer aura ring (grows slightly deeper & richer with evolution stage)
+        val stageHaloScale = when (growthStage) {
+            GrowthStage.SPROUT -> 1.0f
+            GrowthStage.GLOW -> 1.05f
+            GrowthStage.RADIANT -> 1.10f
+            GrowthStage.ASTRAL -> 1.16f
+        }
         val pulse = 1f + sin(timeSec * 2.0f) * 0.03f
-        val haloBoost = if (expression == FaceExpression.HUG_BLISS) 1.38f else 1.24f
+        val haloBoost = (if (expression == FaceExpression.HUG_BLISS) 1.38f else 1.24f) * stageHaloScale
         drawCircle(
             brush = Brush.radialGradient(
                 colorStops = arrayOf(
-                    0.66f to aura.haloGlow.copy(alpha = if (expression == FaceExpression.HUG_BLISS) 0.34f else 0.24f),
-                    0.84f to aura.bodyEdge.copy(alpha = 0.14f),
+                    0.64f to aura.haloGlow.copy(alpha = if (expression == FaceExpression.HUG_BLISS) 0.36f else 0.26f),
+                    0.84f to aura.bodyEdge.copy(alpha = 0.15f),
                     1.0f to Color.Transparent
                 ),
                 center = Offset.Zero,
@@ -264,36 +332,154 @@ fun DrawScope.drawDigitalCreature(
             center = Offset.Zero
         )
 
-        // Soft diffused top highlight
+        // Subsurface luminous core (always softly glowing, intensifies with evolution stage)
+        val corePulse = 0.88f + 0.12f * sin(timeSec * 2.4f)
+        val coreRadius = baseRadius * when (growthStage) {
+            GrowthStage.SPROUT -> 0.36f
+            GrowthStage.GLOW -> 0.44f
+            GrowthStage.RADIANT -> 0.52f
+            GrowthStage.ASTRAL -> 0.60f
+        } * corePulse
+        val coreCenter = Offset(-gazeOffset.x * baseRadius * 0.08f, baseRadius * 0.22f)
+        val coreTint = when (personality) {
+            PersonalityArchetype.AFFECTIONATE -> aura.cheekBlush
+            PersonalityArchetype.CURIOUS -> Color(0xFFFFE58F)
+            PersonalityArchetype.SERENE -> Color(0xFFD5E4FF)
+            PersonalityArchetype.HARMONIOUS -> Color(0xFFE3D7FF)
+            PersonalityArchetype.SPROUTING -> Color.White
+        }
+        val coreWhiteAlpha = when (growthStage) {
+            GrowthStage.SPROUT -> 0.22f
+            GrowthStage.GLOW -> 0.34f
+            GrowthStage.RADIANT -> 0.42f
+            GrowthStage.ASTRAL -> 0.50f
+        }
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    Color.White.copy(alpha = 0.26f),
-                    Color.White.copy(alpha = 0.04f),
+                    Color.White.copy(alpha = coreWhiteAlpha),
+                    coreTint.copy(alpha = if (growthStage.stageNumber >= 2) 0.24f else 0.14f),
                     Color.Transparent
                 ),
-                center = Offset(-baseRadius * 0.28f, -baseRadius * 0.34f),
+                center = coreCenter,
+                radius = coreRadius
+            ),
+            radius = coreRadius,
+            center = coreCenter
+        )
+
+        // Drifting internal micro-sparkles suspended inside the translucent jelly body
+        if (internalMotes.isNotEmpty()) {
+            internalMotes.forEach { mote ->
+                val angle = mote.angleOffset + timeSec * mote.speed
+                val orbitR = baseRadius * mote.orbitRadiusRatio
+                val mx = cos(angle) * orbitR - gazeOffset.x * baseRadius * 0.06f
+                val my = sin(angle) * orbitR * 0.82f + baseRadius * 0.08f - gazeOffset.y * baseRadius * 0.04f
+                val twinkle = 0.26f + 0.52f * ((sin(timeSec * 2.2f + mote.phase) + 1f) * 0.5f)
+                val moteR = baseRadius * mote.sizeRatio
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = twinkle * 0.82f),
+                            aura.haloGlow.copy(alpha = twinkle * 0.35f),
+                            Color.Transparent
+                        ),
+                        center = Offset(mx, my),
+                        radius = moteR * 2.3f
+                    ),
+                    radius = moteR * 2.3f,
+                    center = Offset(mx, my)
+                )
+            }
+        }
+
+        // Subtle lower rim bounce-light reflected up from the luminous sanctuary floor
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.22f),
+                    aura.haloGlow.copy(alpha = 0.12f),
+                    Color.Transparent
+                ),
+                center = Offset(gazeOffset.x * baseRadius * 0.08f, baseRadius * 0.68f),
+                radius = baseRadius * 0.56f
+            ),
+            radius = baseRadius * 0.96f,
+            center = Offset.Zero
+        )
+
+        // Soft diffused top dome highlight
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.34f),
+                    Color.White.copy(alpha = 0.07f),
+                    Color.Transparent
+                ),
+                center = Offset(-baseRadius * 0.28f, -baseRadius * 0.36f),
                 radius = baseRadius * 0.72f
             ),
             radius = baseRadius,
             center = Offset.Zero
         )
 
+        // Delicate glossy jelly specular crescent + gem glint on upper-left dome
+        val specPath = Path().apply {
+            moveTo(-baseRadius * 0.54f, -baseRadius * 0.26f)
+            quadraticTo(
+                -baseRadius * 0.42f, -baseRadius * 0.62f,
+                -baseRadius * 0.08f, -baseRadius * 0.66f
+            )
+        }
+        drawPath(
+            path = specPath,
+            brush = Brush.horizontalGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.08f),
+                    Color.White.copy(alpha = 0.52f),
+                    Color.White.copy(alpha = 0.12f)
+                ),
+                startX = -baseRadius * 0.56f,
+                endX = -baseRadius * 0.06f
+            ),
+            style = Stroke(width = baseRadius * 0.068f, cap = StrokeCap.Round)
+        )
+        drawCircle(
+            color = Color.White.copy(alpha = 0.62f),
+            radius = baseRadius * 0.036f,
+            center = Offset(-baseRadius * 0.58f, -baseRadius * 0.14f)
+        )
+
         // Crisp translucent outer rim sheen
         drawCircle(
             brush = Brush.verticalGradient(
                 colors = listOf(
-                    Color.White.copy(alpha = 0.52f),
-                    aura.bodyEdge.copy(alpha = 0.32f),
-                    aura.bodyCore.copy(alpha = 0.26f)
+                    Color.White.copy(alpha = if (growthStage.stageNumber >= 3) 0.72f else 0.58f),
+                    aura.bodyEdge.copy(alpha = 0.34f),
+                    Color.White.copy(alpha = 0.28f)
                 )
             ),
             radius = baseRadius - 1.5f,
             center = Offset.Zero,
-            style = Stroke(width = 2.6f)
+            style = Stroke(width = if (growthStage == GrowthStage.ASTRAL) 3.2f else 2.6f)
         )
+    }
 
-        // 4. Spherical 3D face projection
+    // 4. Spherical 3D face projection (follows soft-body pull with gentler stretch so eyes stay cute)
+    withTransform({
+        translate(left = center.x + pullFaceShift.x, top = center.y + pullFaceShift.y)
+        rotate(degrees = tiltDeg, pivot = Offset.Zero)
+        if (clampedStretch > 0.002f) {
+            rotate(degrees = stretchAngleDeg, pivot = Offset.Zero)
+            scale(
+                scaleX = 1f + clampedStretch * 0.36f,
+                scaleY = 1f / (1f + clampedStretch * 0.30f),
+                pivot = Offset.Zero
+            )
+            rotate(degrees = -stretchAngleDeg, pivot = Offset.Zero)
+        }
+        scale(scaleX = scaleX, scaleY = scaleY, pivot = Offset.Zero)
+    }) {
         val clampedGazeX = gazeOffset.x.coerceIn(-1f, 1f)
         val clampedGazeY = gazeOffset.y.coerceIn(-1f, 1f)
         val faceCenterX = clampedGazeX * baseRadius * 0.34f
@@ -446,34 +632,292 @@ fun DrawScope.drawDigitalCreature(
                     FaceExpression.EXCITED -> 0.39f
                     else -> 0.36f
                 }
-                val openness = (1f - blinkProgress).coerceIn(0.08f, 1f)
-                val pillHeight = basePillHeight * openness
+                val isOneEyeWink = abs(leftBlinkProgress - rightBlinkProgress) > 0.42f
 
                 listOf(-1f, 1f).forEach { dir ->
+                    val eyeBlink = if (dir < 0f) leftBlinkProgress else rightBlinkProgress
+                    val combinedClosure = maxOf(eyeBlink, drowsyLidAmount * 0.62f).coerceIn(0f, 1f)
+                    val openness = (1f - combinedClosure).coerceIn(0.08f, 1f)
+                    val pillHeight = basePillHeight * openness
                     val ex = faceCenterX + dir * eyeSpacing
-                    val ey = faceCenterY - dir * clampedGazeX * baseRadius * 0.03f
+                    val ey = faceCenterY - dir * clampedGazeX * baseRadius * 0.03f +
+                        drowsyLidAmount * baseRadius * 0.035f
                     val edgeProximity = (abs(ex) / baseRadius).coerceIn(0f, 0.85f)
                     val eyeWidth = basePillWidth * (1f - edgeProximity * 0.24f)
 
-                    withTransform({
-                        translate(left = ex, top = ey)
-                        rotate(degrees = eyeCurveTilt, pivot = Offset.Zero)
-                    }) {
-                        drawRoundRect(
-                            color = pureWhite.copy(alpha = 0.26f),
-                            topLeft = Offset(-eyeWidth / 2f - 2.5f, -pillHeight / 2f - 2.5f),
-                            size = Size(eyeWidth + 5f, pillHeight + 5f),
-                            cornerRadius = CornerRadius(eyeWidth, eyeWidth)
-                        )
-                        drawRoundRect(
+                    if (isOneEyeWink && eyeBlink > 0.68f) {
+                        // Playful curved wink arc
+                        val arcW = baseRadius * 0.22f * horizontalCompress
+                        val arcH = baseRadius * 0.12f
+                        val winkPath = Path().apply {
+                            moveTo(ex - arcW / 2f, ey + arcH * 0.25f)
+                            quadraticTo(ex, ey - arcH * 0.72f, ex + arcW / 2f, ey + arcH * 0.25f)
+                        }
+                        drawPath(
+                            path = winkPath,
                             color = pureWhite,
-                            topLeft = Offset(-eyeWidth / 2f, -pillHeight / 2f),
-                            size = Size(eyeWidth, pillHeight),
-                            cornerRadius = CornerRadius(eyeWidth / 2f, eyeWidth / 2f)
+                            style = Stroke(width = baseRadius * 0.088f, cap = StrokeCap.Round)
                         )
+                    } else {
+                        withTransform({
+                            translate(left = ex, top = ey)
+                            rotate(degrees = eyeCurveTilt, pivot = Offset.Zero)
+                        }) {
+                            drawRoundRect(
+                                color = pureWhite.copy(alpha = 0.26f),
+                                topLeft = Offset(-eyeWidth / 2f - 2.5f, -pillHeight / 2f - 2.5f),
+                                size = Size(eyeWidth + 5f, pillHeight + 5f),
+                                cornerRadius = CornerRadius(eyeWidth, eyeWidth)
+                            )
+                            drawRoundRect(
+                                color = pureWhite,
+                                topLeft = Offset(-eyeWidth / 2f, -pillHeight / 2f),
+                                size = Size(eyeWidth, pillHeight),
+                                cornerRadius = CornerRadius(eyeWidth / 2f, eyeWidth / 2f)
+                            )
+                            // Delicate crystalline catch-light glint shifting subtly with gaze
+                            if (openness > 0.45f) {
+                                val glintAlpha = if (growthStage.stageNumber >= GrowthStage.GLOW.stageNumber) 0.34f else 0.20f
+                                drawCircle(
+                                    color = aura.bodyEdge.copy(alpha = glintAlpha),
+                                    radius = eyeWidth * 0.23f,
+                                    center = Offset(
+                                        -eyeWidth * 0.14f + clampedGazeX * eyeWidth * 0.08f,
+                                        -pillHeight * 0.23f + clampedGazeY * pillHeight * 0.05f
+                                    )
+                                )
+                            }
+                        }
                     }
                 }
             }
+        }
+    }
+
+    // Foreground orbiting sparkles for evolved stages (Stage 3+, gentle inertia follow)
+    if (growthStage.stageNumber >= GrowthStage.RADIANT.stageNumber) {
+        drawEvolutionForegroundMotif(
+            center = motifCenter,
+            baseRadius = baseRadius,
+            aura = aura,
+            growthStage = growthStage,
+            personality = personality,
+            timeSec = timeSec
+        )
+    }
+}
+
+private fun DrawScope.drawEvolutionBackdropMotif(
+    center: Offset,
+    baseRadius: Float,
+    aura: AuraColor,
+    growthStage: GrowthStage,
+    personality: PersonalityArchetype,
+    timeSec: Float
+) {
+    when (personality) {
+        PersonalityArchetype.SERENE -> {
+            // Crystalline crescent mist ring breathing gently around Lumi
+            val ringBreath = 1.24f + sin(timeSec * 1.4f) * 0.045f
+            drawCircle(
+                brush = Brush.sweepGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        Color(0xFF9FB8FF).copy(alpha = 0.38f),
+                        Color.White.copy(alpha = 0.55f),
+                        aura.haloGlow.copy(alpha = 0.30f),
+                        Color.Transparent
+                    ),
+                    center = center
+                ),
+                radius = baseRadius * ringBreath,
+                center = center,
+                style = Stroke(width = 2.8f)
+            )
+        }
+        PersonalityArchetype.HARMONIOUS, PersonalityArchetype.SPROUTING -> {
+            // Soft pastel prismatic aurora arc behind Lumi
+            val rot = timeSec * 14f
+            withTransform({
+                translate(left = center.x, top = center.y)
+                rotate(degrees = rot, pivot = Offset.Zero)
+            }) {
+                drawOval(
+                    brush = Brush.sweepGradient(
+                        colors = listOf(
+                            aura.bodyEdge.copy(alpha = 0.36f),
+                            Color(0xFFC5B8FF).copy(alpha = 0.40f),
+                            aura.cheekBlush.copy(alpha = 0.32f),
+                            Color(0xFF8BEFD5).copy(alpha = 0.32f),
+                            aura.bodyEdge.copy(alpha = 0.36f)
+                        ),
+                        center = Offset.Zero
+                    ),
+                    topLeft = Offset(-baseRadius * 1.32f, -baseRadius * 1.18f),
+                    size = Size(baseRadius * 2.64f, baseRadius * 2.36f),
+                    style = Stroke(width = 3.0f)
+                )
+            }
+        }
+        PersonalityArchetype.AFFECTIONATE -> {
+            // Warm rosy glow veil
+            val bloom = baseRadius * (1.36f + sin(timeSec * 1.8f) * 0.04f)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colorStops = arrayOf(
+                        0.68f to Color.Transparent,
+                        0.86f to aura.cheekBlush.copy(alpha = 0.22f),
+                        1.0f to Color.Transparent
+                    ),
+                    center = center,
+                    radius = bloom
+                ),
+                radius = bloom,
+                center = center
+            )
+        }
+        PersonalityArchetype.CURIOUS -> {
+            // Tilted subtle orbital track for twin spica sparks
+            withTransform({
+                translate(left = center.x, top = center.y)
+                rotate(degrees = -18f, pivot = Offset.Zero)
+            }) {
+                drawOval(
+                    color = aura.bodyEdge.copy(alpha = 0.26f),
+                    topLeft = Offset(-baseRadius * 1.38f, -baseRadius * 0.56f),
+                    size = Size(baseRadius * 2.76f, baseRadius * 1.12f),
+                    style = Stroke(width = 1.8f)
+                )
+            }
+        }
+    }
+
+    // Stage 4 (Astral): outer delicate luminous constellation ring
+    if (growthStage == GrowthStage.ASTRAL) {
+        val outerR = baseRadius * (1.42f + sin(timeSec * 1.5f) * 0.03f)
+        drawCircle(
+            brush = Brush.sweepGradient(
+                colors = listOf(
+                    aura.haloGlow.copy(alpha = 0.32f),
+                    Color.White.copy(alpha = 0.60f),
+                    Color(0xFFFFE599).copy(alpha = 0.38f),
+                    aura.bodyEdge.copy(alpha = 0.30f),
+                    aura.haloGlow.copy(alpha = 0.32f)
+                ),
+                center = center
+            ),
+            radius = outerR,
+            center = center,
+            style = Stroke(width = 2.0f)
+        )
+    }
+}
+
+private fun DrawScope.drawEvolutionForegroundMotif(
+    center: Offset,
+    baseRadius: Float,
+    aura: AuraColor,
+    growthStage: GrowthStage,
+    personality: PersonalityArchetype,
+    timeSec: Float
+) {
+    when (personality) {
+        PersonalityArchetype.AFFECTIONATE -> {
+            // 4 delicate sakura-pink light petals drifting around Lumi
+            for (i in 0 until 4) {
+                val angle = timeSec * 0.65f + i * (twoPi() / 4f)
+                val orbitR = baseRadius * (1.22f + sin(timeSec * 1.8f + i) * 0.08f)
+                val px = center.x + cos(angle) * orbitR
+                val py = center.y + sin(angle) * orbitR * 0.74f
+                val alpha = 0.45f + 0.35f * ((sin(timeSec * 2.2f + i) + 1f) * 0.5f)
+                drawMiniHeart(
+                    center = Offset(px, py),
+                    size = baseRadius * 0.075f,
+                    color = aura.cheekBlush.copy(alpha = alpha)
+                )
+            }
+        }
+        PersonalityArchetype.CURIOUS -> {
+            // Twin luminous spica sparks orbiting briskly
+            for (i in 0 until 2) {
+                val angle = timeSec * 1.9f + i * PI.toFloat()
+                val rawX = cos(angle) * baseRadius * 1.38f
+                val rawY = sin(angle) * baseRadius * 0.56f
+                val tiltRad = -18f * (PI.toFloat() / 180f)
+                val rx = rawX * cos(tiltRad) - rawY * sin(tiltRad)
+                val ry = rawX * sin(tiltRad) + rawY * cos(tiltRad)
+                val pt = Offset(center.x + rx, center.y + ry)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(Color(0xFFFFE58F).copy(alpha = 0.7f), Color.Transparent),
+                        center = pt,
+                        radius = baseRadius * 0.18f
+                    ),
+                    radius = baseRadius * 0.18f,
+                    center = pt
+                )
+                drawFourPointStar(
+                    center = pt,
+                    size = baseRadius * 0.095f,
+                    color = Color.White
+                )
+            }
+        }
+        PersonalityArchetype.SERENE -> {
+            // Floating peaceful moonlit dew pearl sliding along the crescent ring
+            val angle = timeSec * 0.55f - PI.toFloat() * 0.3f
+            val pt = Offset(
+                center.x + cos(angle) * baseRadius * 1.24f,
+                center.y + sin(angle) * baseRadius * 1.24f
+            )
+            drawCircle(
+                color = Color(0xFFAEC5FF).copy(alpha = 0.45f),
+                radius = baseRadius * 0.13f,
+                center = pt
+            )
+            drawCircle(
+                color = Color.White.copy(alpha = 0.92f),
+                radius = baseRadius * 0.055f,
+                center = pt
+            )
+        }
+        PersonalityArchetype.HARMONIOUS, PersonalityArchetype.SPROUTING -> {
+            // Three gentle prism light beads
+            val prismColors = listOf(aura.bodyEdge, Color(0xFFC5B8FF), aura.cheekBlush)
+            for (i in 0 until 3) {
+                val angle = timeSec * 0.85f + i * (twoPi() / 3f)
+                val pt = Offset(
+                    center.x + cos(angle) * baseRadius * 1.28f,
+                    center.y + sin(angle) * baseRadius * 1.14f
+                )
+                drawCircle(
+                    color = prismColors[i].copy(alpha = 0.55f),
+                    radius = baseRadius * 0.095f,
+                    center = pt
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.92f),
+                    radius = baseRadius * 0.045f,
+                    center = pt
+                )
+            }
+        }
+    }
+
+    // Stage 4 (Astral): 4 twinkling 4-point astral stars along the outer halo
+    if (growthStage == GrowthStage.ASTRAL) {
+        for (i in 0 until 4) {
+            val angle = -timeSec * 0.45f + i * (twoPi() / 4f) + 0.4f
+            val pt = Offset(
+                center.x + cos(angle) * baseRadius * 1.42f,
+                center.y + sin(angle) * baseRadius * 1.42f
+            )
+            val twinkle = 0.55f + 0.45f * ((sin(timeSec * 3.4f + i * 1.7f) + 1f) * 0.5f)
+            drawFourPointStar(
+                center = pt,
+                size = baseRadius * (0.065f + 0.035f * twinkle),
+                color = Color(0xFFFFF1B8).copy(alpha = 0.92f * twinkle)
+            )
         }
     }
 }
@@ -537,12 +981,12 @@ fun DrawScope.drawListeningWaves(
 ) {
     val energy = voiceLevel.coerceIn(0f, 1f)
     // Soft luminous listening bloom that swells with the user's voice
-    val bloomRadius = baseRadius * (1.42f + energy * 0.45f)
+    val bloomRadius = baseRadius * (1.42f + energy * 0.48f)
     drawCircle(
         brush = Brush.radialGradient(
             colorStops = arrayOf(
-                0.55f to aura.haloGlow.copy(alpha = 0.14f + energy * 0.18f),
-                0.82f to aura.bodyEdge.copy(alpha = 0.08f + energy * 0.10f),
+                0.55f to aura.haloGlow.copy(alpha = 0.14f + energy * 0.20f),
+                0.82f to aura.bodyEdge.copy(alpha = 0.08f + energy * 0.12f),
                 1.0f to Color.Transparent
             ),
             center = center,
@@ -552,11 +996,39 @@ fun DrawScope.drawListeningWaves(
         center = center
     )
 
+    // Voice-reactive organic undulating acoustic ribbon ring
+    val wavePath = Path()
+    val segments = 48
+    val ribbonBaseR = baseRadius * (1.22f + energy * 0.18f)
+    val amp = baseRadius * (0.025f + energy * 0.11f)
+    for (s in 0..segments) {
+        val theta = (s.toFloat() / segments) * twoPi()
+        val harmonic = sin(theta * 5f + timeSec * 5.2f) * 0.6f + cos(theta * 3f - timeSec * 3.8f) * 0.4f
+        val r = ribbonBaseR + harmonic * amp
+        val px = center.x + cos(theta) * r
+        val py = center.y + sin(theta) * r
+        if (s == 0) wavePath.moveTo(px, py) else wavePath.lineTo(px, py)
+    }
+    wavePath.close()
+    drawPath(
+        path = wavePath,
+        brush = Brush.sweepGradient(
+            colors = listOf(
+                aura.bodyCore.copy(alpha = 0.34f + energy * 0.36f),
+                aura.cheekBlush.copy(alpha = 0.28f + energy * 0.34f),
+                aura.haloGlow.copy(alpha = 0.34f + energy * 0.36f),
+                aura.bodyCore.copy(alpha = 0.34f + energy * 0.36f)
+            ),
+            center = center
+        ),
+        style = Stroke(width = 2.6f + energy * 2.2f)
+    )
+
     // 3 gentle concentric porcelain-glass sound-wave rings expanding outward
     for (i in 0 until 3) {
-        val phase = ((timeSec * (0.55f + energy * 0.35f)) + i / 3f) % 1f
-        val ringRadius = baseRadius * (1.06f + phase * (0.68f + energy * 0.48f))
-        val ringAlpha = ((1f - phase) * (0.28f + energy * 0.42f)).coerceIn(0f, 0.72f)
+        val phase = ((timeSec * (0.55f + energy * 0.38f)) + i / 3f) % 1f
+        val ringRadius = baseRadius * (1.06f + phase * (0.72f + energy * 0.52f))
+        val ringAlpha = ((1f - phase) * (0.28f + energy * 0.44f)).coerceIn(0f, 0.74f)
         val strokeWidth = (2.0f + energy * 2.2f) * (1f - phase * 0.45f)
         drawCircle(
             color = if (i % 2 == 0) aura.bodyCore.copy(alpha = ringAlpha) else aura.haloGlow.copy(alpha = ringAlpha),
@@ -567,6 +1039,38 @@ fun DrawScope.drawListeningWaves(
     }
 }
 
+fun DrawScope.drawVoiceEmotionAura(
+    center: Offset,
+    baseRadius: Float,
+    emotion: VoiceEmotion,
+    intensity: Float,
+    timeSec: Float
+) {
+    val alpha = intensity.coerceIn(0f, 1f)
+    if (alpha <= 0.02f) return
+    val pulse = 1f + sin(timeSec * 4.2f) * 0.05f
+    val glowRadius = baseRadius * (1.62f + (1f - alpha) * 0.25f) * pulse
+    drawCircle(
+        brush = Brush.radialGradient(
+            colorStops = arrayOf(
+                0.48f to emotion.accentColor.copy(alpha = 0.24f * alpha),
+                0.78f to emotion.accentColor.copy(alpha = 0.11f * alpha),
+                1.0f to Color.Transparent
+            ),
+            center = center,
+            radius = glowRadius
+        ),
+        radius = glowRadius,
+        center = center
+    )
+    drawCircle(
+        color = emotion.accentColor.copy(alpha = 0.34f * alpha),
+        radius = baseRadius * (1.28f + (1f - alpha) * 0.32f),
+        center = center,
+        style = Stroke(width = 2.4f * alpha.coerceAtLeast(0.3f))
+    )
+}
+
 fun DrawScope.drawLightCharm(
     charm: LightCharm,
     center: Offset,
@@ -575,13 +1079,26 @@ fun DrawScope.drawLightCharm(
     scaleY: Float,
     tiltDeg: Float,
     aura: AuraColor,
-    timeSec: Float
+    timeSec: Float,
+    inertiaOffset: Offset = Offset.Zero,
+    stretchAngleDeg: Float = 0f,
+    stretchIntensity: Float = 0f
 ) {
     if (charm == LightCharm.NONE) return
     val bob = sin(timeSec * 2.8f) * (baseRadius * 0.045f)
+    val clampedStretch = stretchIntensity.coerceIn(0f, 0.62f)
+    val stretchAlong = 1f + clampedStretch
+    val stretchPerp = 1f / (1f + clampedStretch * 0.72f)
+    val stretchRad = stretchAngleDeg * (PI.toFloat() / 180f)
+    val verticalDomeExtent = if (clampedStretch > 0.002f) {
+        hypot(stretchAlong * sin(stretchRad), stretchPerp * cos(stretchRad))
+    } else {
+        1f
+    }
+    val domeRideY = -(verticalDomeExtent - 1f) * baseRadius * 0.75f
 
     withTransform({
-        translate(left = center.x, top = center.y)
+        translate(left = center.x + inertiaOffset.x, top = center.y + inertiaOffset.y + domeRideY)
         rotate(degrees = tiltDeg * 0.75f, pivot = Offset.Zero)
         scale(scaleX = (scaleX + 1f) * 0.5f, scaleY = (scaleY + 1f) * 0.5f, pivot = Offset.Zero)
     }) {

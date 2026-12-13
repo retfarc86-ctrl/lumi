@@ -8,6 +8,8 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import com.example.data.LumiGesture
+import com.example.data.VoiceEmotion
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -25,7 +27,16 @@ enum class HapticCue {
     GIGGLE_BURST,
     TREAT_CRUNCH,
     CHARGE_GLOW,
-    DIZZY_SHAKE
+    DIZZY_SHAKE,
+    WARM_AFFECTION_PULSE,
+    PLAYFUL_TRIPLE_TAP,
+    CURIOUS_TICK,
+    COMFORT_EMBRACE,
+    SLEEPY_BREATH,
+    SURPRISE_POP,
+    EVOLUTION_CRESCENDO,
+    BREATH_PHASE_CUE,
+    FOCUS_COMPLETE_WAVE
 }
 
 enum class SoundCue {
@@ -35,11 +46,23 @@ enum class SoundCue {
     BUBBLE_POP,
     CURIOUS_NOTE,
     DIZZY_SWIRL,
-    REUNION_BELL
+    REUNION_BELL,
+    VOICE_WARM_HARP,
+    VOICE_PLAYFUL_MARIMBA,
+    VOICE_CURIOUS_FIFTH,
+    VOICE_COMFORT_CHORD,
+    VOICE_LULLABY_TRIAD,
+    VOICE_SURPRISE_SPARKLE,
+    EVOLUTION_FANFARE,
+    FOCUS_COMPLETE_CHIME,
+    BREATH_INHALE_TONE,
+    BREATH_HOLD_TICK,
+    BREATH_EXHALE_TONE,
+    INK_DROP_RIPPLE
 }
 
 /**
- * Generates delicate non-verbal tactile waveforms and crystalline water-drop / chime PCM tones.
+ * Generates delicate non-verbal tactile waveforms and crystalline water-drop / chime / harp PCM tones.
  * Strictly zero voice or speech synthesis — purely soft living ambiance.
  */
 class SensoryFeedbackEngine(context: Context) {
@@ -63,6 +86,73 @@ class SensoryFeedbackEngine(context: Context) {
             @Suppress("DEPRECATION")
             appContext.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
         }
+    }
+
+    fun playVoiceEmotionReaction(emotion: VoiceEmotion) {
+        when (emotion) {
+            VoiceEmotion.WARM_AFFECTION -> {
+                playHaptic(HapticCue.WARM_AFFECTION_PULSE)
+                playSound(SoundCue.VOICE_WARM_HARP)
+            }
+            VoiceEmotion.CHEERFUL_PLAY -> {
+                playHaptic(HapticCue.PLAYFUL_TRIPLE_TAP)
+                playSound(SoundCue.VOICE_PLAYFUL_MARIMBA)
+            }
+            VoiceEmotion.CURIOUS_WONDER -> {
+                playHaptic(HapticCue.CURIOUS_TICK)
+                playSound(SoundCue.VOICE_CURIOUS_FIFTH)
+            }
+            VoiceEmotion.GENTLE_COMFORT -> {
+                playHaptic(HapticCue.COMFORT_EMBRACE)
+                playSound(SoundCue.VOICE_COMFORT_CHORD)
+            }
+            VoiceEmotion.SLEEPY_SOOTHE -> {
+                playHaptic(HapticCue.SLEEPY_BREATH)
+                playSound(SoundCue.VOICE_LULLABY_TRIAD)
+            }
+            VoiceEmotion.SURPRISED_DELIGHT -> {
+                playHaptic(HapticCue.SURPRISE_POP)
+                playSound(SoundCue.VOICE_SURPRISE_SPARKLE)
+            }
+        }
+    }
+
+    fun playGestureReaction(gesture: LumiGesture, emotion: VoiceEmotion? = null) {
+        if (emotion != null) {
+            playVoiceEmotionReaction(emotion)
+            return
+        }
+        when (gesture) {
+            LumiGesture.CURIOUS_LEAN -> {
+                playHaptic(HapticCue.CURIOUS_TICK)
+                playSound(SoundCue.VOICE_CURIOUS_FIFTH)
+            }
+            LumiGesture.NOD_YES -> {
+                playHaptic(HapticCue.PURR_TICK)
+                playSound(SoundCue.HAPPY_CHIME)
+            }
+            LumiGesture.SHY_SNUGGLE -> {
+                playHaptic(HapticCue.WARM_AFFECTION_PULSE)
+                playSound(SoundCue.VOICE_WARM_HARP)
+            }
+            LumiGesture.TWIRL_DANCE -> {
+                playHaptic(HapticCue.PLAYFUL_TRIPLE_TAP)
+                playSound(SoundCue.VOICE_PLAYFUL_MARIMBA)
+            }
+            LumiGesture.STAR_HOP -> {
+                playHaptic(HapticCue.SURPRISE_POP)
+                playSound(SoundCue.VOICE_SURPRISE_SPARKLE)
+            }
+            LumiGesture.COMFORT_GLOW -> {
+                playHaptic(HapticCue.COMFORT_EMBRACE)
+                playSound(SoundCue.VOICE_COMFORT_CHORD)
+            }
+        }
+    }
+
+    fun playEvolutionCelebration() {
+        playHaptic(HapticCue.EVOLUTION_CRESCENDO)
+        playSound(SoundCue.EVOLUTION_FANFARE)
     }
 
     fun playHaptic(cue: HapticCue) {
@@ -106,6 +196,47 @@ class SensoryFeedbackEngine(context: Context) {
                         intArrayOf(0, 104, 0, 82, 0, 62),
                         -1
                     )
+                    HapticCue.WARM_AFFECTION_PULSE -> VibrationEffect.createWaveform(
+                        longArrayOf(0, 34, 110, 48),
+                        intArrayOf(0, 74, 0, 112),
+                        -1
+                    )
+                    HapticCue.PLAYFUL_TRIPLE_TAP -> VibrationEffect.createWaveform(
+                        longArrayOf(0, 16, 48, 18, 48, 22),
+                        intArrayOf(0, 72, 0, 96, 0, 112),
+                        -1
+                    )
+                    HapticCue.CURIOUS_TICK -> VibrationEffect.createWaveform(
+                        longArrayOf(0, 18, 70, 14),
+                        intArrayOf(0, 66, 0, 48),
+                        -1
+                    )
+                    HapticCue.COMFORT_EMBRACE -> VibrationEffect.createWaveform(
+                        longArrayOf(0, 75, 90, 95),
+                        intArrayOf(0, 56, 0, 74),
+                        -1
+                    )
+                    HapticCue.SLEEPY_BREATH -> VibrationEffect.createWaveform(
+                        longArrayOf(0, 55, 130, 45),
+                        intArrayOf(0, 36, 0, 28),
+                        -1
+                    )
+                    HapticCue.SURPRISE_POP -> VibrationEffect.createWaveform(
+                        longArrayOf(0, 24, 52, 32),
+                        intArrayOf(0, 110, 0, 88),
+                        -1
+                    )
+                    HapticCue.EVOLUTION_CRESCENDO -> VibrationEffect.createWaveform(
+                        longArrayOf(0, 28, 60, 36, 65, 48, 70, 68),
+                        intArrayOf(0, 58, 0, 82, 0, 108, 0, 138),
+                        -1
+                    )
+                    HapticCue.BREATH_PHASE_CUE -> VibrationEffect.createOneShot(32L, 38)
+                    HapticCue.FOCUS_COMPLETE_WAVE -> VibrationEffect.createWaveform(
+                        longArrayOf(0, 36, 95, 44, 110, 58),
+                        intArrayOf(0, 60, 0, 88, 0, 118),
+                        -1
+                    )
                 }
                 vib.vibrate(effect)
             } else {
@@ -118,7 +249,11 @@ class SensoryFeedbackEngine(context: Context) {
     fun playSound(cue: SoundCue) {
         if (!soundEnabled) return
         val now = System.currentTimeMillis()
-        val minGapMs = if (cue == SoundCue.BUBBLE_POP) 75L else 130L
+        val minGapMs = when (cue) {
+            SoundCue.BUBBLE_POP -> 75L
+            SoundCue.EVOLUTION_FANFARE, SoundCue.FOCUS_COMPLETE_CHIME -> 0L
+            else -> 130L
+        }
         if (now - lastSoundMs < minGapMs) return
         lastSoundMs = now
 
@@ -186,6 +321,118 @@ class SensoryFeedbackEngine(context: Context) {
             ),
             totalMs = 510
         )
+        SoundCue.VOICE_WARM_HARP -> renderSequence(
+            notes = listOf(
+                ToneNote(523.25, 0, 280, 0.17),    // C5
+                ToneNote(659.25, 65, 280, 0.16),   // E5
+                ToneNote(783.99, 130, 300, 0.15),  // G5
+                ToneNote(987.77, 195, 320, 0.14),  // B5
+                ToneNote(1174.66, 260, 340, 0.11)  // D6
+            ),
+            totalMs = 610,
+            decayRate = 6.2
+        )
+        SoundCue.VOICE_PLAYFUL_MARIMBA -> renderSequence(
+            notes = listOf(
+                ToneNote(659.25, 0, 120, 0.21),    // E5
+                ToneNote(783.99, 60, 120, 0.20),   // G5
+                ToneNote(880.00, 120, 130, 0.20),  // A5
+                ToneNote(1046.50, 185, 160, 0.19), // C6
+                ToneNote(1318.51, 250, 220, 0.16)  // E6
+            ),
+            totalMs = 480,
+            decayRate = 12.5
+        )
+        SoundCue.VOICE_CURIOUS_FIFTH -> renderSequence(
+            notes = listOf(
+                ToneNote(587.33, 0, 150, 0.19),    // D5
+                ToneNote(880.00, 85, 170, 0.18),   // A5
+                ToneNote(987.77, 175, 230, 0.16)   // B5
+            ),
+            totalMs = 420,
+            decayRate = 8.4
+        )
+        SoundCue.VOICE_COMFORT_CHORD -> renderSequence(
+            notes = listOf(
+                ToneNote(392.00, 0, 420, 0.16),    // G4
+                ToneNote(493.88, 35, 420, 0.14),   // B4
+                ToneNote(587.33, 70, 420, 0.13),   // D5
+                ToneNote(880.00, 120, 400, 0.10)   // A5
+            ),
+            totalMs = 540,
+            decayRate = 5.0
+        )
+        SoundCue.VOICE_LULLABY_TRIAD -> renderSequence(
+            notes = listOf(
+                ToneNote(880.00, 0, 260, 0.14),    // A5
+                ToneNote(739.99, 130, 270, 0.14),  // F#5
+                ToneNote(587.33, 260, 360, 0.15)   // D5
+            ),
+            totalMs = 640,
+            decayRate = 5.6
+        )
+        SoundCue.VOICE_SURPRISE_SPARKLE -> renderSequence(
+            notes = listOf(
+                ToneNote(783.99, 0, 130, 0.18),    // G5
+                ToneNote(987.77, 55, 150, 0.18),   // B5
+                ToneNote(1174.66, 110, 180, 0.16), // D6
+                ToneNote(1567.98, 170, 260, 0.13)  // G6
+            ),
+            totalMs = 450,
+            decayRate = 9.0
+        )
+        SoundCue.EVOLUTION_FANFARE -> renderSequence(
+            notes = listOf(
+                ToneNote(523.25, 0, 280, 0.16),    // C5
+                ToneNote(659.25, 75, 290, 0.16),   // E5
+                ToneNote(783.99, 150, 310, 0.16),  // G5
+                ToneNote(987.77, 225, 330, 0.15),  // B5
+                ToneNote(1046.50, 300, 360, 0.16), // C6
+                ToneNote(1318.51, 380, 400, 0.14), // E6
+                ToneNote(1567.98, 460, 450, 0.12)  // G6
+            ),
+            totalMs = 930,
+            decayRate = 5.2
+        )
+        SoundCue.FOCUS_COMPLETE_CHIME -> renderSequence(
+            notes = listOf(
+                ToneNote(523.25, 0, 360, 0.16),    // C5
+                ToneNote(659.25, 110, 360, 0.15),  // E5
+                ToneNote(783.99, 220, 400, 0.15),  // G5
+                ToneNote(1046.50, 340, 520, 0.14)  // C6
+            ),
+            totalMs = 880,
+            decayRate = 4.6
+        )
+        SoundCue.BREATH_INHALE_TONE -> renderSequence(
+            notes = listOf(
+                ToneNote(440.00, 0, 360, 0.11),    // A4
+                ToneNote(554.37, 120, 380, 0.10)   // C#5
+            ),
+            totalMs = 520,
+            decayRate = 4.5
+        )
+        SoundCue.BREATH_HOLD_TICK -> renderSequence(
+            notes = listOf(
+                ToneNote(659.25, 0, 260, 0.09)     // E5 gentle bell
+            ),
+            totalMs = 280,
+            decayRate = 6.5
+        )
+        SoundCue.BREATH_EXHALE_TONE -> renderSequence(
+            notes = listOf(
+                ToneNote(523.25, 0, 380, 0.10),    // C5
+                ToneNote(392.00, 140, 440, 0.11)   // G4
+            ),
+            totalMs = 600,
+            decayRate = 4.2
+        )
+        SoundCue.INK_DROP_RIPPLE -> renderGlide(
+            startHz = 510.0,
+            endHz = 790.0,
+            durationMs = 155,
+            gain = 0.15
+        )
     }
 
     private data class ToneNote(
@@ -195,7 +442,11 @@ class SensoryFeedbackEngine(context: Context) {
         val gain: Double
     )
 
-    private fun renderSequence(notes: List<ToneNote>, totalMs: Int): ShortArray {
+    private fun renderSequence(
+        notes: List<ToneNote>,
+        totalMs: Int,
+        decayRate: Double = 9.5
+    ): ShortArray {
         val totalSamples = (SAMPLE_RATE * totalMs) / 1000
         val mix = DoubleArray(totalSamples)
         for (note in notes) {
@@ -207,11 +458,12 @@ class SensoryFeedbackEngine(context: Context) {
                 val localIdx = i - startSample
                 val t = localIdx.toDouble() / SAMPLE_RATE
                 val attack = min(1.0, localIdx.toDouble() / attackSamples)
-                val decay = exp(-t * 9.5)
+                val decay = exp(-t * decayRate)
                 val env = attack * decay
                 val fundamental = sin(2.0 * PI * note.freqHz * t)
-                val harmonic = sin(2.0 * PI * note.freqHz * 2.0 * t) * 0.22
-                mix[i] += (fundamental + harmonic) * env * note.gain
+                val harmonic2 = sin(2.0 * PI * note.freqHz * 2.0 * t) * 0.22
+                val harmonic3 = sin(2.0 * PI * note.freqHz * 3.0 * t) * 0.07
+                mix[i] += (fundamental + harmonic2 + harmonic3) * env * note.gain
             }
         }
         return ShortArray(totalSamples) { i ->

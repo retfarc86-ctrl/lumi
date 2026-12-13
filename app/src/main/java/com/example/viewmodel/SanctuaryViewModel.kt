@@ -8,11 +8,22 @@ import com.example.R
 import com.example.ambient.LumiQuickSettingsTileService
 import com.example.data.AmbientSnapshot
 import com.example.data.AuraColor
+import com.example.data.BreathingGuideUiState
+import com.example.data.BreathingPattern
+import com.example.data.BreathingPhase
 import com.example.data.CompanionMood
 import com.example.data.CompanionProfile
 import com.example.data.CompanionRepository
+import com.example.data.CompanionRhythmTab
+import com.example.data.DailyRhythmStats
+import com.example.data.FocusPreset
+import com.example.data.FocusTimerUiState
+import com.example.data.GestureTriggerEvent
+import com.example.data.GrowthStage
+import com.example.data.InkDissolvePulse
 import com.example.data.LightCharm
 import com.example.data.LocalPreferencesStore
+import com.example.data.LumiGesture
 import com.example.data.LumiMindEngine
 import com.example.data.LumiMindUiState
 import com.example.data.MemoryCategory
@@ -24,6 +35,9 @@ import com.example.data.TimeOfDayPhase
 import com.example.data.TimeOfDayPreference
 import com.example.data.TreatItem
 import com.example.data.UiState
+import com.example.data.VoiceEmotion
+import com.example.data.WeatherAmbience
+import com.example.data.WeatherAmbiencePreference
 import com.google.firebase.firestore.FirebaseFirestoreException
 import java.util.Calendar
 import kotlinx.coroutines.CancellationException
@@ -38,6 +52,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -67,7 +82,11 @@ class SanctuaryViewModel(
     private var mindJob: Job? = null
     private var thoughtAutoFadeJob: Job? = null
     private var voiceBannerFadeJob: Job? = null
+    private var focusTimerJob: Job? = null
+    private var breathingGuideJob: Job? = null
     private var lastVoiceSyncMillis = 0L
+    private var lastCelebratedStageNumber: Int? = null
+    private var lastDoubleTapGesture: LumiGesture? = null
 
     private val _activeMode = MutableStateFlow(SanctuaryMode.HOME)
     val activeMode: StateFlow<SanctuaryMode> = _activeMode.asStateFlow()
@@ -83,6 +102,21 @@ class SanctuaryViewModel(
 
     private val _isDeskMode = MutableStateFlow(false)
     val isDeskMode: StateFlow<Boolean> = _isDeskMode.asStateFlow()
+
+    private val _rhythmTab = MutableStateFlow(CompanionRhythmTab.CLOCK)
+    val rhythmTab: StateFlow<CompanionRhythmTab> = _rhythmTab.asStateFlow()
+
+    private val _focusTimerState = MutableStateFlow(FocusTimerUiState())
+    val focusTimerState: StateFlow<FocusTimerUiState> = _focusTimerState.asStateFlow()
+
+    private val _breathingState = MutableStateFlow(BreathingGuideUiState())
+    val breathingState: StateFlow<BreathingGuideUiState> = _breathingState.asStateFlow()
+
+    private val _inkDissolvePulse = MutableStateFlow<InkDissolvePulse?>(null)
+    val inkDissolvePulse: StateFlow<InkDissolvePulse?> = _inkDissolvePulse.asStateFlow()
+
+    private val _rhythmAudioCue = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val rhythmAudioCue: SharedFlow<String> = _rhythmAudioCue.asSharedFlow()
 
     private val _reunionEventId = MutableStateFlow(0L)
     val reunionEventId: StateFlow<Long> = _reunionEventId.asStateFlow()
@@ -102,6 +136,15 @@ class SanctuaryViewModel(
     private val _voiceReactionBanner = MutableStateFlow<String?>(null)
     val voiceReactionBanner: StateFlow<String?> = _voiceReactionBanner.asStateFlow()
 
+    private val _activeVoiceEmotion = MutableStateFlow<VoiceEmotion?>(null)
+    val activeVoiceEmotion: StateFlow<VoiceEmotion?> = _activeVoiceEmotion.asStateFlow()
+
+    private val _gestureEvent = MutableStateFlow<GestureTriggerEvent?>(null)
+    val gestureEvent: StateFlow<GestureTriggerEvent?> = _gestureEvent.asStateFlow()
+
+    private val _evolutionCelebrationStage = MutableStateFlow<GrowthStage?>(null)
+    val evolutionCelebrationStage: StateFlow<GrowthStage?> = _evolutionCelebrationStage.asStateFlow()
+
     private val _snackbarMessages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val snackbarMessages: SharedFlow<String> = _snackbarMessages.asSharedFlow()
 
@@ -117,6 +160,18 @@ class SanctuaryViewModel(
         initialValue = true
     )
 
+    val weatherPreference: StateFlow<WeatherAmbiencePreference> = localPrefs.weatherPreference.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = WeatherAmbiencePreference.AUTO
+    )
+
+    val dailyRhythmStats: StateFlow<DailyRhythmStats> = localPrefs.dailyRhythmStats.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = DailyRhythmStats()
+    )
+
     val companionState: StateFlow<UiState<CompanionProfile>> = repository.observeCompanion(currentUserId)
         .map<CompanionProfile?, UiState<CompanionProfile>> { profile ->
             if (profile == null) {
@@ -124,6 +179,7 @@ class SanctuaryViewModel(
                 UiState.Loading
             } else {
                 syncAmbientSnapshot(profile)
+                checkGrowthStageEvolution(profile)
                 if (!hasTriggeredInitialThought) {
                     hasTriggeredInitialThought = true
                     val now = System.currentTimeMillis()
@@ -180,7 +236,96 @@ class SanctuaryViewModel(
         )
 
     init {
+        viewModelScope.launch {
+            lastCelebratedStageNumber = localPrefs.lastCelebratedStage.first()
+            (companionState.value as? UiState.Success)?.data?.let { checkGrowthStageEvolution(it) }
+        }
+        viewModelScope.launch {
+            localPrefs.dailyRhythmStats.collect { stats ->
+                _focusTimerState.value = _focusTimerState.value.copy(
+                    todayFocusMinutes = stats.todayFocusMinutes,
+                    todayFocusSessions = stats.todayFocusSessions
+                )
+                _breathingState.value = _breathingState.value.copy(
+                    todayBreathingSessions = stats.todayBreathingSessions
+                )
+            }
+        }
         triggerInitialSetupIfNeeded()
+    }
+
+    private fun checkGrowthStageEvolution(profile: CompanionProfile) {
+        val celebrated = lastCelebratedStageNumber ?: return
+        val currentStage = profile.growthStage()
+        if (currentStage.stageNumber > celebrated && _evolutionCelebrationStage.value == null) {
+            lastCelebratedStageNumber = currentStage.stageNumber
+            _evolutionCelebrationStage.value = currentStage
+            _gestureEvent.value = GestureTriggerEvent(
+                gesture = LumiGesture.STAR_HOP,
+                emotion = VoiceEmotion.SURPRISED_DELIGHT
+            )
+            val stageName = appContext.getString(currentStage.labelRes)
+            viewModelScope.launch {
+                localPrefs.setLastCelebratedStage(currentStage.stageNumber)
+                repository.addMemory(
+                    userId = currentUserId,
+                    category = MemoryCategory.MILESTONE,
+                    message = "${profile.name}が Stage ${currentStage.stageNumber}「$stageName」に進化した！"
+                )
+            }
+        }
+    }
+
+    fun dismissEvolutionCelebration() {
+        val stage = _evolutionCelebrationStage.value
+        _evolutionCelebrationStage.value = null
+        if (stage != null) {
+            lastCelebratedStageNumber = maxOf(lastCelebratedStageNumber ?: 1, stage.stageNumber)
+            viewModelScope.launch {
+                localPrefs.setLastCelebratedStage(stage.stageNumber)
+            }
+        }
+    }
+
+    fun triggerGesture(gesture: LumiGesture, emotion: VoiceEmotion? = null) {
+        _gestureEvent.value = GestureTriggerEvent(gesture = gesture, emotion = emotion)
+    }
+
+    fun triggerRandomUnlockedGesture() {
+        val profile = (companionState.value as? UiState.Success)?.data ?: return
+        val unlocked = profile.unlockedGestures()
+        if (unlocked.isEmpty()) return
+        val candidates = if (unlocked.size > 1) {
+            unlocked.filterNot { it == lastDoubleTapGesture }
+        } else {
+            unlocked
+        }
+        val chosen = candidates.random()
+        lastDoubleTapGesture = chosen
+        _gestureEvent.value = GestureTriggerEvent(gesture = chosen, emotion = null)
+    }
+
+    fun previewGestureFromChronicle(gesture: LumiGesture, returnToHome: Boolean) {
+        val profile = (companionState.value as? UiState.Success)?.data ?: return
+        if (!profile.isGestureUnlocked(gesture)) {
+            _snackbarMessages.tryEmit(
+                appContext.getString(
+                    R.string.growth_gesture_locked_hint,
+                    gesture.requiredStage.stageNumber,
+                    gesture.requiredStage.minLevel.toInt()
+                )
+            )
+            return
+        }
+        if (returnToHome) {
+            selectMode(SanctuaryMode.HOME)
+            viewModelScope.launch {
+                delay(220L)
+                _gestureEvent.value = GestureTriggerEvent(gesture = gesture, emotion = null)
+            }
+        } else {
+            _gestureEvent.value = GestureTriggerEvent(gesture = gesture, emotion = null)
+        }
     }
 
     private fun triggerInitialSetupIfNeeded() {
@@ -214,8 +359,288 @@ class SanctuaryViewModel(
     fun setDeskMode(enabled: Boolean) {
         if (enabled) {
             _activeMode.value = SanctuaryMode.HOME
+            if (_napModeActive.value) stopNapMode(recordRest = false)
+        } else {
+            pauseFocusTimer()
+            stopBreathingGuide()
         }
         _isDeskMode.value = enabled
+    }
+
+    fun selectRhythmTab(tab: CompanionRhythmTab) {
+        if (tab != CompanionRhythmTab.BREATHE && _breathingState.value.isRunning) {
+            stopBreathingGuide()
+        }
+        _rhythmTab.value = tab
+    }
+
+    fun emitInkDissolvePulse(
+        normX: Float,
+        normY: Float,
+        isMajorTick: Boolean,
+        isUserTap: Boolean = false
+    ) {
+        _inkDissolvePulse.value = InkDissolvePulse(
+            normX = normX.coerceIn(0.12f, 0.88f),
+            normY = normY.coerceIn(0.12f, 0.55f),
+            isMajorTick = isMajorTick,
+            isUserTap = isUserTap
+        )
+        if (isUserTap) {
+            _rhythmAudioCue.tryEmit(CUE_INK_DROP)
+        }
+    }
+
+    fun selectWeatherPreference(pref: WeatherAmbiencePreference) {
+        viewModelScope.launch {
+            localPrefs.setWeatherPreference(pref)
+            (companionState.value as? UiState.Success)?.data?.let { syncAmbientSnapshot(it, pref) }
+            val resolved = currentWeatherAmbience(pref)
+            val weatherDesc = appContext.getString(resolved.labelRes)
+            triggerThoughtCycle(recentEvent = "空間のお天気が「${weatherDesc}」に変わった", force = false)
+        }
+    }
+
+    fun currentWeatherAmbience(pref: WeatherAmbiencePreference = weatherPreference.value): WeatherAmbience {
+        val month = Calendar.getInstance().get(Calendar.MONTH)
+        return pref.resolve(month)
+    }
+
+    // ---- Focus Companion Timer ----
+
+    fun selectFocusPreset(preset: FocusPreset) {
+        focusTimerJob?.cancel()
+        val secs = preset.minutes * 60
+        _focusTimerState.value = _focusTimerState.value.copy(
+            preset = preset,
+            totalSeconds = secs,
+            remainingSeconds = secs,
+            isRunning = false,
+            completedCelebration = false
+        )
+    }
+
+    fun toggleFocusTimer() {
+        val current = _focusTimerState.value
+        if (current.isRunning) {
+            pauseFocusTimer()
+        } else {
+            startFocusTimer()
+        }
+    }
+
+    fun startFocusTimer() {
+        val current = _focusTimerState.value
+        val startSecs = if (current.remainingSeconds <= 0 || current.completedCelebration) {
+            current.preset.minutes * 60
+        } else {
+            current.remainingSeconds
+        }
+        _focusTimerState.value = current.copy(
+            totalSeconds = current.preset.minutes * 60,
+            remainingSeconds = startSecs,
+            isRunning = true,
+            completedCelebration = false
+        )
+        focusTimerJob?.cancel()
+        focusTimerJob = viewModelScope.launch {
+            while (_focusTimerState.value.isRunning && _focusTimerState.value.remainingSeconds > 0) {
+                delay(1000L)
+                val next = (_focusTimerState.value.remainingSeconds - 1).coerceAtLeast(0)
+                _focusTimerState.value = _focusTimerState.value.copy(remainingSeconds = next)
+                if (next == 0) {
+                    onFocusTimerCompleted(_focusTimerState.value.preset)
+                }
+            }
+        }
+    }
+
+    fun pauseFocusTimer() {
+        focusTimerJob?.cancel()
+        focusTimerJob = null
+        _focusTimerState.value = _focusTimerState.value.copy(isRunning = false)
+    }
+
+    fun resetFocusTimer() {
+        focusTimerJob?.cancel()
+        focusTimerJob = null
+        val preset = _focusTimerState.value.preset
+        _focusTimerState.value = _focusTimerState.value.copy(
+            totalSeconds = preset.minutes * 60,
+            remainingSeconds = preset.minutes * 60,
+            isRunning = false,
+            completedCelebration = false
+        )
+    }
+
+    private suspend fun onFocusTimerCompleted(preset: FocusPreset) {
+        _focusTimerState.value = _focusTimerState.value.copy(
+            isRunning = false,
+            completedCelebration = true
+        )
+        _rhythmAudioCue.tryEmit(CUE_FOCUS_COMPLETE)
+        _gestureEvent.value = GestureTriggerEvent(
+            gesture = if (preset.isBreak) LumiGesture.COMFORT_GLOW else LumiGesture.STAR_HOP,
+            emotion = if (preset.isBreak) VoiceEmotion.GENTLE_COMFORT else VoiceEmotion.SURPRISED_DELIGHT
+        )
+        if (!preset.isBreak) {
+            localPrefs.recordFocusCompletion(preset.minutes)
+            val now = System.currentTimeMillis()
+            val current = (companionState.value as? UiState.Success)?.data
+            if (current != null) {
+                val expGain = (preset.minutes / 5L).coerceIn(3L, 12L) * 4L
+                val newExp = current.bondExp + expGain
+                val newLevel = (newExp / 100L) + 1L
+                val newCalm = (current.calmTrait + 3L).coerceAtMost(100L)
+                val newHappy = (current.effectiveHappiness(now) + 12).coerceAtMost(100)
+                val result = repository.recordCareAction(
+                    userId = currentUserId,
+                    newFullness = current.effectiveFullness(now),
+                    newHappiness = newHappy,
+                    newBondExp = newExp,
+                    newBondLevel = newLevel,
+                    newPetCount = current.petCount,
+                    newFeedCount = current.feedCount,
+                    newPlayCount = current.playCount,
+                    newCalmTrait = newCalm,
+                    newUsualVisitPhase = realWorldVisitPhase()
+                )
+                if (result.isSuccess) {
+                    repository.addMemory(
+                        userId = currentUserId,
+                        category = MemoryCategory.MILESTONE,
+                        message = "${current.name}と一緒に${preset.minutes}分の集中タイムをやりきった！"
+                    )
+                }
+            }
+        }
+    }
+
+    // ---- Guided Deep Breathing ----
+
+    fun selectBreathingPattern(pattern: BreathingPattern) {
+        stopBreathingGuide()
+        _breathingState.value = _breathingState.value.copy(
+            pattern = pattern,
+            phase = BreathingPhase.INHALE,
+            phaseProgress = 0f,
+            phaseSecondsLeft = pattern.inhaleSec,
+            currentCycle = 1,
+            totalCycles = pattern.defaultCycles,
+            completedCelebration = false
+        )
+    }
+
+    fun toggleBreathingGuide() {
+        if (_breathingState.value.isRunning) {
+            stopBreathingGuide()
+        } else {
+            startBreathingGuide()
+        }
+    }
+
+    private fun startBreathingGuide() {
+        val pattern = _breathingState.value.pattern
+        breathingGuideJob?.cancel()
+        _breathingState.value = _breathingState.value.copy(
+            isRunning = true,
+            phase = BreathingPhase.INHALE,
+            phaseProgress = 0f,
+            phaseSecondsLeft = pattern.inhaleSec,
+            currentCycle = 1,
+            totalCycles = pattern.defaultCycles,
+            completedCelebration = false
+        )
+        breathingGuideJob = viewModelScope.launch {
+            val phases = listOf(
+                BreathingPhase.INHALE to pattern.inhaleSec,
+                BreathingPhase.HOLD to pattern.holdSec,
+                BreathingPhase.EXHALE to pattern.exhaleSec
+            )
+            val stepMs = 50L
+            for (cycle in 1..pattern.defaultCycles) {
+                for ((phase, durationSec) in phases) {
+                    if (!_breathingState.value.isRunning) return@launch
+                    val cue = when (phase) {
+                        BreathingPhase.INHALE -> CUE_BREATH_INHALE
+                        BreathingPhase.HOLD -> CUE_BREATH_HOLD
+                        BreathingPhase.EXHALE -> CUE_BREATH_EXHALE
+                    }
+                    _rhythmAudioCue.tryEmit(cue)
+                    val totalMs = durationSec * 1000L
+                    var elapsedMs = 0L
+                    while (elapsedMs < totalMs && _breathingState.value.isRunning) {
+                        val frac = (elapsedMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+                        val secsLeft = ((totalMs - elapsedMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+                        _breathingState.value = _breathingState.value.copy(
+                            phase = phase,
+                            phaseProgress = frac,
+                            phaseSecondsLeft = secsLeft,
+                            currentCycle = cycle
+                        )
+                        delay(stepMs)
+                        elapsedMs += stepMs
+                    }
+                }
+            }
+            if (_breathingState.value.isRunning) {
+                onBreathingCompleted()
+            }
+        }
+    }
+
+    fun stopBreathingGuide() {
+        breathingGuideJob?.cancel()
+        breathingGuideJob = null
+        val pattern = _breathingState.value.pattern
+        _breathingState.value = _breathingState.value.copy(
+            isRunning = false,
+            phase = BreathingPhase.INHALE,
+            phaseProgress = 0f,
+            phaseSecondsLeft = pattern.inhaleSec
+        )
+    }
+
+    private suspend fun onBreathingCompleted() {
+        _breathingState.value = _breathingState.value.copy(
+            isRunning = false,
+            phase = BreathingPhase.EXHALE,
+            phaseProgress = 1f,
+            completedCelebration = true
+        )
+        _rhythmAudioCue.tryEmit(CUE_FOCUS_COMPLETE)
+        _gestureEvent.value = GestureTriggerEvent(
+            gesture = LumiGesture.COMFORT_GLOW,
+            emotion = VoiceEmotion.SLEEPY_SOOTHE
+        )
+        localPrefs.recordBreathingCompletion()
+        val now = System.currentTimeMillis()
+        val current = (companionState.value as? UiState.Success)?.data
+        if (current != null) {
+            val newExp = current.bondExp + 10L
+            val newLevel = (newExp / 100L) + 1L
+            val newCalm = (current.calmTrait + 4L).coerceAtMost(100L)
+            val newHappy = (current.effectiveHappiness(now) + 10).coerceAtMost(100)
+            val result = repository.recordCareAction(
+                userId = currentUserId,
+                newFullness = current.effectiveFullness(now),
+                newHappiness = newHappy,
+                newBondExp = newExp,
+                newBondLevel = newLevel,
+                newPetCount = current.petCount,
+                newFeedCount = current.feedCount,
+                newPlayCount = current.playCount,
+                newCalmTrait = newCalm,
+                newUsualVisitPhase = realWorldVisitPhase()
+            )
+            if (result.isSuccess) {
+                repository.addMemory(
+                    userId = currentUserId,
+                    category = MemoryCategory.NOTE,
+                    message = "${current.name}と深呼吸して、こころをゆっくり整えた"
+                )
+            }
+        }
     }
 
     fun toggleSound() {
@@ -288,7 +713,10 @@ class SanctuaryViewModel(
         return TimeOfDayPhase.fromHour(hour).name
     }
 
-    private fun syncAmbientSnapshot(profile: CompanionProfile) {
+    private fun syncAmbientSnapshot(
+        profile: CompanionProfile,
+        weatherOverride: WeatherAmbiencePreference? = null
+    ) {
         val mood = if (_napModeActive.value) {
             CompanionMood.SLEEPY
         } else {
@@ -300,7 +728,10 @@ class SanctuaryViewModel(
                 auraColor = profile.resolvedAura(),
                 equippedCharm = profile.resolvedCharm(),
                 mood = mood,
-                timePreference = _timePreference.value
+                timePreference = _timePreference.value,
+                weatherPreference = weatherOverride ?: weatherPreference.value,
+                growthStage = profile.growthStage(),
+                personality = profile.personalityArchetype()
             )
         )
         LumiQuickSettingsTileService.requestUpdate(appContext)
@@ -419,7 +850,10 @@ class SanctuaryViewModel(
             batteryPercent = latestBatteryPercent,
             usualVisitPhase = profile.resolvedUsualVisitPhase(),
             equippedCharmName = if (equippedCharm == LightCharm.NONE) null else appContext.getString(equippedCharm.labelRes),
-            spokenMessage = spokenMessage
+            spokenMessage = spokenMessage,
+            growthStage = profile.growthStage(),
+            unlockedGestures = profile.unlockedGestures(),
+            weatherAmbience = currentWeatherAmbience()
         )
 
         mindJob?.cancel()
@@ -432,12 +866,18 @@ class SanctuaryViewModel(
                 if (thought.quietImpression.isNotBlank()) {
                     _lastQuietImpression.value = thought.quietImpression
                     if (showVoiceWhisper) {
-                        voiceBannerFadeJob?.cancel()
-                        _voiceReactionBanner.value = thought.quietImpression
-                        voiceBannerFadeJob = viewModelScope.launch {
-                            delay(VOICE_WHISPER_DURATION_MS)
-                            _voiceReactionBanner.value = null
-                        }
+                        showVoiceWhisperBanner(thought.quietImpression, thought.voiceEmotion)
+                    }
+                }
+                if (showVoiceWhisper || thought.gestureCue != null) {
+                    val chosenGesture = thought.gestureCue ?: fallbackGestureForEmotion(thought.voiceEmotion)
+                    val delayMs = (thought.hesitationSeconds * 1000L).toLong().coerceIn(0L, 1200L)
+                    viewModelScope.launch {
+                        if (delayMs > 0L) delay(delayMs)
+                        _gestureEvent.value = GestureTriggerEvent(
+                            gesture = chosenGesture,
+                            emotion = if (showVoiceWhisper) thought.voiceEmotion else null
+                        )
                     }
                 }
                 thoughtAutoFadeJob = viewModelScope.launch {
@@ -449,16 +889,85 @@ class SanctuaryViewModel(
                 }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Inner mind inference timed out", e)
-                _mindState.value = LumiMindUiState.Error("ルミの思考の受信がタイムアウトしました。もう一度試してください。")
+                if (showVoiceWhisper && !spokenMessage.isNullOrBlank()) {
+                    applyOfflineVoiceFallback(spokenMessage)
+                } else {
+                    _mindState.value = LumiMindUiState.Error("ルミの思考の受信がタイムアウトしました。もう一度試してください。")
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Inner mind inference failed", e)
-                _mindState.value = LumiMindUiState.Error(
-                    e.localizedMessage ?: "思考エンジンの呼び出しに失敗しました。"
-                )
+                if (showVoiceWhisper && !spokenMessage.isNullOrBlank()) {
+                    applyOfflineVoiceFallback(spokenMessage)
+                } else {
+                    _mindState.value = LumiMindUiState.Error(
+                        e.localizedMessage ?: "思考エンジンの呼び出しに失敗しました。"
+                    )
+                }
             }
         }
+    }
+
+    private fun showVoiceWhisperBanner(impression: String, emotion: VoiceEmotion?) {
+        voiceBannerFadeJob?.cancel()
+        _voiceReactionBanner.value = impression
+        _activeVoiceEmotion.value = emotion
+        voiceBannerFadeJob = viewModelScope.launch {
+            delay(VOICE_WHISPER_DURATION_MS)
+            _voiceReactionBanner.value = null
+            _activeVoiceEmotion.value = null
+        }
+    }
+
+    private fun fallbackGestureForEmotion(emotion: VoiceEmotion?): LumiGesture = when (emotion) {
+        VoiceEmotion.WARM_AFFECTION -> LumiGesture.SHY_SNUGGLE
+        VoiceEmotion.CHEERFUL_PLAY -> LumiGesture.TWIRL_DANCE
+        VoiceEmotion.CURIOUS_WONDER -> LumiGesture.CURIOUS_LEAN
+        VoiceEmotion.GENTLE_COMFORT -> LumiGesture.COMFORT_GLOW
+        VoiceEmotion.SLEEPY_SOOTHE -> LumiGesture.COMFORT_GLOW
+        VoiceEmotion.SURPRISED_DELIGHT -> LumiGesture.STAR_HOP
+        null -> LumiGesture.NOD_YES
+    }
+
+    private fun applyOfflineVoiceFallback(spokenMessage: String) {
+        val text = spokenMessage.lowercase()
+        val (emotion, gesture, whisper) = when {
+            listOf("つかれ", "疲れ", "しんど", "つら", "大変", "悲し", "かなし").any { it in text } -> Triple(
+                VoiceEmotion.GENTLE_COMFORT,
+                LumiGesture.COMFORT_GLOW,
+                "声のぬくもりを感じて、そっと光輪で寄り添っている"
+            )
+            listOf("おやすみ", "ねむ", "眠", "寝る", "ねる").any { it in text } -> Triple(
+                VoiceEmotion.SLEEPY_SOOTHE,
+                LumiGesture.COMFORT_GLOW,
+                "おだやかな声に包まれて、やすらかに揺れている"
+            )
+            listOf("かわい", "好き", "すき", "ありがと", "いい子", "えらい", "ただいま").any { it in text } -> Triple(
+                VoiceEmotion.WARM_AFFECTION,
+                LumiGesture.SHY_SNUGGLE,
+                "あたたかい言葉に、頬をほんのり染めて喜んでいる"
+            )
+            listOf("あそぼ", "遊ぼ", "たのし", "楽し", "わーい", "やった").any { it in text } -> Triple(
+                VoiceEmotion.CHEERFUL_PLAY,
+                LumiGesture.TWIRL_DANCE,
+                "はずむ声につられて、くるりと嬉しそうに踊っている"
+            )
+            listOf("?", "？", "なに", "何", "どう", "なんで").any { it in text } -> Triple(
+                VoiceEmotion.CURIOUS_WONDER,
+                LumiGesture.CURIOUS_LEAN,
+                "ふしぎそうに首をかしげて、じっと耳を澄ましている"
+            )
+            else -> Triple(
+                VoiceEmotion.WARM_AFFECTION,
+                LumiGesture.NOD_YES,
+                "やさしい声を受けとめて、こくっと小さくうなずいている"
+            )
+        }
+        _mindState.value = LumiMindUiState.Idle
+        _lastQuietImpression.value = whisper
+        showVoiceWhisperBanner(whisper, emotion)
+        _gestureEvent.value = GestureTriggerEvent(gesture = gesture, emotion = emotion)
     }
 
     fun toggleNapMode() {
@@ -757,11 +1266,17 @@ class SanctuaryViewModel(
         }
     }
 
-    private companion object {
-        const val TAG = "SanctuaryVM"
-        const val STOP_TIMEOUT_MILLIS = 5000L
-        const val AUTO_THOUGHT_COOLDOWN_MS = 22_000L
-        const val THOUGHT_DISPLAY_DURATION_MS = 10_500L
-        const val VOICE_WHISPER_DURATION_MS = 6_800L
+    companion object {
+        private const val TAG = "SanctuaryVM"
+        private const val STOP_TIMEOUT_MILLIS = 5000L
+        private const val AUTO_THOUGHT_COOLDOWN_MS = 22_000L
+        private const val THOUGHT_DISPLAY_DURATION_MS = 10_500L
+        private const val VOICE_WHISPER_DURATION_MS = 6_800L
+
+        const val CUE_FOCUS_COMPLETE = "focus_complete"
+        const val CUE_BREATH_INHALE = "breath_inhale"
+        const val CUE_BREATH_HOLD = "breath_hold"
+        const val CUE_BREATH_EXHALE = "breath_exhale"
+        const val CUE_INK_DROP = "ink_drop"
     }
 }
