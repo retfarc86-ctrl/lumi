@@ -157,4 +157,6 @@
     <string name="error_note_invalid">メモは1〜140文字で入力してください</string>
     <string name="message_profile_saved">プロフィールを更新しました</string>
     <string name="message_note_saved">思い出を残しました</string>
+    <string name="firebase_missing_title">Firebase設定が必要です</string>
+    <string name="firebase_missing_body">このAPKには app/google-services.json が含まれていないため、クラウドとAI機能に接続できません。\n\nGitHubリポジトリの Settings → Secrets and variables → Actions に「GOOGLE_SERVICES_JSON」という名前で app/google-services.json の中身を貼り付けてから、もう一度ビルドしてください。</string>
 </resources>
