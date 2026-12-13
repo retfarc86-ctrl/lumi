@@ -768,6 +768,64 @@ fun DrawScope.drawQuietLampFlame(
         radius = coreR * 2.1f,
         center = flameCenter
     )
+
+    // 3 tiny rising warm ember dust motes floating quietly above the candle pearl
+    for (i in 0 until 3) {
+        val phase = ((timeSec * (0.22f + i * 0.06f)) + i * 0.34f) % 1f
+        val driftX = sin(timeSec * (1.2f + i * 0.35f) + i * 2.1f) * (7f + i * 3f) * density
+        val emberY = flameCenter.y - (12f + phase * 64f) * density
+        val emberAlpha = sin(phase * PI.toFloat()).coerceIn(0f, 1f) * 0.58f * intensity
+        val emberR = (1.8f + (1f - phase) * 1.4f) * density
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    Color(0xFFFFF4D2).copy(alpha = emberAlpha),
+                    Color(0xFFFFC57A).copy(alpha = emberAlpha * 0.45f),
+                    Color.Transparent
+                ),
+                center = Offset(flameCenter.x + driftX, emberY),
+                radius = emberR * 2.4f
+            ),
+            radius = emberR * 2.4f,
+            center = Offset(flameCenter.x + driftX, emberY)
+        )
+    }
+}
+
+/**
+ * Draws a delicate glass-condensation warmth halo beneath a resting or slowly gliding fingertip,
+ * evoking touch across a calm glass terrarium wall.
+ */
+fun DrawScope.drawGlassFingerWarmth(
+    fingerPos: Offset,
+    auraColor: AuraColor,
+    timeSec: Float,
+    intensity: Float
+) {
+    val alpha = intensity.coerceIn(0f, 1f)
+    if (alpha <= 0.01f) return
+    val pulse = 0.94f + 0.06f * sin(timeSec * 3.4f)
+    val outerR = 46f * density * pulse * (0.75f + alpha * 0.25f)
+    drawCircle(
+        brush = Brush.radialGradient(
+            colorStops = arrayOf(
+                0.0f to Color.White.copy(alpha = 0.26f * alpha),
+                0.42f to auraColor.haloGlow.copy(alpha = 0.16f * alpha),
+                0.78f to auraColor.bodyEdge.copy(alpha = 0.06f * alpha),
+                1.0f to Color.Transparent
+            ),
+            center = fingerPos,
+            radius = outerR
+        ),
+        radius = outerR,
+        center = fingerPos
+    )
+    drawCircle(
+        color = Color.White.copy(alpha = 0.22f * alpha),
+        radius = outerR * 0.52f,
+        center = fingerPos,
+        style = Stroke(width = 1.15f * density)
+    )
 }
 
 fun DrawScope.drawFreeAmbientMote(

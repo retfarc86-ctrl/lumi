@@ -118,6 +118,17 @@ class LocalPreferencesStore(context: Context) {
         )
     }
 
+    suspend fun readLastAutoCharmChangeMillis(): Long {
+        val prefs = appContext.lumiSensoryDataStore.data.first()
+        return prefs[KEY_LAST_AUTO_CHARM_CHANGE_MILLIS] ?: 0L
+    }
+
+    suspend fun recordAutoCharmChangeMillis(epochMillis: Long = System.currentTimeMillis()) {
+        appContext.lumiSensoryDataStore.edit { prefs ->
+            prefs[KEY_LAST_AUTO_CHARM_CHANGE_MILLIS] = epochMillis
+        }
+    }
+
     suspend fun savePendingGroundDrop(drop: GroundKeepsakeDrop?) {
         appContext.lumiSensoryDataStore.edit { prefs ->
             if (drop == null) {
@@ -262,6 +273,9 @@ class LocalPreferencesStore(context: Context) {
         private val KEY_GROUND_DROP_PITCH = longPreferencesKey("ground_drop_pitch")
         private val KEY_GROUND_DROP_NORM_X = floatPreferencesKey("ground_drop_norm_x")
         private val KEY_GROUND_DROP_MILLIS = longPreferencesKey("ground_drop_millis")
+
+        // Autonomous mood-based charm pacing
+        private val KEY_LAST_AUTO_CHARM_CHANGE_MILLIS = longPreferencesKey("last_auto_charm_change_millis")
     }
 }
 

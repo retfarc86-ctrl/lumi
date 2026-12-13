@@ -1,5 +1,9 @@
 package com.example.ambient
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -8,12 +12,14 @@ import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
+import android.os.BatteryManager
 import android.os.Handler
 import android.os.Looper
 import android.service.wallpaper.WallpaperService
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import androidx.compose.ui.graphics.toArgb
+import androidx.core.content.ContextCompat
 import com.example.data.AmbientSnapshot
 import com.example.data.AmbientSnapshotCache
 import com.example.data.AuraColor
@@ -26,6 +32,7 @@ import java.util.Calendar
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.random.Random
@@ -36,6 +43,22 @@ private data class WallpaperMote(
     val speed: Float,
     val phase: Float,
     val radiusScale: Float
+)
+
+private enum class WallpaperActivity {
+    DRIFT,
+    CORNER_REST,
+    GLANCE,
+    CHARGING_SIP
+}
+
+private data class WallpaperChargeSpark(
+    var nx: Float,
+    var ny: Float,
+    var speedY: Float,
+    var life: Float,
+    val maxLife: Float,
+    val radius: Float
 )
 
 /**
@@ -67,6 +90,45 @@ class LumiLiveWallpaperService : WallpaperService() {
         private var rippleX = 0f
         private var rippleY = 0f
         private var lastFrameMs = 0L
+        private var surfaceW = 1080f
+        private var surfaceH = 2200f
+
+        // Launcher swipe parallax
+        private var targetPageParallax = 0f
+        private var pageParallax = 0f
+
+        // Autonomous mini-habitat state (battery-lean, pauses completely when hidden)
+        private var activity = WallpaperActivity.DRIFT
+        private var stateTimer = 6.5f
+        private var normPosX = 0.50f
+        private var normPosY = 0.57f
+        private var targetNormX = 0.50f
+        private var targetNormY = 0.57f
+        private var gazeX = 0f
+        private var gazeY = 0f
+        private var glanceTargetX = 0.25f
+        private var glanceTargetY = -0.14f
+        private var restCozyFactor = 0f
+
+        // Restrained tap reaction with cooldown & safe-band guard
+        private var lastTapReactionMs = 0L
+        private var tapFocusTimer = 0f
+        private var tapFocusNormX = 0.5f
+        private var tapFocusNormY = 0.57f
+
+        // Charging continuity & crash-proof idempotent BroadcastReceiver guard
+        private var isCharging = false
+        private val batteryReceiverLock = Any()
+        private var isBatteryReceiverRegistered = false
+        private val chargeSparks = mutableListOf<WallpaperChargeSpark>()
+        private var chargeSparkTimer = 0.25f
+
+        private val batteryReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent == null) return
+                isCharging = isChargingFromIntent(intent)
+            }
+        }
 
         private val motes = List(16) { idx ->
             val rng = Random(idx * 131 + 7)
@@ -87,10 +149,58 @@ class LumiLiveWallpaperService : WallpaperService() {
             }
         }
 
+        private fun isChargingFromIntent(intent: Intent): Boolean {
+            val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+            val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+            return status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == BatteryManager.BATTERY_STATUS_FULL ||
+                plugged > 0
+        }
+
+        private fun registerBatteryReceiverSafely() {
+            synchronized(batteryReceiverLock) {
+                if (isBatteryReceiverRegistered) return
+                runCatching {
+                    val sticky = ContextCompat.registerReceiver(
+                        this@LumiLiveWallpaperService,
+                        batteryReceiver,
+                        IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+                        ContextCompat.RECEIVER_NOT_EXPORTED
+                    )
+                    isBatteryReceiverRegistered = true
+                    if (sticky != null) {
+                        isCharging = isChargingFromIntent(sticky)
+                    }
+                }
+            }
+        }
+
+        private fun unregisterBatteryReceiverSafely() {
+            synchronized(batteryReceiverLock) {
+                if (!isBatteryReceiverRegistered) return
+                isBatteryReceiverRegistered = false
+                runCatching {
+                    this@LumiLiveWallpaperService.unregisterReceiver(batteryReceiver)
+                }
+            }
+        }
+
         override fun onCreate(surfaceHolder: SurfaceHolder) {
             super.onCreate(surfaceHolder)
             setTouchEventsEnabled(true)
             snapshot = AmbientSnapshotCache.read(this@LumiLiveWallpaperService)
+        }
+
+        override fun onOffsetsChanged(
+            xOffset: Float,
+            yOffset: Float,
+            xOffsetStep: Float,
+            yOffsetStep: Float,
+            xPixelOffset: Int,
+            yPixelOffset: Int
+        ) {
+            super.onOffsetsChanged(xOffset, yOffset, xOffsetStep, yOffsetStep, xPixelOffset, yPixelOffset)
+            targetPageParallax = (xOffset - 0.5f).coerceIn(-0.5f, 0.5f)
         }
 
         override fun onVisibilityChanged(visible: Boolean) {
@@ -98,13 +208,18 @@ class LumiLiveWallpaperService : WallpaperService() {
             handler.removeCallbacks(frameRunnable)
             if (visible) {
                 snapshot = AmbientSnapshotCache.read(this@LumiLiveWallpaperService)
+                registerBatteryReceiverSafely()
                 lastFrameMs = System.currentTimeMillis()
                 handler.post(frameRunnable)
+            } else {
+                unregisterBatteryReceiverSafely()
             }
         }
 
         override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
             super.onSurfaceChanged(holder, format, width, height)
+            surfaceW = width.toFloat().coerceAtLeast(1f)
+            surfaceH = height.toFloat().coerceAtLeast(1f)
             if (visible) {
                 drawFrame()
             }
@@ -114,23 +229,147 @@ class LumiLiveWallpaperService : WallpaperService() {
             super.onSurfaceDestroyed(holder)
             visible = false
             handler.removeCallbacks(frameRunnable)
+            unregisterBatteryReceiverSafely()
         }
 
         override fun onDestroy() {
             visible = false
             handler.removeCallbacks(frameRunnable)
+            unregisterBatteryReceiverSafely()
             super.onDestroy()
         }
 
         override fun onTouchEvent(event: MotionEvent) {
             if (event.action == MotionEvent.ACTION_DOWN) {
-                happyTimer = 1.45f
-                rippleX = event.x
-                rippleY = event.y
-                rippleRadius = 24f
-                rippleAlpha = 0.55f
+                val nowMs = System.currentTimeMillis()
+                val normY = (event.y / surfaceH.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                // Guard top 16% (status/notification bar) & bottom 16% (dock/nav) and apply ~2.2s cooldown
+                val insideCalmBand = normY in 0.16f..0.84f
+                if (insideCalmBand && (nowMs - lastTapReactionMs) >= TAP_REACTION_COOLDOWN_MS) {
+                    lastTapReactionMs = nowMs
+                    happyTimer = 1.25f
+                    tapFocusTimer = 2.6f
+                    tapFocusNormX = (event.x / surfaceW.coerceAtLeast(1f)).coerceIn(0.15f, 0.85f)
+                    tapFocusNormY = normY.coerceIn(0.46f, 0.67f)
+                    rippleX = event.x
+                    rippleY = event.y
+                    rippleRadius = 22f
+                    rippleAlpha = 0.48f
+                    if (!isCharging) {
+                        activity = WallpaperActivity.DRIFT
+                        stateTimer = 5.5f
+                        // Gently drift partway toward the tap while staying gracefully below lock clock
+                        targetNormX = (normPosX + (tapFocusNormX - normPosX) * 0.45f).coerceIn(0.24f, 0.76f)
+                        targetNormY = (normPosY + (tapFocusNormY - normPosY) * 0.35f).coerceIn(0.48f, 0.65f)
+                    }
+                }
             }
             super.onTouchEvent(event)
+        }
+
+        private fun stepAutonomousLife(dt: Float) {
+            pageParallax += (targetPageParallax - pageParallax) * (4.5f * dt).coerceAtMost(1f)
+            if (happyTimer > 0f) happyTimer = (happyTimer - dt).coerceAtLeast(0f)
+            if (tapFocusTimer > 0f) tapFocusTimer = (tapFocusTimer - dt).coerceAtLeast(0f)
+            if (rippleAlpha > 0f) {
+                rippleRadius += dt * 235f
+                rippleAlpha = (rippleAlpha - dt * 0.58f).coerceAtLeast(0f)
+            }
+
+            if (isCharging) {
+                activity = WallpaperActivity.CHARGING_SIP
+                targetNormX = 0.50f
+                targetNormY = 0.67f
+                chargeSparkTimer -= dt
+                if (chargeSparkTimer <= 0f && chargeSparks.size < 10) {
+                    chargeSparkTimer = 0.28f + Random.nextFloat() * 0.24f
+                    chargeSparks.add(
+                        WallpaperChargeSpark(
+                            nx = 0.44f + Random.nextFloat() * 0.12f,
+                            ny = 0.96f,
+                            speedY = 0.15f + Random.nextFloat() * 0.10f,
+                            life = 1.6f + Random.nextFloat() * 0.6f,
+                            maxLife = 2.2f,
+                            radius = 2.6f + Random.nextFloat() * 2.4f
+                        )
+                    )
+                }
+            } else {
+                if (activity == WallpaperActivity.CHARGING_SIP) {
+                    activity = WallpaperActivity.DRIFT
+                    stateTimer = 5.0f
+                    targetNormX = 0.50f
+                    targetNormY = 0.57f
+                }
+                stateTimer -= dt
+                if (stateTimer <= 0f && tapFocusTimer <= 0f) {
+                    val roll = Random.nextFloat()
+                    when {
+                        roll < 0.48f -> {
+                            activity = WallpaperActivity.DRIFT
+                            stateTimer = 6.5f + Random.nextFloat() * 5.0f
+                            targetNormX = 0.28f + Random.nextFloat() * 0.44f
+                            targetNormY = 0.50f + Random.nextFloat() * 0.14f
+                        }
+                        roll < 0.76f -> {
+                            activity = WallpaperActivity.CORNER_REST
+                            stateTimer = 8.0f + Random.nextFloat() * 6.0f
+                            targetNormX = if (Random.nextBoolean()) 0.25f else 0.75f
+                            targetNormY = 0.63f
+                        }
+                        else -> {
+                            activity = WallpaperActivity.GLANCE
+                            stateTimer = 4.2f + Random.nextFloat() * 3.0f
+                            glanceTargetX = (Random.nextFloat() - 0.5f) * 1.1f
+                            glanceTargetY = -0.35f + Random.nextFloat() * 0.42f
+                        }
+                    }
+                }
+            }
+
+            // Smooth autonomous drift & rest posture interpolation
+            val moveSpeed = when (activity) {
+                WallpaperActivity.CHARGING_SIP -> 1.15f
+                WallpaperActivity.CORNER_REST -> 0.85f
+                else -> 1.05f
+            }
+            normPosX += (targetNormX - normPosX) * (moveSpeed * dt).coerceAtMost(1f)
+            normPosY += (targetNormY - normPosY) * (moveSpeed * dt).coerceAtMost(1f)
+
+            val desiredRest = if (activity == WallpaperActivity.CORNER_REST) 1f else 0f
+            restCozyFactor += (desiredRest - restCozyFactor) * (1.8f * dt).coerceAtMost(1f)
+
+            // Smooth gaze selection
+            val (desiredGazeX, desiredGazeY) = when {
+                tapFocusTimer > 0f -> {
+                    ((tapFocusNormX - normPosX) * 2.6f).coerceIn(-0.75f, 0.75f) to
+                        ((tapFocusNormY - normPosY) * 2.2f).coerceIn(-0.55f, 0.55f)
+                }
+                activity == WallpaperActivity.CHARGING_SIP -> 0f to 0.32f
+                activity == WallpaperActivity.CORNER_REST -> {
+                    (if (normPosX < 0.5f) 0.28f else -0.28f) to 0.14f
+                }
+                activity == WallpaperActivity.GLANCE -> glanceTargetX.coerceIn(-0.65f, 0.65f) to glanceTargetY.coerceIn(-0.45f, 0.35f)
+                else -> {
+                    ((targetNormX - normPosX) * 2.8f).coerceIn(-0.55f, 0.55f) to
+                        ((targetNormY - normPosY) * 2.0f).coerceIn(-0.35f, 0.35f)
+                }
+            }
+            gazeX += (desiredGazeX - gazeX) * (4.2f * dt).coerceAtMost(1f)
+            gazeY += (desiredGazeY - gazeY) * (4.2f * dt).coerceAtMost(1f)
+
+            // Update & prune rising charging sparks
+            val spIter = chargeSparks.iterator()
+            while (spIter.hasNext()) {
+                val sp = spIter.next()
+                sp.life -= dt
+                if (sp.life <= 0f || sp.ny < normPosY + 0.02f) {
+                    spIter.remove()
+                } else {
+                    sp.ny -= sp.speedY * dt
+                    sp.nx += (normPosX - sp.nx) * (1.4f * dt).coerceAtMost(1f)
+                }
+            }
         }
 
         private fun drawFrame() {
@@ -142,11 +381,7 @@ class LumiLiveWallpaperService : WallpaperService() {
                     val nowMs = System.currentTimeMillis()
                     val dt = ((nowMs - lastFrameMs).coerceIn(1L, 80L)) / 1000f
                     lastFrameMs = nowMs
-                    if (happyTimer > 0f) happyTimer = (happyTimer - dt).coerceAtLeast(0f)
-                    if (rippleAlpha > 0f) {
-                        rippleRadius += dt * 260f
-                        rippleAlpha = (rippleAlpha - dt * 0.65f).coerceAtLeast(0f)
-                    }
+                    stepAutonomousLife(dt)
 
                     val timeSec = (System.nanoTime() - startNanos) / 1_000_000_000f
                     renderScene(canvas, timeSec)
@@ -184,9 +419,11 @@ class LumiLiveWallpaperService : WallpaperService() {
             )
             canvas.drawRect(0f, 0f, w, h, fillPaint)
 
-            // Quiet crescent moon at night (gracefully clear of lock-screen clock)
+            val parallaxPx = -pageParallax * minDim * 0.085f
+
+            // Quiet crescent moon at night (gracefully clear of lock-screen clock, subtle swipe parallax)
             if (isNight) {
-                val moonX = w * 0.82f
+                val moonX = w * 0.82f + parallaxPx * 0.65f
                 val moonY = h * 0.20f
                 val moonR = (minDim * 0.052f).coerceIn(18f, 34f)
                 fillPaint.shader = RadialGradient(
@@ -210,12 +447,14 @@ class LumiLiveWallpaperService : WallpaperService() {
                 canvas.restore()
             }
 
-            // Position Lumi comfortably below the lock-screen clock (~57% height)
+            // Autonomous living position comfortably below the lock-screen clock
             val radius = (minDim * 0.21f).coerceIn(78f, 195f)
-            val bobY = sin(timeSec * 1.35f) * (radius * 0.065f)
-            val cx = w * 0.5f + sin(timeSec * 0.42f) * (radius * 0.08f)
-            val cy = h * 0.57f + bobY
-            val floorY = h * 0.75f
+            val bobAmp = if (activity == WallpaperActivity.CORNER_REST) 0.032f else 0.062f
+            val bobY = sin(timeSec * 1.35f) * (radius * bobAmp)
+            val cx = (w * normPosX + sin(timeSec * 0.42f) * (radius * 0.055f) + parallaxPx)
+                .coerceIn(radius * 1.15f, (w - radius * 1.15f).coerceAtLeast(radius * 1.15f))
+            val cy = h * normPosY + bobY
+            val floorY = (cy + radius * 1.48f).coerceAtMost(h * 0.82f)
 
             val coreArgb = snapshot.dyedBodyCoreArgb ?: aura.bodyCore.toArgb()
             val edgeArgb = snapshot.dyedBodyEdgeArgb ?: aura.bodyEdge.toArgb()
@@ -236,11 +475,11 @@ class LumiLiveWallpaperService : WallpaperService() {
             )
             canvas.drawCircle(cx, cy, bloomR, fillPaint)
 
-            // Subtle ambient motes (brighter starlight at night)
+            // Subtle ambient motes (brighter starlight at night + gentle launcher parallax)
             fillPaint.shader = null
             val moteBase = if (isNight) 0xFFE3F0FF.toInt() else haloArgb
             motes.forEach { m ->
-                val mx = ((m.nx + sin(timeSec * m.speed * 0.35f + m.phase) * 0.02f).coerceIn(0f, 1f)) * w
+                val mx = ((m.nx + sin(timeSec * m.speed * 0.35f + m.phase) * 0.02f).coerceIn(0f, 1f)) * w + parallaxPx * 0.45f
                 val rawY = (m.ny - timeSec * m.speed * 0.01f) % 1f
                 val my = (if (rawY < 0f) rawY + 1f else rawY) * h
                 val twinkle = 0.20f + (if (isNight) 0.52f else 0.32f) * ((sin(timeSec * 1.5f + m.phase) + 1f) * 0.5f)
@@ -252,16 +491,46 @@ class LumiLiveWallpaperService : WallpaperService() {
             val weather = snapshot.weatherPreference.resolve(Calendar.getInstance().get(Calendar.MONTH))
             drawWallpaperWeather(canvas, weather, isNight, w, h, timeSec)
 
-            // Touch ripple feedback
+            // Rising charging sparks & subtle bottom charging glow when plugged in
+            if (chargeSparks.isNotEmpty() || isCharging) {
+                if (isCharging) {
+                    val portGlowR = minDim * 0.34f
+                    fillPaint.shader = RadialGradient(
+                        w * 0.5f, h * 0.98f, portGlowR,
+                        intArrayOf(withAlpha(0xFFFFE59E.toInt(), 0.24f), withAlpha(haloArgb, 0.10f), Color.TRANSPARENT),
+                        floatArrayOf(0f, 0.5f, 1f),
+                        Shader.TileMode.CLAMP
+                    )
+                    canvas.drawCircle(w * 0.5f, h * 0.98f, portGlowR, fillPaint)
+                }
+                fillPaint.shader = null
+                chargeSparks.forEach { sp ->
+                    val ratio = (sp.life / sp.maxLife).coerceIn(0f, 1f)
+                    val spAlpha = sin(ratio * PI.toFloat()).coerceIn(0f, 1f) * 0.85f
+                    val sx = sp.nx * w + sin(timeSec * 3.5f + sp.radius) * 8f
+                    val sy = sp.ny * h
+                    fillPaint.color = withAlpha(0xFFFFE8A6.toInt(), spAlpha * 0.48f)
+                    canvas.drawCircle(sx, sy, sp.radius * 2.2f, fillPaint)
+                    fillPaint.color = withAlpha(Color.WHITE, spAlpha)
+                    canvas.drawCircle(sx, sy, sp.radius, fillPaint)
+                }
+            }
+
+            // Soft double ripple feedback on restrained tap
             if (rippleAlpha > 0.01f) {
                 strokePaint.shader = null
                 strokePaint.color = withAlpha(haloArgb, rippleAlpha)
-                strokePaint.strokeWidth = 3.5f
+                strokePaint.strokeWidth = 3.2f
                 canvas.drawCircle(rippleX, rippleY, rippleRadius, strokePaint)
+                if (rippleRadius > 32f) {
+                    strokePaint.color = withAlpha(edgeArgb, rippleAlpha * 0.55f)
+                    strokePaint.strokeWidth = 2.0f
+                    canvas.drawCircle(rippleX, rippleY, rippleRadius * 0.64f, strokePaint)
+                }
             }
 
             // 2. Delicate floor reflection & shadow
-            val shadowW = radius * 1.52f
+            val shadowW = radius * (1.52f + restCozyFactor * 0.12f)
             val shadowH = radius * 0.26f
             fillPaint.shader = RadialGradient(
                 cx, floorY, shadowW * 0.58f,
@@ -272,21 +541,11 @@ class LumiLiveWallpaperService : WallpaperService() {
             tempRect.set(cx - shadowW / 2f, floorY - shadowH / 2f, cx + shadowW / 2f, floorY + shadowH / 2f)
             canvas.drawOval(tempRect, fillPaint)
 
-            // 3. Asymmetric natural breathing translucent luminous sphere
+            // 3. Asymmetric natural breathing translucent luminous sphere (softly squished when resting)
             val breathWave = sin(timeSec * 1.85f) + 0.24f * sin(timeSec * 3.7f - 0.65f)
             val breath = 1f + breathWave * 0.022f
-            val scaleX = breath + if (happyTimer > 0f) sin(timeSec * 16f) * 0.04f else 0f
-            val scaleY = (2f - breath) - if (happyTimer > 0f) sin(timeSec * 16f) * 0.04f else 0f
-
-            // Slow peaceful gaze cycle
-            val cycle = timeSec % 11f
-            val gazeX = when {
-                happyTimer > 0f -> 0f
-                cycle < 4.5f -> 0f
-                cycle < 7.5f -> 0.42f
-                else -> -0.36f
-            }
-            val gazeY = if (cycle in 4.5f..9.5f) -0.18f else 0.02f
+            val scaleX = breath + restCozyFactor * 0.045f + if (happyTimer > 0f) sin(timeSec * 15f) * 0.035f else 0f
+            val scaleY = (2f - breath) - restCozyFactor * 0.045f - if (happyTimer > 0f) sin(timeSec * 15f) * 0.035f else 0f
 
             canvas.save()
             canvas.translate(cx, cy)
@@ -420,7 +679,7 @@ class LumiLiveWallpaperService : WallpaperService() {
                 } else {
                     0f
                 }
-                val openness = (1f - blinkAmt).coerceIn(0.08f, 1f)
+                val openness = ((1f - blinkAmt) * (1f - restCozyFactor * 0.48f)).coerceIn(0.08f, 1f)
                 val pillW = radius * 0.195f
                 val pillH = radius * 0.36f * openness
 
@@ -636,5 +895,6 @@ class LumiLiveWallpaperService : WallpaperService() {
 
     companion object {
         private const val FRAME_INTERVAL_MS = 33L // Smooth ~30fps when visible, zero work when hidden
+        private const val TAP_REACTION_COOLDOWN_MS = 2_200L // Restrained tap frequency on home screen
     }
 }

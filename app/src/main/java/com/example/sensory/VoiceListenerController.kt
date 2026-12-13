@@ -77,6 +77,19 @@ class VoiceListenerController(
         }
     }
 
+    /**
+     * Immediately and silently cancels active speech listening without forwarding
+     * any partial transcript or triggering error callbacks.
+     */
+    fun cancelListening() {
+        mainHandler.post {
+            if (!_state.value.isListening) return@post
+            manuallyStopped = true
+            runCatching { recognizer?.cancel() }
+            _state.value = VoiceListenState()
+        }
+    }
+
     fun release() {
         mainHandler.post {
             manuallyStopped = true

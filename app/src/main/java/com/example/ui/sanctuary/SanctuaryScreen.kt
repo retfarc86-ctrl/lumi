@@ -190,7 +190,7 @@ fun SanctuaryScreen(
 
     LaunchedEffect(activeSheet) {
         if (activeSheet != TerrariumSheet.NONE) {
-            voiceController.stopListening()
+            voiceController.cancelListening()
             dockExpanded = false
         }
     }
@@ -207,7 +207,7 @@ fun SanctuaryScreen(
 
     val onToggleVoiceListen: () -> Unit = {
         if (voiceListenState.isListening) {
-            voiceController.stopListening()
+            voiceController.cancelListening()
         } else {
             val hasPermission = ContextCompat.checkSelfPermission(
                 context,
@@ -437,6 +437,7 @@ fun SanctuaryScreen(
                         onCanvasInteracted = {
                             if (dockExpanded) dockExpanded = false
                         },
+                        onCancelVoiceListen = { voiceController.cancelListening() },
                         groundKeepsake = groundKeepsake,
                         onCollectKeepsake = { drop -> viewModel.collectGroundKeepsake(drop) },
                         livingTint = livingTint,

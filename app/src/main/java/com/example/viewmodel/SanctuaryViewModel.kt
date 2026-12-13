@@ -101,6 +101,7 @@ class SanctuaryViewModel(
     private var lastCelebratedStageNumber: Int? = null
     private var lastDoubleTapGesture: LumiGesture? = null
     private var hasEvaluatedSessionDrop = false
+    private var hasEvaluatedSessionCharm = false
 
     private val _activeMode = MutableStateFlow(SanctuaryMode.HOME)
     val activeMode: StateFlow<SanctuaryMode> = _activeMode.asStateFlow()
@@ -237,6 +238,10 @@ class SanctuaryViewModel(
                 if (!hasEvaluatedSessionDrop) {
                     hasEvaluatedSessionDrop = true
                     evaluateKeepsakeDropIfEligible()
+                }
+                if (!hasEvaluatedSessionCharm) {
+                    hasEvaluatedSessionCharm = true
+                    evaluateAutonomousCharmMood(profile)
                 }
                 UiState.Success(profile)
             }
@@ -455,6 +460,11 @@ class SanctuaryViewModel(
                     }
                     if (elapsedSec == 45) {
                         evaluateKeepsakeDropIfEligible(isLampMoment = true)
+                    }
+                    if (elapsedSec == 90) {
+                        (companionState.value as? UiState.Success)?.data?.let { profile ->
+                            evaluateAutonomousCharmMood(profile, isLampMoment = true)
+                        }
                     }
                 }
             }
@@ -864,6 +874,133 @@ class SanctuaryViewModel(
                 )
             } else {
                 _snackbarMessages.tryEmit("チャームの変更に失敗しました。")
+            }
+        }
+    }
+
+    private fun evaluateAutonomousCharmMood(
+        profile: CompanionProfile,
+        isLampMoment: Boolean = false
+    ) {
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val lastChangeMs = localPrefs.readLastAutoCharmChangeMillis()
+            val isFirstChoice = lastChangeMs <= 0L
+            val elapsed = (now - lastChangeMs).coerceAtLeast(0L)
+            val eligible = when {
+                isFirstChoice -> true
+                isLampMoment -> elapsed >= AUTO_CHARM_LAMP_COOLDOWN_MS
+                _startupAbsenceMinutes.value >= 20L -> elapsed >= AUTO_CHARM_ABSENCE_COOLDOWN_MS
+                else -> elapsed >= AUTO_CHARM_COOLDOWN_MS
+            }
+            if (!eligible) return@launch
+
+            val cal = Calendar.getInstance()
+            val phase = _timePreference.value.resolvePhase(cal.get(Calendar.HOUR_OF_DAY))
+            val weather = weatherPreference.value.resolve(cal.get(Calendar.MONTH))
+            val mood = profile.deriveMood(SanctuaryMode.HOME, now)
+            val currentCharm = profile.resolvedCharm()
+
+            val weights = linkedMapOf(
+                LightCharm.NONE to 24f,
+                LightCharm.DEW_DROP to 14f,
+                LightCharm.STAR_CROWN to 14f,
+                LightCharm.CRESCENT_HALO to 14f,
+                LightCharm.FIREFLY_RING to 14f
+            )
+
+            fun boost(charm: LightCharm, delta: Float) {
+                weights[charm] = (weights[charm] ?: 0f) + delta
+            }
+
+            when (phase) {
+                TimeOfDayPhase.MORNING -> {
+                    boost(LightCharm.DEW_DROP, 24f)
+                    boost(LightCharm.NONE, 10f)
+                }
+                TimeOfDayPhase.DAY -> {
+                    boost(LightCharm.NONE, 14f)
+                    boost(LightCharm.DEW_DROP, 12f)
+                    boost(LightCharm.STAR_CROWN, 14f)
+                }
+                TimeOfDayPhase.DUSK -> {
+                    boost(LightCharm.FIREFLY_RING, 24f)
+                    boost(LightCharm.CRESCENT_HALO, 14f)
+                }
+                TimeOfDayPhase.NIGHT -> {
+                    boost(LightCharm.CRESCENT_HALO, 26f)
+                    boost(LightCharm.STAR_CROWN, 14f)
+                }
+            }
+
+            when (weather) {
+                WeatherAmbience.GENTLE_RAIN -> boost(LightCharm.DEW_DROP, 26f)
+                WeatherAmbience.FIREFLY_BREEZE -> boost(LightCharm.FIREFLY_RING, 24f)
+                WeatherAmbience.WINTER_SNOW -> {
+                    boost(LightCharm.STAR_CROWN, 16f)
+                    boost(LightCharm.CRESCENT_HALO, 12f)
+                }
+                WeatherAmbience.SAKURA -> {
+                    boost(LightCharm.DEW_DROP, 10f)
+                    boost(LightCharm.STAR_CROWN, 10f)
+                }
+                WeatherAmbience.AUTUMN_LEAVES -> {
+                    boost(LightCharm.FIREFLY_RING, 10f)
+                    boost(LightCharm.CRESCENT_HALO, 10f)
+                }
+                WeatherAmbience.CLEAR -> boost(LightCharm.NONE, 8f)
+            }
+
+            when (mood) {
+                CompanionMood.BLISSFUL, CompanionMood.PLAYFUL -> {
+                    boost(LightCharm.STAR_CROWN, 18f)
+                    boost(LightCharm.FIREFLY_RING, 14f)
+                }
+                CompanionMood.HAPPY -> {
+                    boost(LightCharm.DEW_DROP, 10f)
+                    boost(LightCharm.STAR_CROWN, 10f)
+                }
+                CompanionMood.SLEEPY -> {
+                    boost(LightCharm.CRESCENT_HALO, 18f)
+                    boost(LightCharm.NONE, 14f)
+                }
+                CompanionMood.CALM -> {
+                    boost(LightCharm.NONE, 12f)
+                    boost(LightCharm.CRESCENT_HALO, 10f)
+                    boost(LightCharm.DEW_DROP, 8f)
+                }
+                CompanionMood.HUNGRY -> {
+                    boost(LightCharm.NONE, 18f)
+                }
+            }
+
+            if (isLampMoment) {
+                boost(LightCharm.CRESCENT_HALO, 20f)
+                boost(LightCharm.FIREFLY_RING, 18f)
+                boost(LightCharm.NONE, 10f)
+            }
+
+            // Gentle anti-repeat nudge so Lumi organically wears, swaps, or removes charms
+            val repeatFactor = if (isFirstChoice && currentCharm == LightCharm.NONE) 0.35f else 0.55f
+            weights[currentCharm] = (weights[currentCharm] ?: 1f) * repeatFactor
+
+            val totalWeight = weights.values.sum().coerceAtLeast(1f)
+            var cursor = Random.nextFloat() * totalWeight
+            var chosen = currentCharm
+            for ((charm, weight) in weights) {
+                cursor -= weight
+                if (cursor <= 0f) {
+                    chosen = charm
+                    break
+                }
+            }
+
+            localPrefs.recordAutoCharmChangeMillis(now)
+            if (chosen != currentCharm) {
+                val result = repository.updateCharm(currentUserId, chosen)
+                if (result.isFailure) {
+                    Log.w(TAG, "Quiet autonomous charm update failed")
+                }
             }
         }
     }
@@ -1379,6 +1516,9 @@ class SanctuaryViewModel(
         private const val VOICE_WHISPER_DURATION_MS = 6_800L
         private const val MAX_KEEPSAKE_DROPS_PER_DAY = 2
         private const val KEEPSAKE_DROP_COOLDOWN_MS = 4L * 3_600_000L
+        private const val AUTO_CHARM_COOLDOWN_MS = 3L * 3_600_000L
+        private const val AUTO_CHARM_ABSENCE_COOLDOWN_MS = 45L * 60_000L
+        private const val AUTO_CHARM_LAMP_COOLDOWN_MS = 60L * 60_000L
 
         const val CUE_FOCUS_COMPLETE = "focus_complete"
         const val CUE_BREATH_INHALE = "breath_inhale"

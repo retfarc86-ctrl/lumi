@@ -126,6 +126,7 @@ fun LivingCreatureCanvas(
     startupAbsenceMinutes: Long = 0L,
     fullness: Int = 80,
     onCanvasInteracted: () -> Unit = {},
+    onCancelVoiceListen: () -> Unit = {},
     groundKeepsake: GroundKeepsakeDrop? = null,
     onCollectKeepsake: (GroundKeepsakeDrop) -> Unit = {},
     livingTint: LivingTintProfile? = null,
@@ -172,6 +173,7 @@ fun LivingCreatureCanvas(
     val latestOnThoughtBubbleTapped by rememberUpdatedState(onThoughtBubbleTapped)
     val latestOnDoubleTapGesture by rememberUpdatedState(onDoubleTapGesture)
     val latestOnCanvasInteracted by rememberUpdatedState(onCanvasInteracted)
+    val latestOnCancelVoiceListen by rememberUpdatedState(onCancelVoiceListen)
     val latestGroundKeepsake by rememberUpdatedState(groundKeepsake)
     val latestOnCollectKeepsake by rememberUpdatedState(onCollectKeepsake)
     val latestLivingTint by rememberUpdatedState(livingTint)
@@ -261,6 +263,14 @@ fun LivingCreatureCanvas(
     var habitatCozyCurl by remember { mutableStateOf(false) }
     var habitatSleepyEyes by remember { mutableStateOf(false) }
     var activePickupArc by remember { mutableStateOf<KeepsakePickupArcState?>(null) }
+
+    // Step 3 sensory state: dark-room nightlight smoothing, lamp auto-watercolor pacing & glass warmth
+    var smoothedDarkness by remember { mutableFloatStateOf(0f) }
+    var lampWashTimer by remember { mutableFloatStateOf(1.6f) }
+    var wasLampActive by remember { mutableStateOf(false) }
+    var hugPulseTimer by remember { mutableFloatStateOf(0f) }
+    var fingerWarmthAlpha by remember { mutableFloatStateOf(0f) }
+    var lastWarmFingerPos by remember { mutableStateOf<Offset?>(null) }
 
     // Autonomous behavior & inner mind deliberation timers
     var autoBehavior by remember { mutableStateOf(AutonomousBehavior.NONE) }
@@ -724,10 +734,11 @@ fun LivingCreatureCanvas(
                     }
                 }
 
-                // Advance motionless warm hug on Lumi's body
+                // Advance motionless warm hug on Lumi's body + synchronized gentle heartbeat pulse
                 if (dragStartedOnBody && !bodyHoldMoved && !bodyHugTriggered && bodyHoldStartMs > 0L) {
                     if (System.currentTimeMillis() - bodyHoldStartMs >= 520L) {
                         bodyHugTriggered = true
+                        hugPulseTimer = 1.55f
                         habitat.wakeFromRest()
                         hugBlissTimer = 2.2f
                         petHappyTimer = 2.0f
@@ -738,7 +749,50 @@ fun LivingCreatureCanvas(
                         latestSensory?.playSound(SoundCue.WARM_CHORD)
                         if (!previewOnly) latestOnPet(true)
                     }
+                } else if (dragStartedOnBody && !bodyHoldMoved && bodyHugTriggered) {
+                    hugBlissTimer = maxOf(hugBlissTimer, 0.8f)
+                    hugPulseTimer -= dt
+                    if (hugPulseTimer <= 0f) {
+                        hugPulseTimer = 1.55f
+                        spawnRipple(Offset(posX, posY), radius * 2.15f, latestAura.cheekBlush, 0.36f)
+                        triggerHaptic(HapticCue.HEARTBEAT)
+                    }
                 }
+
+                // Smoothly track ambient room darkness (~2.5s serene ramp, zero abrupt flashing)
+                val targetDark = if (previewOnly) 0f else latestDeviceState.ambientDarkness.coerceIn(0f, 1f)
+                smoothedDarkness += (targetDark - smoothedDarkness) * (0.95f * dt).coerceAtMost(1f)
+                if (abs(targetDark - smoothedDarkness) < 0.002f) smoothedDarkness = targetDark
+
+                // Smooth glass-wall fingertip warmth halo (active during gentle trail or calm body touch)
+                val warmTouchActive = !previewOnly && activeFinger != null &&
+                    (isDraggingLightTrail || (dragStartedOnBody && !carryingBody))
+                if (warmTouchActive) {
+                    lastWarmFingerPos = activeFinger
+                    fingerWarmthAlpha += (1f - fingerWarmthAlpha) * (6.0f * dt).coerceAtMost(1f)
+                } else {
+                    fingerWarmthAlpha = (fingerWarmthAlpha - dt * 2.6f).coerceAtLeast(0f)
+                    if (fingerWarmthAlpha <= 0.005f) lastWarmFingerPos = null
+                }
+
+                // Automatic digit-less watercolor wash blooms while the quiet lamp is lit (bounded & pruned)
+                if (!previewOnly && latestLampActive) {
+                    if (!wasLampActive) {
+                        lampWashTimer = 1.4f
+                    }
+                    lampWashTimer -= dt
+                    if (lampWashTimer <= 0f) {
+                        watercolorWash.emitLampWatercolorWash(
+                            timePhase = latestTimePhase,
+                            auraColor = latestAura,
+                            tintedHalo = latestLivingTint?.haloGlow
+                        )
+                        lampWashTimer = 14f + Random.nextFloat() * 4.5f
+                    }
+                } else if (wasLampActive) {
+                    lampWashTimer = 1.6f
+                }
+                wasLampActive = latestLampActive
 
                 // Update quiet night shooting stars, watercolor time wash (lamp-driven!) & seasonal weather
                 shootingStar.update(dt, latestIsNapping || latestTimePhase == TimeOfDayPhase.NIGHT)
@@ -1782,6 +1836,19 @@ fun LivingCreatureCanvas(
                     val downTimeMs = System.currentTimeMillis()
                     if (!previewOnly) {
                         latestOnCanvasInteracted()
+                        // Instant silent voice cancel on any space tap while listening
+                        if (latestIsListeningVoice) {
+                            latestOnCancelVoiceListen()
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                    ?: event.changes.firstOrNull()
+                                    ?: break
+                                change.consume()
+                                if (change.changedToUpIgnoreConsumed() || !change.pressed) break
+                            }
+                            return@awaitEachGesture
+                        }
                     }
                     if (latestIsNapping) {
                         latestOnWake()
@@ -2071,7 +2138,8 @@ fun LivingCreatureCanvas(
             creatureCenter = center,
             floorY = floorY,
             parallaxOffset = Offset(parallaxX, parallaxY),
-            shootingStar = shootingStar
+            shootingStar = shootingStar,
+            ambientDarkness = smoothedDarkness
         )
 
         drawAccumulatingWatercolorWash(
@@ -2121,6 +2189,15 @@ fun LivingCreatureCanvas(
 
         if (!previewOnly) {
             drawFingerLightTrail(habitat.fingerTrail)
+            val warmFinger = lastWarmFingerPos
+            if (warmFinger != null && fingerWarmthAlpha > 0.01f) {
+                drawGlassFingerWarmth(
+                    fingerPos = warmFinger,
+                    auraColor = auraColor,
+                    timeSec = timeSec,
+                    intensity = fingerWarmthAlpha
+                )
+            }
         }
 
         if (deviceState.isCharging && !previewOnly) {
@@ -2171,6 +2248,12 @@ fun LivingCreatureCanvas(
         }
         val localStretchAngleDeg = screenStretchAngleDeg - totalTiltDeg
 
+        val lampAnchorPos = habitat.lampAnchorPosition(size.width, size.height)
+        val lampDx = lampAnchorPos.x - center.x
+        val lampDy = lampAnchorPos.y - center.y
+        val lampDist = hypot(lampDx, lampDy).coerceAtLeast(1f)
+        val lampRimDir = Offset(lampDx / lampDist, lampDy / lampDist)
+
         drawDigitalCreature(
             center = center,
             baseRadius = radius,
@@ -2198,7 +2281,11 @@ fun LivingCreatureCanvas(
             stretchAngleDeg = localStretchAngleDeg,
             stretchIntensity = currentStretchMag,
             pullFaceShift = Offset(pullFaceX, pullFaceY),
-            livingTint = livingTint
+            livingTint = livingTint,
+            ambientDarkness = smoothedDarkness,
+            tiltOffset = Offset(deviceState.tiltX, deviceState.tiltY),
+            lampRimDirection = lampRimDir,
+            lampRimIntensity = if (previewOnly) 0f else habitat.lampActiveIntensity
         )
 
         if (!previewOnly && equippedCharm != LightCharm.NONE) {

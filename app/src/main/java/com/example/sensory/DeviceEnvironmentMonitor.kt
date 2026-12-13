@@ -28,7 +28,9 @@ data class DeviceSensorState(
     val shakeIntensity: Float = 0f,
     val shakeEventId: Long = 0L,
     val isCharging: Boolean = false,
-    val batteryPercent: Int = 85
+    val batteryPercent: Int = 85,
+    val ambientDarkness: Float = 0f,
+    val hasLightSensor: Boolean = false
 )
 
 @Composable
@@ -40,14 +42,52 @@ fun rememberDeviceEnvironmentState(): State<DeviceSensorState> {
     DisposableEffect(context, lifecycleOwner) {
         val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         val accelerometer = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        val lightSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_LIGHT)
+
+        if (lightSensor != null && !state.value.hasLightSensor) {
+            state.value = state.value.copy(hasLightSensor = true)
+        }
 
         var filteredX = 0f
         var filteredY = 0f
+        var targetDarkness = 0f
+        var filteredDarkness = 0f
+        var lastDarkStepMs = System.currentTimeMillis()
         var lastShakeAtMs = 0L
         var lastEmitAtMs = 0L
 
+        fun stepFilteredDarkness(nowMs: Long): Float {
+            val dtSec = ((nowMs - lastDarkStepMs).coerceIn(1L, 1_000L)) / 1000f
+            lastDarkStepMs = nowMs
+            // ~2.5s gentle time constant so brief hand shadows never cause abrupt shifts
+            val alpha = (dtSec / 2.5f).coerceIn(0.01f, 0.25f)
+            filteredDarkness += (targetDarkness - filteredDarkness) * alpha
+            if (abs(targetDarkness - filteredDarkness) < 0.002f) {
+                filteredDarkness = targetDarkness
+            }
+            return filteredDarkness.coerceIn(0f, 1f)
+        }
+
         val sensorListener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
+                val nowMs = System.currentTimeMillis()
+                if (event.sensor.type == Sensor.TYPE_LIGHT) {
+                    val lux = event.values.firstOrNull()?.coerceAtLeast(0f) ?: return
+                    // Start ramping gently only below ~14 lux so daytime slightly dim rooms stay crisp
+                    val normDark = ((14f - lux).coerceIn(0f, 14f) / 14f)
+                    targetDarkness = normDark * normDark
+                    val smoothedDark = stepFilteredDarkness(nowMs)
+                    val cur = state.value
+                    if (abs(cur.ambientDarkness - smoothedDark) > 0.006f) {
+                        state.value = cur.copy(
+                            ambientDarkness = smoothedDark,
+                            hasLightSensor = true
+                        )
+                    }
+                    return
+                }
+
+                if (event.sensor.type != Sensor.TYPE_ACCELEROMETER) return
                 val ax = event.values[0]
                 val ay = event.values[1]
                 val az = event.values[2]
@@ -62,7 +102,7 @@ fun rememberDeviceEnvironmentState(): State<DeviceSensorState> {
 
                 val totalAccel = sqrt(ax * ax + ay * ay + az * az)
                 val linearDelta = abs(totalAccel - SensorManager.GRAVITY_EARTH)
-                val nowMs = System.currentTimeMillis()
+                val smoothedDark = if (lightSensor != null) stepFilteredDarkness(nowMs) else 0f
 
                 val isBriskShake = linearDelta > 7.4f && (nowMs - lastShakeAtMs) >= 1_050L
                 if (isBriskShake) {
@@ -73,7 +113,8 @@ fun rememberDeviceEnvironmentState(): State<DeviceSensorState> {
                         tiltX = filteredX,
                         tiltY = filteredY,
                         shakeIntensity = intensity,
-                        shakeEventId = state.value.shakeEventId + 1L
+                        shakeEventId = state.value.shakeEventId + 1L,
+                        ambientDarkness = smoothedDark
                     )
                 } else if (nowMs - lastEmitAtMs >= 32L) {
                     lastEmitAtMs = nowMs
@@ -81,12 +122,14 @@ fun rememberDeviceEnvironmentState(): State<DeviceSensorState> {
                     val cur = state.value
                     if (abs(cur.tiltX - filteredX) > 0.008f ||
                         abs(cur.tiltY - filteredY) > 0.008f ||
+                        abs(cur.ambientDarkness - smoothedDark) > 0.006f ||
                         cur.shakeIntensity != decayedShake
                     ) {
                         state.value = cur.copy(
                             tiltX = filteredX,
                             tiltY = filteredY,
-                            shakeIntensity = decayedShake
+                            shakeIntensity = decayedShake,
+                            ambientDarkness = smoothedDark
                         )
                     }
                 }
@@ -111,13 +154,25 @@ fun rememberDeviceEnvironmentState(): State<DeviceSensorState> {
 
         var sensorRegistered = false
         fun registerSensor() {
-            if (!sensorRegistered && sensorManager != null && accelerometer != null) {
-                sensorManager.registerListener(
-                    sensorListener,
-                    accelerometer,
-                    SensorManager.SENSOR_DELAY_GAME
-                )
-                sensorRegistered = true
+            if (!sensorRegistered && sensorManager != null) {
+                var registeredAny = false
+                if (accelerometer != null) {
+                    sensorManager.registerListener(
+                        sensorListener,
+                        accelerometer,
+                        SensorManager.SENSOR_DELAY_GAME
+                    )
+                    registeredAny = true
+                }
+                if (lightSensor != null) {
+                    sensorManager.registerListener(
+                        sensorListener,
+                        lightSensor,
+                        SensorManager.SENSOR_DELAY_NORMAL
+                    )
+                    registeredAny = true
+                }
+                sensorRegistered = registeredAny
             }
         }
 

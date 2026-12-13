@@ -52,6 +52,7 @@ data class WatercolorWashBlob(
     var radiusNorm: Float,
     val targetRadiusNorm: Float,
     var ageSec: Float,
+    val maxLifeSec: Float,
     var alpha: Float,
     val targetAlpha: Float,
     val driftVx: Float,
@@ -84,9 +85,9 @@ data class FallingInkDroplet(
 )
 
 /**
- * Tracks watercolor ink blooms shed from dissolving clock/timer digits, falling ink droplets
- * that Lumi can curiously follow, and accumulating translucent wash layers that gradually
- * paint the background in colors of the current time of day.
+ * Tracks translucent watercolor wash blooms and delicate ink droplets that gradually paint
+ * the glass space while the quiet lamp is lit.
+ * Strictly bounded and pruned on fade completion so 1–2+ hour lamp sessions stay light and clear.
  */
 class WatercolorTimeWashState {
     val washLayers = mutableListOf<WatercolorWashBlob>()
@@ -95,78 +96,116 @@ class WatercolorTimeWashState {
     var tintSaturation: Float = 0f
         private set
 
+    fun emitLampWatercolorWash(
+        timePhase: TimeOfDayPhase,
+        auraColor: AuraColor,
+        tintedHalo: Color? = null
+    ) {
+        val (basePrimary, baseSecondary) = resolveTimeInkPigments(
+            timePhase = timePhase,
+            isNapping = false,
+            isFocusRunning = false,
+            focusProgress = 0f,
+            auraColor = auraColor
+        )
+        val warmLampHint = Color(0xFFFFD89B)
+        val primary = lerp(basePrimary, tintedHalo ?: warmLampHint, 0.28f)
+        val secondary = lerp(baseSecondary, warmLampHint, 0.34f)
+
+        // Balanced placement across the glass, clear of extreme edges
+        val nx = 0.16f + Random.nextFloat() * 0.68f
+        val ny = 0.16f + Random.nextFloat() * 0.54f
+        emitInkDissolve(
+            normX = nx,
+            normY = ny,
+            isMajor = true,
+            isUserTap = false,
+            primaryColor = primary,
+            secondaryColor = secondary,
+            lampGentle = true
+        )
+    }
+
     fun emitInkDissolve(
         normX: Float,
         normY: Float,
         isMajor: Boolean,
         isUserTap: Boolean,
         primaryColor: Color,
-        secondaryColor: Color
+        secondaryColor: Color,
+        lampGentle: Boolean = false
     ) {
         val chosen = if (Random.nextBoolean()) primaryColor else secondaryColor
         val accent = if (chosen == primaryColor) secondaryColor else primaryColor
 
-        // 1. Immediate organic watercolor bloom expanding outward from the dissolving digit
+        // 1. Immediate organic watercolor bloom expanding outward
         activeBlooms.add(
             InkDissolveBloom(
                 normX = normX,
                 normY = normY,
                 progress = 0f,
-                durationSec = if (isMajor || isUserTap) 1.55f else 1.15f,
-                maxRadiusRatio = if (isMajor || isUserTap) 0.44f else 0.24f,
+                durationSec = if (lampGentle) 3.4f else if (isMajor || isUserTap) 1.55f else 1.15f,
+                maxRadiusRatio = if (lampGentle) 0.42f else if (isMajor || isUserTap) 0.44f else 0.24f,
                 primaryColor = chosen,
                 secondaryColor = accent,
                 isMajor = isMajor || isUserTap
             )
         )
-        while (activeBlooms.size > 14) activeBlooms.removeAt(0)
+        while (activeBlooms.size > MAX_ACTIVE_BLOOMS) activeBlooms.removeAt(0)
 
-        // 2. Accumulating translucent wash blob that drifts and slowly paints the sanctuary sky
-        val blobTargetR = if (isMajor || isUserTap) {
-            0.52f + Random.nextFloat() * 0.24f
+        // 2. Bounded translucent wash blob with finite lifetime so background stays luminous and never muddy
+        val blobTargetR = if (lampGentle) {
+            0.44f + Random.nextFloat() * 0.20f
+        } else if (isMajor || isUserTap) {
+            0.50f + Random.nextFloat() * 0.22f
         } else {
             0.34f + Random.nextFloat() * 0.18f
         }
         washLayers.add(
             WatercolorWashBlob(
-                normX = (normX + (Random.nextFloat() - 0.5f) * 0.16f).coerceIn(0.08f, 0.92f),
+                normX = (normX + (Random.nextFloat() - 0.5f) * 0.14f).coerceIn(0.10f, 0.90f),
                 normY = (normY + Random.nextFloat() * 0.08f).coerceIn(0.12f, 0.78f),
-                radiusNorm = 0.05f,
+                radiusNorm = 0.06f,
                 targetRadiusNorm = blobTargetR,
                 ageSec = 0f,
+                maxLifeSec = if (lampGentle) 48f + Random.nextFloat() * 14f else 42f,
                 alpha = 0f,
-                targetAlpha = if (isMajor || isUserTap) 0.22f else 0.13f,
-                driftVx = (Random.nextFloat() - 0.5f) * 0.018f,
-                driftVy = 0.014f + Random.nextFloat() * 0.022f,
+                targetAlpha = if (lampGentle) 0.14f + Random.nextFloat() * 0.04f else if (isMajor || isUserTap) 0.19f else 0.12f,
+                driftVx = (Random.nextFloat() - 0.5f) * 0.012f,
+                driftVy = 0.008f + Random.nextFloat() * 0.012f,
                 color = chosen,
                 phase = Random.nextFloat() * (2f * PI.toFloat())
             )
         )
-        while (washLayers.size > 10) washLayers.removeAt(0)
-        tintSaturation = (tintSaturation + if (isMajor || isUserTap) 0.16f else 0.055f).coerceAtMost(1f)
+        // Strict upper bound (<= 5 concurrent washes) to prevent buildup/muddiness over hours
+        while (washLayers.size > MAX_WASH_LAYERS) washLayers.removeAt(0)
+        val maxSaturation = if (lampGentle) 0.56f else 0.85f
+        tintSaturation = (tintSaturation + if (lampGentle) 0.12f else if (isMajor || isUserTap) 0.16f else 0.055f)
+            .coerceAtMost(maxSaturation)
 
-        // 3. Delicate falling watercolor ink pearls drifting downward for Lumi to track
+        // 3. Delicate falling watercolor ink pearls (bounded <= 24)
         val dropCount = when {
-            isUserTap -> 7
-            isMajor -> 6
+            lampGentle -> 3
+            isUserTap -> 6
+            isMajor -> 5
             else -> 2
         }
         repeat(dropCount) {
             droplets.add(
                 FallingInkDroplet(
-                    normX = (normX + (Random.nextFloat() - 0.5f) * 0.09f).coerceIn(0.05f, 0.95f),
-                    normY = (normY + Random.nextFloat() * 0.02f).coerceIn(0.08f, 0.85f),
-                    vxNorm = (Random.nextFloat() - 0.5f) * 0.035f,
-                    vyNorm = 0.055f + Random.nextFloat() * 0.065f,
-                    lifeSec = 2.6f + Random.nextFloat() * 1.4f,
-                    maxLifeSec = 4.0f,
-                    radiusDp = 2.6f + Random.nextFloat() * 3.4f,
+                    normX = (normX + (Random.nextFloat() - 0.5f) * 0.10f).coerceIn(0.06f, 0.94f),
+                    normY = (normY + Random.nextFloat() * 0.02f).coerceIn(0.08f, 0.82f),
+                    vxNorm = (Random.nextFloat() - 0.5f) * 0.024f,
+                    vyNorm = 0.036f + Random.nextFloat() * 0.042f,
+                    lifeSec = 2.8f + Random.nextFloat() * 1.4f,
+                    maxLifeSec = 4.2f,
+                    radiusDp = 2.4f + Random.nextFloat() * 2.8f,
                     swayPhase = Random.nextFloat() * (2f * PI.toFloat()),
                     color = if (Random.nextBoolean()) chosen else accent
                 )
             )
         }
-        while (droplets.size > 28) droplets.removeAt(0)
+        while (droplets.size > MAX_DROPLETS) droplets.removeAt(0)
     }
 
     fun update(dt: Float, isRhythmActive: Boolean) {
@@ -178,12 +217,22 @@ class WatercolorTimeWashState {
         while (wIter.hasNext()) {
             val w = wIter.next()
             w.ageSec += dt
-            w.radiusNorm += (w.targetRadiusNorm - w.radiusNorm) * (0.75f * dt).coerceAtMost(1f)
-            w.normX = (w.normX + w.driftVx * dt).coerceIn(0.04f, 0.96f)
-            w.normY = (w.normY + w.driftVy * dt).coerceIn(0.10f, 0.88f)
-            val desiredAlpha = if (isRhythmActive) w.targetAlpha else 0f
-            w.alpha += (desiredAlpha - w.alpha) * ((if (isRhythmActive) 1.4f else 2.2f) * dt).coerceAtMost(1f)
-            if (!isRhythmActive && w.alpha < 0.005f) {
+            if (w.ageSec >= w.maxLifeSec) {
+                wIter.remove()
+                continue
+            }
+            w.radiusNorm += (w.targetRadiusNorm - w.radiusNorm) * (0.42f * dt).coerceAtMost(1f)
+            w.normX = (w.normX + w.driftVx * dt).coerceIn(0.06f, 0.94f)
+            w.normY = (w.normY + w.driftVy * dt).coerceIn(0.10f, 0.86f)
+
+            // Smooth fade-in over first ~4s and serene fade-out over final ~10s
+            val lifeRemaining = (w.maxLifeSec - w.ageSec).coerceAtLeast(0f)
+            val fadeOutEnv = (lifeRemaining / 10f).coerceIn(0f, 1f)
+            val fadeInEnv = (w.ageSec / 4.0f).coerceIn(0f, 1f)
+            val desiredAlpha = if (isRhythmActive) w.targetAlpha * fadeInEnv * fadeOutEnv else 0f
+            val rate = if (isRhythmActive) 1.3f else 2.2f
+            w.alpha += (desiredAlpha - w.alpha) * (rate * dt).coerceAtMost(1f)
+            if ((!isRhythmActive && w.alpha < 0.004f) || (lifeRemaining < 0.25f && w.alpha < 0.004f)) {
                 wIter.remove()
             }
         }
@@ -202,9 +251,9 @@ class WatercolorTimeWashState {
             if (d.lifeSec <= 0f) {
                 dIter.remove()
             } else {
-                d.normX += (d.vxNorm + sin(d.lifeSec * 3.2f + d.swayPhase) * 0.015f) * dt
+                d.normX += (d.vxNorm + sin(d.lifeSec * 3.0f + d.swayPhase) * 0.012f) * dt
                 d.normY += d.vyNorm * dt
-                d.vyNorm *= (1f - 0.18f * dt).coerceAtLeast(0.5f)
+                d.vyNorm *= (1f - 0.16f * dt).coerceAtLeast(0.45f)
             }
         }
     }
@@ -212,6 +261,12 @@ class WatercolorTimeWashState {
     fun latestTrackedDropletPosition(width: Float, height: Float): Offset? {
         val drop = droplets.lastOrNull { it.lifeSec > 0.45f && it.normY < 0.75f } ?: return null
         return Offset(drop.normX * width, drop.normY * height)
+    }
+
+    companion object {
+        private const val MAX_WASH_LAYERS = 5
+        private const val MAX_ACTIVE_BLOOMS = 5
+        private const val MAX_DROPLETS = 24
     }
 }
 

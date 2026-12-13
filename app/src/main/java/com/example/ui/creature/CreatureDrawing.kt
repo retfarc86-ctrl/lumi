@@ -239,8 +239,13 @@ fun DrawScope.drawDigitalCreature(
     stretchAngleDeg: Float = 0f,
     stretchIntensity: Float = 0f,
     pullFaceShift: Offset = Offset.Zero,
-    livingTint: LivingTintProfile? = null
+    livingTint: LivingTintProfile? = null,
+    ambientDarkness: Float = 0f,
+    tiltOffset: Offset = Offset.Zero,
+    lampRimDirection: Offset = Offset.Zero,
+    lampRimIntensity: Float = 0f
 ) {
+    val darkGlow = ambientDarkness.coerceIn(0f, 1f)
     val effectiveCore = livingTint?.bodyCore ?: aura.bodyCore
     val effectiveEdge = livingTint?.bodyEdge ?: aura.bodyEdge
     val effectiveHalo = livingTint?.haloGlow ?: aura.haloGlow
@@ -307,12 +312,14 @@ fun DrawScope.drawDigitalCreature(
             GrowthStage.ASTRAL -> 1.16f
         }
         val pulse = 1f + sin(timeSec * 2.0f) * 0.03f
-        val haloBoost = (if (expression == FaceExpression.HUG_BLISS) 1.38f else 1.24f) * stageHaloScale
+        val haloBoost = (if (expression == FaceExpression.HUG_BLISS) 1.38f else 1.24f) * stageHaloScale * (1f + darkGlow * 0.07f)
+        val haloPrimaryAlpha = ((if (expression == FaceExpression.HUG_BLISS) 0.36f else 0.26f) + darkGlow * 0.08f).coerceAtMost(0.42f)
+        val haloEdgeAlpha = (0.15f + darkGlow * 0.05f).coerceAtMost(0.24f)
         drawCircle(
             brush = Brush.radialGradient(
                 colorStops = arrayOf(
-                    0.64f to effectiveHalo.copy(alpha = if (expression == FaceExpression.HUG_BLISS) 0.36f else 0.26f),
-                    0.84f to effectiveEdge.copy(alpha = 0.15f),
+                    0.64f to effectiveHalo.copy(alpha = haloPrimaryAlpha),
+                    0.84f to effectiveEdge.copy(alpha = haloEdgeAlpha),
                     1.0f to Color.Transparent
                 ),
                 center = Offset.Zero,
@@ -355,34 +362,44 @@ fun DrawScope.drawDigitalCreature(
             PersonalityArchetype.HARMONIOUS -> Color(0xFFE3D7FF)
             PersonalityArchetype.SPROUTING -> Color.White
         }
-        val coreWhiteAlpha = when (growthStage) {
+        val baseCoreWhiteAlpha = when (growthStage) {
             GrowthStage.SPROUT -> 0.22f
             GrowthStage.GLOW -> 0.34f
             GrowthStage.RADIANT -> 0.42f
             GrowthStage.ASTRAL -> 0.50f
         }
+        // Subtle non-glaring dark-room nightlight lift (capped at 0.56f so pitch-dark rooms stay soothing)
+        val coreWhiteAlpha = (baseCoreWhiteAlpha + darkGlow * 0.10f).coerceAtMost(0.56f)
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
                     Color.White.copy(alpha = coreWhiteAlpha),
-                    coreTint.copy(alpha = if (growthStage.stageNumber >= 2) 0.24f else 0.14f),
+                    coreTint.copy(alpha = ((if (growthStage.stageNumber >= 2) 0.24f else 0.14f) + darkGlow * 0.08f).coerceAtMost(0.36f)),
                     Color.Transparent
                 ),
                 center = coreCenter,
-                radius = coreRadius
+                radius = coreRadius * (1f + darkGlow * 0.08f)
             ),
-            radius = coreRadius,
+            radius = coreRadius * (1f + darkGlow * 0.08f),
             center = coreCenter
         )
 
-        // Drifting internal micro-sparkles suspended inside the translucent jelly body
+        // Drifting internal micro-sparkles suspended inside the translucent jelly body (gently sloshed by tilt)
         if (internalMotes.isNotEmpty()) {
+            val tiltShiftX = (tiltOffset.x * baseRadius * 0.16f).coerceIn(-baseRadius * 0.20f, baseRadius * 0.20f)
+            val tiltShiftY = (tiltOffset.y * baseRadius * 0.12f).coerceIn(-baseRadius * 0.16f, baseRadius * 0.16f)
             internalMotes.forEach { mote ->
                 val angle = mote.angleOffset + timeSec * mote.speed
                 val orbitR = baseRadius * mote.orbitRadiusRatio
-                val mx = cos(angle) * orbitR - gazeOffset.x * baseRadius * 0.06f
-                val my = sin(angle) * orbitR * 0.82f + baseRadius * 0.08f - gazeOffset.y * baseRadius * 0.04f
-                val twinkle = 0.26f + 0.52f * ((sin(timeSec * 2.2f + mote.phase) + 1f) * 0.5f)
+                val rawX = cos(angle) * orbitR - gazeOffset.x * baseRadius * 0.06f + tiltShiftX
+                val rawY = sin(angle) * orbitR * 0.82f + baseRadius * 0.08f - gazeOffset.y * baseRadius * 0.04f + tiltShiftY
+                val distFromOrigin = hypot(rawX, rawY)
+                val maxInnerR = baseRadius * 0.78f
+                val clampScale = if (distFromOrigin > maxInnerR && distFromOrigin > 0.01f) maxInnerR / distFromOrigin else 1f
+                val mx = rawX * clampScale
+                val my = rawY * clampScale
+                val twinkle = (0.26f + 0.52f * ((sin(timeSec * 2.2f + mote.phase) + 1f) * 0.5f) + darkGlow * 0.10f)
+                    .coerceAtMost(0.88f)
                 val moteR = baseRadius * mote.sizeRatio
                 drawCircle(
                     brush = Brush.radialGradient(
@@ -457,13 +474,36 @@ fun DrawScope.drawDigitalCreature(
             center = Offset(-baseRadius * 0.58f, -baseRadius * 0.14f)
         )
 
+        // Warm candlelight rim-light cast onto the side of Lumi facing the quiet lamp
+        if (lampRimIntensity > 0.01f && (lampRimDirection.x != 0f || lampRimDirection.y != 0f)) {
+            val flicker = 0.88f + 0.12f * sin(timeSec * 3.2f)
+            val rimAlpha = (lampRimIntensity * flicker).coerceIn(0f, 1f)
+            val rimCenter = Offset(
+                lampRimDirection.x * baseRadius * 0.72f,
+                lampRimDirection.y * baseRadius * 0.72f
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        Color(0xFFFFE7B0).copy(alpha = 0.34f * rimAlpha),
+                        Color(0xFFFFC178).copy(alpha = 0.14f * rimAlpha),
+                        Color.Transparent
+                    ),
+                    center = rimCenter,
+                    radius = baseRadius * 0.82f
+                ),
+                radius = baseRadius * 0.98f,
+                center = Offset.Zero
+            )
+        }
+
         // Crisp translucent outer rim sheen
         drawCircle(
             brush = Brush.verticalGradient(
                 colors = listOf(
-                    Color.White.copy(alpha = if (growthStage.stageNumber >= 3) 0.72f else 0.58f),
-                    effectiveEdge.copy(alpha = 0.34f),
-                    Color.White.copy(alpha = 0.28f)
+                    Color.White.copy(alpha = ((if (growthStage.stageNumber >= 3) 0.72f else 0.58f) + darkGlow * 0.06f).coerceAtMost(0.78f)),
+                    effectiveEdge.copy(alpha = 0.34f + darkGlow * 0.08f),
+                    Color.White.copy(alpha = 0.28f + darkGlow * 0.06f)
                 )
             ),
             radius = baseRadius - 1.5f,

@@ -107,8 +107,10 @@ fun DrawScope.drawPoeticCircadianSky(
     creatureCenter: Offset,
     floorY: Float,
     parallaxOffset: Offset = Offset.Zero,
-    shootingStar: ShootingStarState? = null
+    shootingStar: ShootingStarState? = null,
+    ambientDarkness: Float = 0f
 ) {
+    val darkFactor = ambientDarkness.coerceIn(0f, 1f)
     val isNightSky = isNapping || timePhase == TimeOfDayPhase.NIGHT
     val bgColors = when {
         isNapping -> listOf(Color(0xFF0D1424), Color(0xFF141F36), Color(0xFF1C2A48))
@@ -119,6 +121,19 @@ fun DrawScope.drawPoeticCircadianSky(
     }
 
     drawRect(brush = Brush.verticalGradient(colors = bgColors))
+
+    // Delicate dark-room settling veil (capped at <=16% during daytime so slightly dim rooms never look muddy)
+    if (darkFactor > 0.005f) {
+        val veilAlpha = if (isNightSky) darkFactor * 0.14f else darkFactor * 0.16f
+        drawRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(
+                    Color(0xFF0B1222).copy(alpha = veilAlpha * 1.05f),
+                    Color(0xFF111C33).copy(alpha = veilAlpha * 0.85f)
+                )
+            )
+        )
+    }
 
     // Upper atmospheric wash
     val skyCenter = Offset(
@@ -216,13 +231,15 @@ fun DrawScope.drawPoeticCircadianSky(
         )
     }
 
-    // Luminous atmospheric bloom trailing behind Lumi
-    val bloomRadius = size.minDimension * (if (isNightSky) 0.74f else 0.62f)
+    // Luminous atmospheric bloom trailing behind Lumi (subtle non-glaring lift in dark rooms)
+    val bloomRadius = size.minDimension * ((if (isNightSky) 0.74f else 0.62f) + darkFactor * 0.07f)
+    val bloomCoreAlpha = ((if (isNightSky) 0.32f else 0.14f) + darkFactor * 0.08f).coerceAtMost(0.40f)
+    val bloomMidAlpha = ((if (isNightSky) 0.12f else 0.05f) + darkFactor * 0.04f).coerceAtMost(0.17f)
     drawCircle(
         brush = Brush.radialGradient(
             colors = listOf(
-                aura.haloGlow.copy(alpha = if (isNightSky) 0.32f else 0.14f),
-                aura.bodyEdge.copy(alpha = if (isNightSky) 0.12f else 0.05f),
+                aura.haloGlow.copy(alpha = bloomCoreAlpha),
+                aura.bodyEdge.copy(alpha = bloomMidAlpha),
                 Color.Transparent
             ),
             center = creatureCenter,
@@ -235,11 +252,12 @@ fun DrawScope.drawPoeticCircadianSky(
     // Subtle luminous floor reflection pool mirroring Lumi's aura
     val poolWidth = size.minDimension * 0.56f
     val poolHeight = size.minDimension * 0.11f
+    val poolAlpha = ((if (isNightSky) 0.22f else 0.11f) + darkFactor * 0.06f).coerceAtMost(0.28f)
     drawOval(
         brush = Brush.radialGradient(
             colors = listOf(
-                aura.haloGlow.copy(alpha = if (isNightSky) 0.22f else 0.11f),
-                aura.bodyEdge.copy(alpha = if (isNightSky) 0.08f else 0.04f),
+                aura.haloGlow.copy(alpha = poolAlpha),
+                aura.bodyEdge.copy(alpha = (if (isNightSky) 0.08f else 0.04f) + darkFactor * 0.025f),
                 Color.Transparent
             ),
             center = Offset(creatureCenter.x, floorY + poolHeight * 0.18f),
