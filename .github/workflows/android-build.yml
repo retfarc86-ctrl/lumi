@@ -81,6 +81,11 @@ jobs:
               -keypass android \
               -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
+            {
+              echo "### ⚠️ DEBUG_KEYSTORE_BASE64 が未設定のため一時キーで署名しました"
+              echo "Googleサインインを動作させるには、Firebaseに登録済みの署名キー（SHA-1一致）が必要です。GitHubリポジトリの **Settings → Secrets and variables → Actions** に \`DEBUG_KEYSTORE_BASE64\` を登録してから再ビルドしてください。"
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::Generated temporary debug.keystore; Google Sign-In requires DEBUG_KEYSTORE_BASE64 secret to match Firebase SHA-1."
           fi
 
       - name: Restore google-services.json

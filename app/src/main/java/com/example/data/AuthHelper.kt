@@ -130,13 +130,34 @@ fun onGoogleSignInClicked(
                 onAuthError("予期しない認証情報を受け取りました。")
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-            onAuthCancelled()
+            val raw = e.message.orEmpty()
+            Log.w("Auth", "Google Sign-In flow cancelled or dismissed: $raw", e)
+            val lower = raw.lowercase()
+            val looksLikeConfigError = "28444" in lower ||
+                "developer console" in lower ||
+                "reauth" in lower ||
+                "mismatch" in lower ||
+                "cannot find a matching" in lower
+            if (looksLikeConfigError) {
+                onAuthError(
+                    "署名キー（SHA-1）がFirebaseの設定と一致していません。GitHubのSecretsに DEBUG_KEYSTORE_BASE64 を登録して再ビルドしてください。（詳細: $raw）"
+                )
+            } else {
+                onAuthCancelled()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e("Auth", "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "サインインに失敗しました。")
+            val raw = e.localizedMessage ?: e.message.orEmpty()
+            val lower = raw.lowercase()
+            if ("28444" in lower || "developer console" in lower || "10:" in lower) {
+                onAuthError(
+                    "署名キー（SHA-1）がFirebaseの設定と一致していません。GitHubのSecretsに DEBUG_KEYSTORE_BASE64 を登録して再ビルドしてください。"
+                )
+            } else {
+                onAuthError(raw.ifBlank { "サインインに失敗しました。" })
+            }
         }
     }
 }
