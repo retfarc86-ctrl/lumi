@@ -8,9 +8,16 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.os.BatteryManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -19,8 +26,36 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.isActive
 import kotlin.math.abs
 import kotlin.math.sqrt
+
+data class VolumeKeySignal(
+    val eventId: Long = System.nanoTime(),
+    val isVolumeDown: Boolean,
+    val isVolumeZero: Boolean
+)
+
+/**
+ * Lightweight in-process bus for physical volume key presses captured by MainActivity
+ * without intercepting or altering Android's native volume behavior.
+ */
+object HardwareEventBus {
+    private val _volumeEvents = MutableSharedFlow<VolumeKeySignal>(extraBufferCapacity = 4)
+    val volumeEvents = _volumeEvents.asSharedFlow()
+
+    fun notifyVolumeKey(isVolumeDown: Boolean, isVolumeZero: Boolean) {
+        _volumeEvents.tryEmit(
+            VolumeKeySignal(
+                isVolumeDown = isVolumeDown,
+                isVolumeZero = isVolumeZero
+            )
+        )
+    }
+}
 
 data class DeviceSensorState(
     val tiltX: Float = 0f,
@@ -29,18 +64,51 @@ data class DeviceSensorState(
     val shakeEventId: Long = 0L,
     val isCharging: Boolean = false,
     val batteryPercent: Int = 85,
+    val batteryTempC: Float = 27.0f,
     val ambientDarkness: Float = 0f,
-    val hasLightSensor: Boolean = false
+    val hasLightSensor: Boolean = false,
+    val isMusicActive: Boolean = false,
+    val audioConnectedEventId: Long = 0L,
+    val isMannerMode: Boolean = false,
+    val volumeKeyEventId: Long = 0L,
+    val isVolumeMuted: Boolean = false
 )
 
 @Composable
 fun rememberDeviceEnvironmentState(): State<DeviceSensorState> {
     val context = LocalContext.current.applicationContext
     val lifecycleOwner = LocalLifecycleOwner.current
-    val state = remember { mutableStateOf(readInitialBatteryState(context)) }
+    val state = remember { mutableStateOf(readInitialDeviceState(context)) }
+
+    // Collect foreground physical volume button signals from MainActivity
+    LaunchedEffect(Unit) {
+        HardwareEventBus.volumeEvents.collect { signal ->
+            val cur = state.value
+            state.value = cur.copy(
+                volumeKeyEventId = cur.volumeKeyEventId + 1L,
+                isVolumeMuted = signal.isVolumeZero
+            )
+        }
+    }
+
+    // Lightweight foreground-only check for AudioManager.isMusicActive (zero polling in background)
+    LaunchedEffect(context, lifecycleOwner) {
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        while (isActive) {
+            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && audioManager != null) {
+                val active = runCatching { audioManager.isMusicActive }.getOrDefault(false)
+                val cur = state.value
+                if (cur.isMusicActive != active) {
+                    state.value = cur.copy(isMusicActive = active)
+                }
+            }
+            delay(2_800L)
+        }
+    }
 
     DisposableEffect(context, lifecycleOwner) {
         val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         val accelerometer = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         val lightSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_LIGHT)
 
@@ -141,19 +209,79 @@ fun rememberDeviceEnvironmentState(): State<DeviceSensorState> {
         val batteryReceiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
                 if (intent == null) return
-                val (charging, pct) = extractBatteryInfo(intent)
+                val info = extractBatterySnapshot(intent)
                 val cur = state.value
-                if (cur.isCharging != charging || cur.batteryPercent != pct) {
+                if (cur.isCharging != info.isCharging ||
+                    cur.batteryPercent != info.percent ||
+                    abs(cur.batteryTempC - info.tempC) >= 0.4f
+                ) {
                     state.value = cur.copy(
-                        isCharging = charging,
-                        batteryPercent = pct
+                        isCharging = info.isCharging,
+                        batteryPercent = info.percent,
+                        batteryTempC = info.tempC
                     )
                 }
             }
         }
 
+        val ringerReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                val am = audioManager ?: return
+                val manner = isRingerMannerMode(am)
+                val muted = isMediaVolumeZero(am)
+                val cur = state.value
+                if (cur.isMannerMode != manner || cur.isVolumeMuted != muted) {
+                    state.value = cur.copy(
+                        isMannerMode = manner,
+                        isVolumeMuted = muted
+                    )
+                }
+            }
+        }
+
+        // Track already-attached external outputs & skip the initial registration callback
+        // so built-in speakers or pre-connected devices never trigger a false bounce on launch.
+        val knownExternalDeviceIds = mutableSetOf<Int>()
+        var audioCallbackRegistered = false
+        var suppressInitialAudioCallback = true
+        var audioCallbackRegisteredAtMs = 0L
+
+        val audioDeviceCallback = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                val list = addedDevices ?: return
+                val externalSinks = list.filter { it.isSink && isExternalAudioOutputDevice(it.type) }
+                val nowMs = System.currentTimeMillis()
+                if (suppressInitialAudioCallback || (nowMs - audioCallbackRegisteredAtMs) < 450L) {
+                    suppressInitialAudioCallback = false
+                    externalSinks.forEach { knownExternalDeviceIds.add(it.id) }
+                    return
+                }
+                var newlyConnected = false
+                for (device in externalSinks) {
+                    if (knownExternalDeviceIds.add(device.id)) {
+                        newlyConnected = true
+                    }
+                }
+                if (newlyConnected) {
+                    val musicNow = runCatching { audioManager?.isMusicActive == true }.getOrDefault(false)
+                    val cur = state.value
+                    state.value = cur.copy(
+                        audioConnectedEventId = cur.audioConnectedEventId + 1L,
+                        isMusicActive = musicNow
+                    )
+                }
+            }
+
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                val list = removedDevices ?: return
+                for (device in list) {
+                    knownExternalDeviceIds.remove(device.id)
+                }
+            }
+        }
+
         var sensorRegistered = false
-        fun registerSensor() {
+        fun registerForegroundHardware() {
             if (!sensorRegistered && sensorManager != null) {
                 var registeredAny = false
                 if (accelerometer != null) {
@@ -174,35 +302,87 @@ fun rememberDeviceEnvironmentState(): State<DeviceSensorState> {
                 }
                 sensorRegistered = registeredAny
             }
+            if (!audioCallbackRegistered && audioManager != null) {
+                runCatching {
+                    knownExternalDeviceIds.clear()
+                    audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                        .filter { it.isSink && isExternalAudioOutputDevice(it.type) }
+                        .forEach { knownExternalDeviceIds.add(it.id) }
+                    suppressInitialAudioCallback = true
+                    audioCallbackRegisteredAtMs = System.currentTimeMillis()
+                    audioManager.registerAudioDeviceCallback(
+                        audioDeviceCallback,
+                        Handler(Looper.getMainLooper())
+                    )
+                    audioCallbackRegistered = true
+                }
+            }
+            if (audioManager != null) {
+                val musicNow = runCatching { audioManager.isMusicActive }.getOrDefault(false)
+                val mannerNow = isRingerMannerMode(audioManager)
+                val mutedNow = isMediaVolumeZero(audioManager)
+                val cur = state.value
+                if (cur.isMusicActive != musicNow ||
+                    cur.isMannerMode != mannerNow ||
+                    cur.isVolumeMuted != mutedNow
+                ) {
+                    state.value = cur.copy(
+                        isMusicActive = musicNow,
+                        isMannerMode = mannerNow,
+                        isVolumeMuted = mutedNow
+                    )
+                }
+            }
         }
 
-        fun unregisterSensor() {
+        fun unregisterForegroundHardware() {
             if (sensorRegistered && sensorManager != null) {
                 sensorManager.unregisterListener(sensorListener)
                 sensorRegistered = false
             }
+            if (audioCallbackRegistered && audioManager != null) {
+                runCatching { audioManager.unregisterAudioDeviceCallback(audioDeviceCallback) }
+                audioCallbackRegistered = false
+            }
         }
 
-        val batteryFilter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
-        val stickyBattery = ContextCompat.registerReceiver(
-            context,
-            batteryReceiver,
-            batteryFilter,
-            ContextCompat.RECEIVER_NOT_EXPORTED
-        )
-        if (stickyBattery != null) {
-            val (charging, pct) = extractBatteryInfo(stickyBattery)
-            state.value = state.value.copy(isCharging = charging, batteryPercent = pct)
+        var batteryReceiverRegistered = false
+        var ringerReceiverRegistered = false
+        runCatching {
+            val stickyBattery = ContextCompat.registerReceiver(
+                context,
+                batteryReceiver,
+                IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            batteryReceiverRegistered = true
+            if (stickyBattery != null) {
+                val info = extractBatterySnapshot(stickyBattery)
+                state.value = state.value.copy(
+                    isCharging = info.isCharging,
+                    batteryPercent = info.percent,
+                    batteryTempC = info.tempC
+                )
+            }
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                ringerReceiver,
+                IntentFilter(AudioManager.RINGER_MODE_CHANGED_ACTION),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            ringerReceiverRegistered = true
         }
 
         if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-            registerSensor()
+            registerForegroundHardware()
         }
 
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> registerSensor()
-                Lifecycle.Event.ON_PAUSE -> unregisterSensor()
+                Lifecycle.Event.ON_RESUME -> registerForegroundHardware()
+                Lifecycle.Event.ON_PAUSE -> unregisterForegroundHardware()
                 else -> Unit
             }
         }
@@ -210,22 +390,28 @@ fun rememberDeviceEnvironmentState(): State<DeviceSensorState> {
 
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            unregisterSensor()
-            runCatching { context.unregisterReceiver(batteryReceiver) }
+            unregisterForegroundHardware()
+            if (batteryReceiverRegistered) {
+                batteryReceiverRegistered = false
+                runCatching { context.unregisterReceiver(batteryReceiver) }
+            }
+            if (ringerReceiverRegistered) {
+                ringerReceiverRegistered = false
+                runCatching { context.unregisterReceiver(ringerReceiver) }
+            }
         }
     }
 
     return state
 }
 
-private fun readInitialBatteryState(context: Context): DeviceSensorState {
-    val sticky = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-    if (sticky == null) return DeviceSensorState()
-    val (charging, pct) = extractBatteryInfo(sticky)
-    return DeviceSensorState(isCharging = charging, batteryPercent = pct)
-}
+internal data class BatterySnapshot(
+    val isCharging: Boolean,
+    val percent: Int,
+    val tempC: Float
+)
 
-private fun extractBatteryInfo(intent: Intent): Pair<Boolean, Int> {
+internal fun extractBatterySnapshot(intent: Intent): BatterySnapshot {
     val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
     val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
     val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
@@ -238,5 +424,59 @@ private fun extractBatteryInfo(intent: Intent): Pair<Boolean, Int> {
     } else {
         85
     }
-    return isCharging to percent
+    val rawTemp = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 270)
+    val tempC = if (rawTemp > 0) (rawTemp / 10f).coerceIn(5f, 55f) else 27.0f
+    return BatterySnapshot(isCharging = isCharging, percent = percent, tempC = tempC)
+}
+
+internal fun isRingerMannerMode(audioManager: AudioManager): Boolean =
+    runCatching {
+        val mode = audioManager.ringerMode
+        mode == AudioManager.RINGER_MODE_SILENT || mode == AudioManager.RINGER_MODE_VIBRATE
+    }.getOrDefault(false)
+
+internal fun isMediaVolumeZero(audioManager: AudioManager): Boolean =
+    runCatching {
+        audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) == 0
+    }.getOrDefault(false)
+
+internal fun isExternalAudioOutputDevice(type: Int): Boolean {
+    if (type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+        type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+        type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+        type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+        type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+        type == AudioDeviceInfo.TYPE_USB_ACCESSORY
+    ) {
+        return true
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && type == AudioDeviceInfo.TYPE_USB_HEADSET) {
+        return true
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && type == AudioDeviceInfo.TYPE_HEARING_AID) {
+        return true
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+        (type == AudioDeviceInfo.TYPE_BLE_HEADSET || type == AudioDeviceInfo.TYPE_BLE_SPEAKER)
+    ) {
+        return true
+    }
+    return false
+}
+
+private fun readInitialDeviceState(context: Context): DeviceSensorState {
+    val sticky = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+    val battery = if (sticky != null) extractBatterySnapshot(sticky) else BatterySnapshot(false, 85, 27.0f)
+    val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    val isMusic = runCatching { audioManager?.isMusicActive == true }.getOrDefault(false)
+    val isManner = audioManager?.let { isRingerMannerMode(it) } ?: false
+    val isMuted = audioManager?.let { isMediaVolumeZero(it) } ?: false
+    return DeviceSensorState(
+        isCharging = battery.isCharging,
+        batteryPercent = battery.percent,
+        batteryTempC = battery.tempC,
+        isMusicActive = isMusic,
+        isMannerMode = isManner,
+        isVolumeMuted = isMuted
+    )
 }

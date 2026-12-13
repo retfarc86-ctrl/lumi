@@ -488,6 +488,7 @@ fun QuietSettingsOverlay(
     onToggleSound: () -> Unit,
     onToggleHaptics: () -> Unit,
     onOpenLiveWallpaperSetup: () -> Unit,
+    onOpenPeekSettings: () -> Unit,
     onRenameCompanion: (String) -> Unit,
     onSignOut: () -> Unit,
     onClose: () -> Unit,
@@ -571,6 +572,41 @@ fun QuietSettingsOverlay(
             ) {
                 Text(
                     text = stringResource(R.string.terrarium_setting_wallpaper),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = atmo.textPrimary
+                )
+                Canvas(modifier = Modifier.size(16.dp)) {
+                    val path = Path().apply {
+                        moveTo(size.width * 0.34f, size.height * 0.22f)
+                        lineTo(size.width * 0.68f, size.height * 0.50f)
+                        lineTo(size.width * 0.34f, size.height * 0.78f)
+                    }
+                    drawPath(
+                        path = path,
+                        color = lineColor,
+                        style = Stroke(width = 1.4f * density, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+                }
+            }
+            HairlineRule(hairline)
+
+            // 4. Out-of-App Peek Settings
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(58.dp)
+                    .testTag("setting_peek")
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = ripple(color = atmo.textPrimary.copy(alpha = 0.14f)),
+                        role = Role.Button,
+                        onClick = onOpenPeekSettings
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = stringResource(R.string.terrarium_setting_peek),
                     style = MaterialTheme.typography.bodyLarge,
                     color = atmo.textPrimary
                 )

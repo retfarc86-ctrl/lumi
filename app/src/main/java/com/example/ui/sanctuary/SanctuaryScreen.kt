@@ -127,6 +127,8 @@ fun SanctuaryScreen(
     val livingHabits by viewModel.livingHabits.collectAsStateWithLifecycle()
     val soundEnabled by viewModel.soundEnabled.collectAsStateWithLifecycle()
     val hapticsEnabled by viewModel.hapticsEnabled.collectAsStateWithLifecycle()
+    val notificationPeekEnabled by viewModel.notificationPeekEnabled.collectAsStateWithLifecycle()
+    val allowedPeekPackages by viewModel.allowedPeekPackages.collectAsStateWithLifecycle()
     val lampActive by viewModel.lampActive.collectAsStateWithLifecycle()
     val activeSheet by viewModel.activeSheet.collectAsStateWithLifecycle()
     val startupAbsenceMinutes by viewModel.startupAbsenceMinutes.collectAsStateWithLifecycle()
@@ -249,7 +251,11 @@ fun SanctuaryScreen(
     }
 
     BackHandler(enabled = activeSheet != TerrariumSheet.NONE) {
-        viewModel.closeSheet()
+        if (activeSheet == TerrariumSheet.PEEK_SETTINGS) {
+            viewModel.openSheet(TerrariumSheet.SETTINGS)
+        } else {
+            viewModel.closeSheet()
+        }
     }
 
     BackHandler(enabled = activeSheet == TerrariumSheet.NONE && lampActive) {
@@ -486,7 +492,7 @@ fun SanctuaryScreen(
                         )
                     }
 
-                    // Minimal 5-item card-less settings
+                    // Minimal card-less settings
                     AnimatedVisibility(
                         visible = activeSheet == TerrariumSheet.SETTINGS,
                         enter = fadeIn(tween(260)),
@@ -500,10 +506,28 @@ fun SanctuaryScreen(
                             onToggleSound = { viewModel.toggleSound() },
                             onToggleHaptics = { viewModel.toggleHaptics() },
                             onOpenLiveWallpaperSetup = openLiveWallpaperSetup,
+                            onOpenPeekSettings = { viewModel.openSheet(TerrariumSheet.PEEK_SETTINGS) },
                             onRenameCompanion = { newName ->
                                 viewModel.updateCompanionProfile(newName, aura)
                             },
                             onSignOut = performSignOut,
+                            onClose = { viewModel.closeSheet() }
+                        )
+                    }
+
+                    // Quiet out-of-app peek settings sub-screen
+                    AnimatedVisibility(
+                        visible = activeSheet == TerrariumSheet.PEEK_SETTINGS,
+                        enter = fadeIn(tween(240)),
+                        exit = fadeOut(tween(180)),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        QuietPeekSettingsOverlay(
+                            notificationPeekEnabled = notificationPeekEnabled,
+                            allowedPeekPackages = allowedPeekPackages,
+                            onToggleNotificationPeek = { viewModel.toggleNotificationPeek() },
+                            onToggleAllowedPackage = { pkg -> viewModel.toggleAllowedPeekPackage(pkg) },
+                            onBack = { viewModel.openSheet(TerrariumSheet.SETTINGS) },
                             onClose = { viewModel.closeSheet() }
                         )
                     }

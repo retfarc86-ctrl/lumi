@@ -327,7 +327,8 @@ enum class HabitatActivity {
 enum class TerrariumSheet {
     NONE,
     KEEPSAKE_SHELF,
-    SETTINGS
+    SETTINGS,
+    PEEK_SETTINGS
 }
 
 enum class CompanionMood(@StringRes val labelRes: Int) {
@@ -467,6 +468,11 @@ enum class LumiGesture(
         labelRes = R.string.gesture_comfort_glow,
         requiredStage = GrowthStage.ASTRAL,
         durationSec = 2.15f
+    ),
+    CHEER_BOUNCE(
+        labelRes = R.string.gesture_cheer_bounce,
+        requiredStage = GrowthStage.SPROUT,
+        durationSec = 2.05f
     );
 
     companion object {
@@ -502,6 +508,10 @@ enum class VoiceEmotion(
     SURPRISED_DELIGHT(
         labelRes = R.string.emotion_surprised_delight,
         accentColor = Color(0xFF5CE1C6)
+    ),
+    ENCOURAGE_CHEER(
+        labelRes = R.string.emotion_encourage_cheer,
+        accentColor = Color(0xFFFFD86B)
     );
 
     companion object {

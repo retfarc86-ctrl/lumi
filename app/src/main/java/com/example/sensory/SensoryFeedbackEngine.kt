@@ -36,7 +36,8 @@ enum class HapticCue {
     SURPRISE_POP,
     EVOLUTION_CRESCENDO,
     BREATH_PHASE_CUE,
-    FOCUS_COMPLETE_WAVE
+    FOCUS_COMPLETE_WAVE,
+    CHEER_BOUNCE
 }
 
 enum class SoundCue {
@@ -58,7 +59,8 @@ enum class SoundCue {
     BREATH_INHALE_TONE,
     BREATH_HOLD_TICK,
     BREATH_EXHALE_TONE,
-    INK_DROP_RIPPLE
+    INK_DROP_RIPPLE,
+    VOICE_CHEER_CHIME
 }
 
 /**
@@ -115,6 +117,10 @@ class SensoryFeedbackEngine(context: Context) {
                 playHaptic(HapticCue.SURPRISE_POP)
                 playSound(SoundCue.VOICE_SURPRISE_SPARKLE)
             }
+            VoiceEmotion.ENCOURAGE_CHEER -> {
+                playHaptic(HapticCue.CHEER_BOUNCE)
+                playSound(SoundCue.VOICE_CHEER_CHIME)
+            }
         }
     }
 
@@ -147,6 +153,10 @@ class SensoryFeedbackEngine(context: Context) {
             LumiGesture.COMFORT_GLOW -> {
                 playHaptic(HapticCue.COMFORT_EMBRACE)
                 playSound(SoundCue.VOICE_COMFORT_CHORD)
+            }
+            LumiGesture.CHEER_BOUNCE -> {
+                playHaptic(HapticCue.CHEER_BOUNCE)
+                playSound(SoundCue.VOICE_CHEER_CHIME)
             }
         }
     }
@@ -236,6 +246,11 @@ class SensoryFeedbackEngine(context: Context) {
                     HapticCue.FOCUS_COMPLETE_WAVE -> VibrationEffect.createWaveform(
                         longArrayOf(0, 36, 95, 44, 110, 58),
                         intArrayOf(0, 60, 0, 88, 0, 118),
+                        -1
+                    )
+                    HapticCue.CHEER_BOUNCE -> VibrationEffect.createWaveform(
+                        longArrayOf(0, 18, 62, 20, 62, 26, 70, 32),
+                        intArrayOf(0, 76, 0, 96, 0, 112, 0, 88),
                         -1
                     )
                 }
@@ -462,6 +477,17 @@ class SensoryFeedbackEngine(context: Context) {
             endHz = 790.0,
             durationMs = 155,
             gain = 0.15
+        )
+        SoundCue.VOICE_CHEER_CHIME -> renderSequence(
+            notes = listOf(
+                ToneNote(659.25, 0, 130, 0.19),    // E5
+                ToneNote(880.00, 70, 140, 0.20),   // A5
+                ToneNote(1174.66, 145, 165, 0.19), // D6
+                ToneNote(1318.51, 225, 220, 0.18), // E6
+                ToneNote(1760.00, 305, 280, 0.13)  // A6 crystalline sparkle
+            ),
+            totalMs = 600,
+            decayRate = 8.8
         )
     }
 

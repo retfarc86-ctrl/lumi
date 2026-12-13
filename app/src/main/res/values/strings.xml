@@ -180,6 +180,7 @@
     <string name="gesture_twirl_dance">くるりダンス</string>
     <string name="gesture_star_hop">ほしジャンプ</string>
     <string name="gesture_comfort_glow">ぬくもり光輪</string>
+    <string name="gesture_cheer_bounce">きらめき応援</string>
 
     <!-- Voice Emotion Nuances -->
     <string name="emotion_warm_affection">あたたかな気持ち</string>
@@ -188,6 +189,7 @@
     <string name="emotion_gentle_comfort">そっと寄り添い</string>
     <string name="emotion_sleepy_soothe">やすらぎ</string>
     <string name="emotion_surprised_delight">うれしい驚き</string>
+    <string name="emotion_encourage_cheer">そっと応援</string>
 
     <!-- UI/UX Refinement Labels -->
     <string name="tab_growth_style">成長・すがた</string>
@@ -261,12 +263,28 @@
     <string name="terrarium_setting_sound">音</string>
     <string name="terrarium_setting_haptics">振動</string>
     <string name="terrarium_setting_wallpaper">ライブ壁紙</string>
+    <string name="terrarium_setting_peek">画面の外でひょっこり</string>
     <string name="terrarium_setting_name">なまえ</string>
     <string name="terrarium_setting_sign_out">サインアウト</string>
     <string name="terrarium_setting_save">保存</string>
     <string name="terrarium_setting_cancel">もどる</string>
     <string name="terrarium_error_load">読み込みに失敗しました</string>
     <string name="terrarium_retry">再試行</string>
+
+    <!-- Out-of-App Peek Settings & Accessibility -->
+    <string name="peek_service_label">ルミのひょっこり</string>
+    <string name="peek_service_description">許可したアプリや通知パネルの端から、ごくたまにルミが静かに顔を覗かせるためだけに使います。文字や入力内容は一切読み取りません。</string>
+    <string name="peek_title">画面の外でひょっこり</string>
+    <string name="peek_accessibility_row">ユーザー補助の設定</string>
+    <string name="peek_accessibility_on">有効</string>
+    <string name="peek_accessibility_off">未許可</string>
+    <string name="peek_accessibility_hint">ユーザー補助で「ルミのひょっこり」をオンにすると、選んだアプリや通知パネルの端からたまに覗きます。</string>
+    <string name="peek_notification_shade">通知パネルにたまにいる</string>
+    <string name="peek_allowed_apps_label">覗いてもいいアプリ</string>
+    <string name="peek_allowed_apps_empty">アプリが見つかりませんでした</string>
+    <string name="peek_test_action">ためしに覗かせる</string>
+    <string name="peek_test_needs_service">先にユーザー補助を有効にしてください</string>
+    <string name="peek_cd_back">設定へもどる</string>
 
     <!-- Errors & Messages -->
     <string name="error_load_companion">データの読み込みに失敗しました</string>

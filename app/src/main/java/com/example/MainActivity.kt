@@ -1,11 +1,22 @@
 package com.example
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ObjectAnimator
+import android.content.Context
 import android.graphics.Color
+import android.media.AudioManager
 import android.os.Bundle
+import android.view.KeyEvent
+import android.view.View
+import android.view.animation.DecelerateInterpolator
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import com.example.sensory.HardwareEventBus
+import com.example.sensory.isMediaVolumeZero
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,7 +71,24 @@ import java.util.Calendar
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
+        splashScreen.setOnExitAnimationListener { splashProvider ->
+            runCatching {
+                val fadeOut = ObjectAnimator.ofFloat(splashProvider.view, View.ALPHA, 1f, 0f).apply {
+                    duration = 260L
+                    interpolator = DecelerateInterpolator()
+                    addListener(object : AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: Animator) {
+                            runCatching { splashProvider.remove() }
+                        }
+                    })
+                }
+                fadeOut.start()
+            }.onFailure {
+                runCatching { splashProvider.remove() }
+            }
+        }
         configureAppCheck(this, intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
@@ -71,6 +99,19 @@ class MainActivity : ComponentActivity() {
                 LumiApp()
             }
         }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        val handled = super.onKeyDown(keyCode, event)
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            val muted = audioManager?.let { isMediaVolumeZero(it) } ?: false
+            HardwareEventBus.notifyVolumeKey(
+                isVolumeDown = keyCode == KeyEvent.KEYCODE_VOLUME_DOWN,
+                isVolumeZero = muted
+            )
+        }
+        return handled
     }
 }
 

@@ -195,6 +195,18 @@ class SanctuaryViewModel(
         initialValue = true
     )
 
+    val notificationPeekEnabled: StateFlow<Boolean> = localPrefs.notificationPeekEnabled.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = true
+    )
+
+    val allowedPeekPackages: StateFlow<Set<String>> = localPrefs.allowedPeekPackages.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = emptySet()
+    )
+
     val weatherPreference: StateFlow<WeatherAmbiencePreference> = localPrefs.weatherPreference.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
@@ -544,6 +556,22 @@ class SanctuaryViewModel(
 
     fun closeSheet() {
         _activeSheet.value = com.example.data.TerrariumSheet.NONE
+    }
+
+    fun toggleNotificationPeek() {
+        val next = !notificationPeekEnabled.value
+        viewModelScope.launch {
+            localPrefs.setNotificationPeekEnabled(next)
+        }
+    }
+
+    fun toggleAllowedPeekPackage(packageName: String) {
+        if (packageName.isBlank()) return
+        val current = allowedPeekPackages.value
+        val next = if (packageName in current) current - packageName else current + packageName
+        viewModelScope.launch {
+            localPrefs.setAllowedPeekPackages(next)
+        }
     }
 
     fun setDeskMode(enabled: Boolean) {
@@ -1237,13 +1265,19 @@ class SanctuaryViewModel(
         VoiceEmotion.GENTLE_COMFORT -> LumiGesture.COMFORT_GLOW
         VoiceEmotion.SLEEPY_SOOTHE -> LumiGesture.COMFORT_GLOW
         VoiceEmotion.SURPRISED_DELIGHT -> LumiGesture.STAR_HOP
+        VoiceEmotion.ENCOURAGE_CHEER -> LumiGesture.CHEER_BOUNCE
         null -> LumiGesture.NOD_YES
     }
 
     private fun applyOfflineVoiceFallback(spokenMessage: String) {
         val text = spokenMessage.lowercase()
         val (emotion, gesture, whisper) = when {
-            listOf("つかれ", "疲れ", "しんど", "つら", "大変", "悲し", "かなし").any { it in text } -> Triple(
+            listOf("がんば", "頑張", "勉強", "応援", "よし", "やるか", "いってき", "行ってき", "ファイト", "つかれた", "疲れた").any { it in text } -> Triple(
+                VoiceEmotion.ENCOURAGE_CHEER,
+                LumiGesture.CHEER_BOUNCE,
+                "ぱちぱちと小さな光を弾ませて、そっと応援している"
+            )
+            listOf("しんど", "つら", "大変", "悲し", "かなし").any { it in text } -> Triple(
                 VoiceEmotion.GENTLE_COMFORT,
                 LumiGesture.COMFORT_GLOW,
                 "声のぬくもりを感じて、そっと光輪で寄り添っている"

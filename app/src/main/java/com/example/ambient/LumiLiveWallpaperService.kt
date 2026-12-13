@@ -12,6 +12,7 @@ import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
+import android.media.AudioManager
 import android.os.BatteryManager
 import android.os.Handler
 import android.os.Looper
@@ -116,8 +117,16 @@ class LumiLiveWallpaperService : WallpaperService() {
         private var tapFocusNormX = 0.5f
         private var tapFocusNormY = 0.57f
 
-        // Charging continuity & crash-proof idempotent BroadcastReceiver guard
+        // Charging, temperature, music playback & manner-mode awareness (crash-proof guarded receivers)
         private var isCharging = false
+        private var batteryTempC = 27.0f
+        private var isMusicActive = false
+        private var isMannerMode = false
+        private var lastAudioCheckMs = 0L
+        private var tempMeltFactor = 0f
+        private var tempColdFactor = 0f
+        private var musicGrooveFactor = 0f
+        private var mannerQuietFactor = 0f
         private val batteryReceiverLock = Any()
         private var isBatteryReceiverRegistered = false
         private val chargeSparks = mutableListOf<WallpaperChargeSpark>()
@@ -127,6 +136,7 @@ class LumiLiveWallpaperService : WallpaperService() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
                 if (intent == null) return
                 isCharging = isChargingFromIntent(intent)
+                batteryTempC = extractTempFromIntent(intent)
             }
         }
 
@@ -157,6 +167,22 @@ class LumiLiveWallpaperService : WallpaperService() {
                 plugged > 0
         }
 
+        private fun extractTempFromIntent(intent: Intent): Float {
+            val raw = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 270)
+            return if (raw > 0) (raw / 10f).coerceIn(5f, 55f) else 27.0f
+        }
+
+        private fun refreshLightweightAudioState(nowMs: Long) {
+            if (nowMs - lastAudioCheckMs < 2_500L) return
+            lastAudioCheckMs = nowMs
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            isMusicActive = runCatching { am.isMusicActive }.getOrDefault(false)
+            isMannerMode = runCatching {
+                val r = am.ringerMode
+                r == AudioManager.RINGER_MODE_SILENT || r == AudioManager.RINGER_MODE_VIBRATE
+            }.getOrDefault(false)
+        }
+
         private fun registerBatteryReceiverSafely() {
             synchronized(batteryReceiverLock) {
                 if (isBatteryReceiverRegistered) return
@@ -170,6 +196,7 @@ class LumiLiveWallpaperService : WallpaperService() {
                     isBatteryReceiverRegistered = true
                     if (sticky != null) {
                         isCharging = isChargingFromIntent(sticky)
+                        batteryTempC = extractTempFromIntent(sticky)
                     }
                 }
             }
@@ -209,6 +236,8 @@ class LumiLiveWallpaperService : WallpaperService() {
             if (visible) {
                 snapshot = AmbientSnapshotCache.read(this@LumiLiveWallpaperService)
                 registerBatteryReceiverSafely()
+                lastAudioCheckMs = 0L
+                refreshLightweightAudioState(System.currentTimeMillis())
                 lastFrameMs = System.currentTimeMillis()
                 handler.post(frameRunnable)
             } else {
@@ -339,6 +368,24 @@ class LumiLiveWallpaperService : WallpaperService() {
             val desiredRest = if (activity == WallpaperActivity.CORNER_REST) 1f else 0f
             restCozyFactor += (desiredRest - restCozyFactor) * (1.8f * dt).coerceAtMost(1f)
 
+            refreshLightweightAudioState(System.currentTimeMillis())
+            val desiredWarmMelt = if (!isCharging && batteryTempC >= 33.0f) {
+                ((batteryTempC - 32.0f) / 6.0f).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            val desiredCold = if (batteryTempC < 22.0f) {
+                ((22.0f - batteryTempC) / 6.0f).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            val desiredMusic = if (isMusicActive) 1f else 0f
+            val desiredManner = if (isMannerMode) 1f else 0f
+            tempMeltFactor += (desiredWarmMelt - tempMeltFactor) * (1.2f * dt).coerceAtMost(1f)
+            tempColdFactor += (desiredCold - tempColdFactor) * (1.5f * dt).coerceAtMost(1f)
+            musicGrooveFactor += (desiredMusic - musicGrooveFactor) * (2.2f * dt).coerceAtMost(1f)
+            mannerQuietFactor += (desiredManner - mannerQuietFactor) * (2.2f * dt).coerceAtMost(1f)
+
             // Smooth gaze selection
             val (desiredGazeX, desiredGazeY) = when {
                 tapFocusTimer > 0f -> {
@@ -448,26 +495,35 @@ class LumiLiveWallpaperService : WallpaperService() {
             }
 
             // Autonomous living position comfortably below the lock-screen clock
-            val radius = (minDim * 0.21f).coerceIn(78f, 195f)
-            val bobAmp = if (activity == WallpaperActivity.CORNER_REST) 0.032f else 0.062f
-            val bobY = sin(timeSec * 1.35f) * (radius * bobAmp)
-            val cx = (w * normPosX + sin(timeSec * 0.42f) * (radius * 0.055f) + parallaxPx)
+            val coldScale = 1f - tempColdFactor * 0.075f
+            val radius = (minDim * 0.21f).coerceIn(78f, 195f) * coldScale
+            val bobAmp = when {
+                tempMeltFactor > 0.35f -> 0.024f
+                activity == WallpaperActivity.CORNER_REST -> 0.032f
+                else -> 0.062f + musicGrooveFactor * 0.025f
+            }
+            val bobFreq = 1.35f + musicGrooveFactor * 2.1f
+            val bobY = sin(timeSec * bobFreq) * (radius * bobAmp)
+            val musicSwayX = sin(timeSec * 3.1f) * (radius * 0.085f) * musicGrooveFactor
+            val cx = (w * normPosX + sin(timeSec * 0.42f) * (radius * 0.055f) + musicSwayX + parallaxPx)
                 .coerceIn(radius * 1.15f, (w - radius * 1.15f).coerceAtLeast(radius * 1.15f))
-            val cy = h * normPosY + bobY
-            val floorY = (cy + radius * 1.48f).coerceAtMost(h * 0.82f)
+            val cy = h * normPosY + bobY + tempMeltFactor * (radius * 0.20f)
+            // Keep floor shadow naturally underneath Lumi even when descending toward the bottom USB port
+            val floorY = (cy + radius * (if (isCharging) 1.12f else 1.44f)).coerceAtMost(h * 0.94f)
 
             val coreArgb = snapshot.dyedBodyCoreArgb ?: aura.bodyCore.toArgb()
             val edgeArgb = snapshot.dyedBodyEdgeArgb ?: aura.bodyEdge.toArgb()
             val haloArgb = snapshot.dyedHaloGlowArgb ?: aura.haloGlow.toArgb()
             val cheekArgb = snapshot.dyedCheekBlushArgb ?: aura.cheekBlush.toArgb()
 
+            val mannerAlphaScale = 1f - mannerQuietFactor * 0.34f
             // Soft atmospheric bloom behind Lumi
             val bloomR = minDim * (if (isNight) 0.66f else 0.58f)
             fillPaint.shader = RadialGradient(
                 cx, cy, bloomR,
                 intArrayOf(
-                    withAlpha(haloArgb, if (isNight) 0.28f else 0.14f),
-                    withAlpha(edgeArgb, if (isNight) 0.10f else 0.04f),
+                    withAlpha(haloArgb, (if (isNight) 0.28f else 0.14f) * mannerAlphaScale),
+                    withAlpha(edgeArgb, (if (isNight) 0.10f else 0.04f) * mannerAlphaScale),
                     Color.TRANSPARENT
                 ),
                 floatArrayOf(0f, 0.55f, 1f),
@@ -475,16 +531,18 @@ class LumiLiveWallpaperService : WallpaperService() {
             )
             canvas.drawCircle(cx, cy, bloomR, fillPaint)
 
-            // Subtle ambient motes (brighter starlight at night + gentle launcher parallax)
+            // Subtle ambient motes (brighter starlight at night, extra sparkle during music, hushed in manner mode)
             fillPaint.shader = null
             val moteBase = if (isNight) 0xFFE3F0FF.toInt() else haloArgb
+            val moteSpeedScale = (1f + musicGrooveFactor * 0.55f) * (1f - mannerQuietFactor * 0.35f)
             motes.forEach { m ->
-                val mx = ((m.nx + sin(timeSec * m.speed * 0.35f + m.phase) * 0.02f).coerceIn(0f, 1f)) * w + parallaxPx * 0.45f
-                val rawY = (m.ny - timeSec * m.speed * 0.01f) % 1f
+                val mx = ((m.nx + sin(timeSec * m.speed * 0.35f * moteSpeedScale + m.phase) * 0.02f).coerceIn(0f, 1f)) * w + parallaxPx * 0.45f
+                val rawY = (m.ny - timeSec * m.speed * 0.01f * moteSpeedScale) % 1f
                 val my = (if (rawY < 0f) rawY + 1f else rawY) * h
-                val twinkle = 0.20f + (if (isNight) 0.52f else 0.32f) * ((sin(timeSec * 1.5f + m.phase) + 1f) * 0.5f)
+                val twinkle = (0.20f + (if (isNight) 0.52f else 0.32f + musicGrooveFactor * 0.16f) *
+                    ((sin(timeSec * 1.5f * moteSpeedScale + m.phase) + 1f) * 0.5f)) * mannerAlphaScale
                 fillPaint.color = withAlpha(moteBase, twinkle)
-                canvas.drawCircle(mx, my, m.radiusScale, fillPaint)
+                canvas.drawCircle(mx, my, m.radiusScale * (1f + musicGrooveFactor * 0.18f), fillPaint)
             }
 
             // Lightweight seasonal weather overlay synced with Lumi's weather preference
@@ -529,26 +587,37 @@ class LumiLiveWallpaperService : WallpaperService() {
                 }
             }
 
-            // 2. Delicate floor reflection & shadow
-            val shadowW = radius * (1.52f + restCozyFactor * 0.12f)
-            val shadowH = radius * 0.26f
+            // 2. Delicate floor reflection & shadow (tracks below Lumi & melts softly into charging port glow)
+            val chargingShadowFade = if (isCharging) 0.42f else 1f
+            val shadowW = radius * (1.52f + restCozyFactor * 0.12f + tempMeltFactor * 0.32f)
+            val shadowH = radius * (0.26f - tempMeltFactor * 0.04f)
             fillPaint.shader = RadialGradient(
                 cx, floorY, shadowW * 0.58f,
-                intArrayOf(withAlpha(if (isNight) haloArgb else coreArgb, if (isNight) 0.20f else 0.14f), Color.TRANSPARENT),
+                intArrayOf(
+                    withAlpha(
+                        if (isNight) haloArgb else coreArgb,
+                        (if (isNight) 0.20f else 0.14f) * chargingShadowFade * mannerAlphaScale
+                    ),
+                    Color.TRANSPARENT
+                ),
                 floatArrayOf(0f, 1f),
                 Shader.TileMode.CLAMP
             )
             tempRect.set(cx - shadowW / 2f, floorY - shadowH / 2f, cx + shadowW / 2f, floorY + shadowH / 2f)
             canvas.drawOval(tempRect, fillPaint)
 
-            // 3. Asymmetric natural breathing translucent luminous sphere (softly squished when resting)
+            // 3. Asymmetric natural breathing translucent luminous sphere (melts horizontally when warm, grooves to music)
             val breathWave = sin(timeSec * 1.85f) + 0.24f * sin(timeSec * 3.7f - 0.65f)
             val breath = 1f + breathWave * 0.022f
-            val scaleX = breath + restCozyFactor * 0.045f + if (happyTimer > 0f) sin(timeSec * 15f) * 0.035f else 0f
-            val scaleY = (2f - breath) - restCozyFactor * 0.045f - if (happyTimer > 0f) sin(timeSec * 15f) * 0.035f else 0f
+            val musicBounce = sin(timeSec * 6.2f) * 0.028f * musicGrooveFactor
+            val scaleX = breath + restCozyFactor * 0.045f + tempMeltFactor * 0.22f + musicBounce +
+                if (happyTimer > 0f) sin(timeSec * 15f) * 0.035f else 0f
+            val scaleY = (2f - breath) - restCozyFactor * 0.045f - tempMeltFactor * 0.20f - musicBounce -
+                if (happyTimer > 0f) sin(timeSec * 15f) * 0.035f else 0f
 
             canvas.save()
             canvas.translate(cx, cy)
+            canvas.rotate(sin(timeSec * 3.1f) * 4.5f * musicGrooveFactor)
             canvas.scale(scaleX, scaleY)
 
             // Misty outer halo (grows deeper with evolution stage)

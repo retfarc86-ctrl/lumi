@@ -79,7 +79,8 @@ private enum class AutonomousBehavior {
     DOZING,
     SOFT_NOD,
     PLAYFUL_WINK,
-    DROWSY_BOB
+    DROWSY_BOB,
+    MELT
 }
 
 @Composable
@@ -282,6 +283,17 @@ fun LivingCreatureCanvas(
     var mindHesitationTimer by remember { mutableFloatStateOf(0f) }
     var mindActionTimer by remember { mutableFloatStateOf(0f) }
     var activeThoughtRef by remember { mutableStateOf<LumiThought?>(null) }
+
+    // Step 4 sensory & body motion states: natural melt, cheer hops, audio/music, volume keys, manner mode
+    var meltAmount by remember { mutableFloatStateOf(0f) }
+    var idleSinceLastInteractionSec by remember { mutableFloatStateOf(0f) }
+    var cheerHopStage by remember { mutableIntStateOf(0) }
+    var volumeGlanceTimer by remember { mutableFloatStateOf(0f) }
+    var quietMuteCurlFactor by remember { mutableFloatStateOf(0f) }
+    var tempColdHuddleFactor by remember { mutableFloatStateOf(0f) }
+    var musicGrooveFactor by remember { mutableFloatStateOf(0f) }
+    var musicMoteTimer by remember { mutableFloatStateOf(1.4f) }
+    var mannerCalmFactor by remember { mutableFloatStateOf(0f) }
 
     // Living gesture choreography & voice-emotion glow timers
     var activeGesture by remember { mutableStateOf<LumiGesture?>(null) }
@@ -537,7 +549,49 @@ fun LivingCreatureCanvas(
                 spawnRipple(origin, r * 2.05f, latestAura.cheekBlush, 0.44f)
                 spawnSymbols(origin, 8, accent, ParticleShape.HEART, upwardDrift = 48f)
             }
+            LumiGesture.CHEER_BOUNCE -> {
+                cheerHopStage = 1
+                excitedTimer = maxOf(excitedTimer, 2.05f)
+                velY -= 265f
+                squashX = 0.85f
+                squashY = 1.21f
+                spawnRipple(origin, r * 2.0f, Color(0xFFFFD86B), 0.54f)
+                spawnSymbols(origin, 9, Color(0xFFFFD86B), ParticleShape.SPARKLE, upwardDrift = 90f)
+                spawnSymbols(origin, 5, latestAura.haloGlow, ParticleShape.SPARKLE, upwardDrift = 72f)
+            }
         }
+    }
+
+    // Step 4: Earphone / Bluetooth audio device connection joyful pop
+    LaunchedEffect(deviceState.audioConnectedEventId) {
+        if (previewOnly || deviceState.audioConnectedEventId <= 0L) return@LaunchedEffect
+        val origin = if (posX == 0f && posY == 0f) homeCenter() else Offset(posX, posY)
+        val r = creatureRadius()
+        if (autoBehavior == AutonomousBehavior.MELT) {
+            autoBehavior = AutonomousBehavior.NONE
+            autoBehaviorTimer = 0f
+        }
+        velY -= 220f
+        squashX = 0.86f
+        squashY = 1.20f
+        excitedTimer = maxOf(excitedTimer, 1.35f)
+        triggerHaptic(HapticCue.POKE_BOUNCE)
+        spawnRipple(origin, r * 1.95f, latestAura.haloGlow, 0.48f)
+        spawnSymbols(origin, 5, latestAura.haloGlow, ParticleShape.NOTE, upwardDrift = 68f)
+        spawnSymbols(origin, 4, Color(0xFFFFD86B), ParticleShape.SPARKLE, upwardDrift = 78f)
+    }
+
+    // Step 4: Physical volume key glance toward right hardware edge (& quiet curl at 0)
+    LaunchedEffect(deviceState.volumeKeyEventId) {
+        if (previewOnly || deviceState.volumeKeyEventId <= 0L) return@LaunchedEffect
+        volumeGlanceTimer = 2.4f
+        idleSinceLastInteractionSec = 0f
+        if (autoBehavior == AutonomousBehavior.MELT) {
+            autoBehavior = AutonomousBehavior.NONE
+            autoBehaviorTimer = 0f
+        }
+        squashX = 1.07f
+        squashY = 0.94f
     }
 
     // Celebratory luminous bloom when Lumi evolves to a new growth stage
@@ -916,7 +970,14 @@ fun LivingCreatureCanvas(
                     latestIsListeningVoice ||
                     habitatCozyCurl ||
                     habitat.placedTreat != null ||
-                    latestMode == SanctuaryMode.PLAY
+                    latestMode == SanctuaryMode.PLAY ||
+                    (activeGesture != null && gestureTimer > 0f)
+
+                if (busyWithInteraction || volumeGlanceTimer > 0f) {
+                    idleSinceLastInteractionSec = 0f
+                } else {
+                    idleSinceLastInteractionSec = (idleSinceLastInteractionSec + dt).coerceAtMost(600f)
+                }
 
                 if (latestIsNapping) {
                     autoBehavior = AutonomousBehavior.DOZING
@@ -924,7 +985,8 @@ fun LivingCreatureCanvas(
                 } else if (busyWithInteraction) {
                     if (autoBehavior == AutonomousBehavior.DOZING ||
                         autoBehavior == AutonomousBehavior.CURIOUS_PEEK ||
-                        autoBehavior == AutonomousBehavior.DROWSY_BOB
+                        autoBehavior == AutonomousBehavior.DROWSY_BOB ||
+                        autoBehavior == AutonomousBehavior.MELT
                     ) {
                         autoBehavior = AutonomousBehavior.NONE
                         autoBehaviorTimer = 0f
@@ -942,7 +1004,21 @@ fun LivingCreatureCanvas(
                             val roll = Random.nextFloat()
                             val calmBias = ((latestCalm - 20L).coerceAtLeast(0L) / 220f).coerceIn(0f, 0.22f)
                             val curiosityBias = ((latestCuriosity - 20L).coerceAtLeast(0L) / 220f).coerceIn(0f, 0.22f)
+                            val isWarmDevice = !previewOnly && latestDeviceState.batteryTempC >= 32.5f
+                            val isQuietIdle = idleSinceLastInteractionSec >= 9.5f
+                            val isCalmPhase = latestTimePhase == TimeOfDayPhase.DAY ||
+                                latestTimePhase == TimeOfDayPhase.DUSK ||
+                                latestTimePhase == TimeOfDayPhase.NIGHT
+                            val meltChance = when {
+                                isWarmDevice -> 0.44f + calmBias * 0.4f
+                                isQuietIdle && isCalmPhase -> 0.24f + calmBias * 0.55f
+                                else -> 0f
+                            }
                             when {
+                                !previewOnly && !latestDeviceState.isCharging && roll < meltChance -> {
+                                    autoBehavior = AutonomousBehavior.MELT
+                                    autoBehaviorTimer = 7.5f + Random.nextFloat() * 4.8f
+                                }
                                 (latestTimePhase == TimeOfDayPhase.NIGHT || calmBias > 0.14f) && roll < (0.26f + calmBias * 0.6f) -> {
                                     autoBehavior = AutonomousBehavior.DROWSY_BOB
                                     autoBehaviorTimer = 2.6f
@@ -1057,11 +1133,64 @@ fun LivingCreatureCanvas(
                     .coerceIn(-canvasSize.width * 0.28f, canvasSize.width * 0.28f)
                 val gravityDriftY = (dev.tiltY * radius * 0.42f * tiltScale)
                     .coerceIn(-canvasSize.height * 0.14f, canvasSize.height * 0.14f)
+                // Step 4 smooth environmental & posture factors (temperature, music, mute, manner mode, melt)
+                val targetMelt = when {
+                    previewOnly || carryingBody || activeFinger != null || latestIsListeningVoice -> 0f
+                    autoBehavior == AutonomousBehavior.MELT && autoBehaviorTimer > 0f -> 1f
+                    !dev.isCharging && dev.batteryTempC >= 34.0f && !busyWithInteraction -> 0.34f
+                    else -> 0f
+                }
+                meltAmount += (targetMelt - meltAmount) * ((if (targetMelt > meltAmount) 1.35f else 5.2f) * dt).coerceAtMost(1f)
+                if (meltAmount < 0.004f) meltAmount = 0f
+
+                val targetCold = if (!previewOnly && dev.batteryTempC < 22.0f) {
+                    ((22.0f - dev.batteryTempC) / 6.0f).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+                tempColdHuddleFactor += (targetCold - tempColdHuddleFactor) * (1.8f * dt).coerceAtMost(1f)
+
+                val targetMuteCurl = if (!previewOnly && dev.isVolumeMuted && !busyWithInteraction && !latestIsListeningVoice) 1f else 0f
+                quietMuteCurlFactor += (targetMuteCurl - quietMuteCurlFactor) * (2.6f * dt).coerceAtMost(1f)
+
+                val targetMusic = if (!previewOnly && dev.isMusicActive && !latestIsNapping && !habitatSleepyEyes) 1f else 0f
+                musicGrooveFactor += (targetMusic - musicGrooveFactor) * (2.5f * dt).coerceAtMost(1f)
+
+                val targetManner = if (!previewOnly && dev.isMannerMode) 1f else 0f
+                mannerCalmFactor += (targetManner - mannerCalmFactor) * (2.2f * dt).coerceAtMost(1f)
+
+                if (volumeGlanceTimer > 0f) {
+                    volumeGlanceTimer = (volumeGlanceTimer - dt).coerceAtLeast(0f)
+                }
+
+                // Gentle floating musical notes/sparkles while device music is playing
+                if (musicGrooveFactor > 0.45f && !busyWithInteraction && !previewOnly) {
+                    musicMoteTimer -= dt
+                    if (musicMoteTimer <= 0f) {
+                        musicMoteTimer = 1.9f + Random.nextFloat() * 1.4f
+                        val shape = if (Random.nextFloat() < 0.55f) ParticleShape.NOTE else ParticleShape.SPARKLE
+                        spawnSymbols(
+                            Offset(
+                                posX + (Random.nextFloat() - 0.5f) * radius * 1.2f,
+                                posY - radius * 0.72f
+                            ),
+                            1,
+                            latestLivingTint?.haloGlow ?: latestAura.haloGlow,
+                            shape,
+                            upwardDrift = 44f
+                        )
+                    }
+                }
+
                 val baseAnchorX = habitatPose?.targetX ?: home.x
                 val baseAnchorY = habitatPose?.targetY ?: home.y
-                var targetX = baseAnchorX + gravityDriftX * (if (habitatCozyCurl) 0.28f else 0.72f)
-                var targetY = baseAnchorY + gravityDriftY * (if (habitatCozyCurl) 0.25f else 0.65f) +
-                    sin(timeSec * floatSpeed) * (if (habitatCozyCurl) floatAmp * 0.42f else floatAmp)
+                val musicSwayX = sin(timeSec * 3.6f) * radius * 0.085f * musicGrooveFactor * (1f - meltAmount * 0.75f)
+                val meltDropY = (currentFloorY - radius * 0.54f - baseAnchorY).coerceAtLeast(0f) * meltAmount
+                val mannerFloatDamp = 1f - mannerCalmFactor * 0.25f
+                var targetX = baseAnchorX + gravityDriftX * (if (habitatCozyCurl || meltAmount > 0.3f) 0.24f else 0.72f) + musicSwayX
+                var targetY = baseAnchorY + meltDropY +
+                    gravityDriftY * (if (habitatCozyCurl || meltAmount > 0.3f) 0.20f else 0.65f) +
+                    sin(timeSec * floatSpeed) * (if (habitatCozyCurl || meltAmount > 0.3f) floatAmp * 0.34f else floatAmp) * mannerFloatDamp
 
                 val finger = activeFinger
                 if (carryingBody && finger != null) {
@@ -1130,11 +1259,17 @@ fun LivingCreatureCanvas(
                     targetX = home.x + ((lookPt.x - home.x) * 0.08f).coerceIn(-radius * 0.22f, radius * 0.22f)
                     targetY = home.y - radius * 0.13f * clockPeekBoost + sin(timeSec * floatSpeed) * (floatAmp * 0.65f)
                 } else if (latestIsListeningVoice) {
-                    // Attentive forward gaze while listening closely to the owner's voice
-                    targetX = home.x
-                    targetY = home.y - radius * 0.06f + sin(timeSec * 3.0f) * (radius * 0.03f)
+                    // Attentive forward gaze while listening closely (even when gently waking partway beside the lamp!)
+                    if (!habitatSleepyEyes) {
+                        targetX = home.x
+                        targetY = home.y - radius * 0.06f + sin(timeSec * 3.0f) * (radius * 0.03f)
+                    }
                     targetGazeX = 0f
                     targetGazeY = -0.06f
+                } else if (volumeGlanceTimer > 0f && !latestIsNapping) {
+                    // Glance curiously toward the physical volume rocker on the right hardware edge ("ん？")
+                    targetGazeX = 0.94f
+                    targetGazeY = -0.18f
                 } else if (latestMindState is LumiMindUiState.Thinking) {
                     // Subtle contemplative upward-sideways gaze while thinking
                     targetGazeX = 0.42f
@@ -1301,6 +1436,31 @@ fun LivingCreatureCanvas(
                         LumiGesture.TWIRL_DANCE -> {
                             targetY -= sin(gestureProgress * Math.PI.toFloat()) * (radius * 0.18f)
                         }
+                        LumiGesture.CHEER_BOUNCE -> {
+                            // 3 joyful hops with crisp luminous rings & golden sparkles (completely non-verbal cheer!)
+                            val hopCycle = (gestureProgress * 3f) % 1f
+                            val hopLift = sin(hopCycle * Math.PI.toFloat()).coerceIn(0f, 1f)
+                            targetY -= hopLift * (radius * 0.44f)
+                            targetX += sin(gestureProgress * twoPi() * 1.5f) * (radius * 0.10f)
+                            targetGazeX = 0f
+                            targetGazeY = -0.10f
+                            if (gestureProgress >= 0.34f && cheerHopStage < 2) {
+                                cheerHopStage = 2
+                                velY -= 240f
+                                squashX = 0.84f
+                                squashY = 1.22f
+                                spawnRipple(Offset(posX, posY), radius * 1.95f, latestAura.haloGlow, 0.50f)
+                                spawnSymbols(Offset(posX, posY - radius * 0.45f), 8, Color(0xFFFFD86B), ParticleShape.SPARKLE, upwardDrift = 92f)
+                            } else if (gestureProgress >= 0.67f && cheerHopStage < 3) {
+                                cheerHopStage = 3
+                                velY -= 265f
+                                squashX = 0.83f
+                                squashY = 1.24f
+                                spawnRipple(Offset(posX, posY), radius * 2.25f, Color(0xFFFFD86B), 0.56f)
+                                spawnSymbols(Offset(posX, posY - radius * 0.5f), 11, Color(0xFFFFD86B), ParticleShape.SPARKLE, upwardDrift = 102f)
+                                spawnSymbols(Offset(posX, posY - radius * 0.3f), 5, latestAura.haloGlow, ParticleShape.SPARKLE, upwardDrift = 80f)
+                            }
+                        }
                     }
                 }
 
@@ -1375,6 +1535,17 @@ fun LivingCreatureCanvas(
                         desiredSX = comfortSwell
                         desiredSY = comfortSwell
                     }
+                    gestureNow == LumiGesture.CHEER_BOUNCE && gestureTimer > 0f -> {
+                        val hopWave = sin(((gestureProgress * 3f) % 1f) * PI.toFloat())
+                        desiredSX = 1.04f - hopWave * 0.14f
+                        desiredSY = 0.96f + hopWave * 0.18f
+                    }
+                    meltAmount > 0.05f -> {
+                        // Relaxed sunbathing/slime melt: widens softly across the floor while flattening vertically
+                        val slowBreath = sin(timeSec * 1.05f) * 0.018f
+                        desiredSX = 1f + meltAmount * 0.31f + slowBreath
+                        desiredSY = 1f - meltAmount * 0.27f - slowBreath
+                    }
                     autoBehavior == AutonomousBehavior.SOFT_NOD -> {
                         val nodP = (1f - (autoBehaviorTimer / 1.15f)).coerceIn(0f, 1f)
                         val nodSq = sin(nodP * twoPi() * 2f) * 0.045f
@@ -1423,13 +1594,24 @@ fun LivingCreatureCanvas(
                             }
                         }
                     }
+                    else -> {
+                        // Subtle musical bounce when music is playing + quiet/chilly huddle shrink
+                        val musicBounce = sin(timeSec * 7.2f) * 0.028f * musicGrooveFactor
+                        desiredSX += musicBounce
+                        desiredSY -= musicBounce
+                    }
                 }
+
+                // Cold temperature or muted-to-0 volume gently curls Lumi slightly smaller & rounder
+                val huddleShrink = 1f - (tempColdHuddleFactor * 0.065f + quietMuteCurlFactor * 0.075f).coerceAtMost(0.11f)
+                desiredSX *= huddleShrink
+                desiredSY *= huddleShrink
 
                 // 2nd-order damped harmonic spring for organic jelly squash & bounce
                 squashVelX += ((desiredSX - squashX) * 115f - squashVelX * 13.5f) * dt
                 squashVelY += ((desiredSY - squashY) * 115f - squashVelY * 13.5f) * dt
-                squashX = (squashX + squashVelX * dt).coerceIn(0.68f, 1.38f)
-                squashY = (squashY + squashVelY * dt).coerceIn(0.68f, 1.38f)
+                squashX = (squashX + squashVelX * dt).coerceIn(0.66f, 1.44f)
+                squashY = (squashY + squashVelY * dt).coerceIn(0.64f, 1.38f)
 
                 // 360-degree directional soft-body strain target (finger pull, varied stretches, velocity motion)
                 var targetE1 = 0f
@@ -1461,6 +1643,11 @@ fun LivingCreatureCanvas(
                     val stretchMag = stretchPhase * 0.30f
                     targetE1 = stretchMag * cos(2f * autoStretchAngleRad)
                     targetE2 = stretchMag * sin(2f * autoStretchAngleRad)
+                } else if (meltAmount > 0.05f && !carryingBody && finger == null) {
+                    // Soft horizontal gravity spread leveraging existing 360-degree nematic strain
+                    targetE1 = 0.22f * meltAmount
+                    targetE2 = 0f
+                    targetPullFaceY = radius * 0.085f * meltAmount
                 } else {
                     var appliedPreStretch = false
                     if (finger != null && dragStartedOnBody && latestMode != SanctuaryMode.PLAY) {
@@ -1516,6 +1703,8 @@ fun LivingCreatureCanvas(
                         sin(gestureProgress * twoPi() * 2.5f) * 15f
                     gestureNow == LumiGesture.COMFORT_GLOW && gestureTimer > 0f ->
                         sin(gestureProgress * twoPi()) * 7f
+                    gestureNow == LumiGesture.CHEER_BOUNCE && gestureTimer > 0f ->
+                        sin(gestureProgress * twoPi() * 3f) * 13.5f
                     reunionTimer > 0f -> sin(timeSec * 11f) * 10f
                     tickleTimer > 0f -> sin(timeSec * 28f) * 14f
                     autoBehavior == AutonomousBehavior.CURIOUS_PEEK -> autoPeekDir * 13f
@@ -1523,6 +1712,7 @@ fun LivingCreatureCanvas(
                     autoBehavior == AutonomousBehavior.DROWSY_BOB -> sin(timeSec * 1.4f) * 6.5f
                     eatingTimer > 0f && eatingTreatKind == TreatItem.PRISM_RAMUNE -> sin(timeSec * 16f) * 14f
                     latestIsListeningVoice -> 7.5f + sin(timeSec * 4.5f) * (2.5f + latestVoiceLevel.coerceIn(0f, 1f) * 4.5f)
+                    volumeGlanceTimer > 0f && !latestIsNapping -> 11.5f
                     latestMindState is LumiMindUiState.Thinking || mindHesitationTimer > 0f -> 8.5f
                     currentThought != null && mindActionTimer > 0f && currentThought.intent == MindIntent.JOYFUL_WIGGLE ->
                         sin(timeSec * 12f) * 11f
@@ -1530,6 +1720,7 @@ fun LivingCreatureCanvas(
                         9.5f
                     latestIsDeskMode && clockCuriosityTimer > 0f && !latestIsNapping ->
                         (if (clockCuriosityX >= 0.5f) 1f else -1f) * (6.5f + 5.5f * clockPeekBoost)
+                    musicGrooveFactor > 0.3f && meltAmount < 0.35f -> sin(timeSec * 3.6f) * 6.5f * musicGrooveFactor
                     habitatPose != null && habitatPose.extraTiltDeg != 0f -> habitatPose.extraTiltDeg
                     else -> 0f
                 }
@@ -1544,7 +1735,11 @@ fun LivingCreatureCanvas(
 
                 // Expressive blink, double-blink, playful wink & drowsy half-lid droop
                 val targetDrowsy = when {
+                    // Step 3 polish: when resting/sleeping beside lamp & voice listening starts, crack eyes halfway open!
+                    latestIsListeningVoice && (habitatSleepyEyes || latestIsNapping || autoBehavior == AutonomousBehavior.DOZING) -> 0.34f
+                    latestIsListeningVoice -> 0f
                     latestIsNapping || autoBehavior == AutonomousBehavior.DOZING || habitatSleepyEyes -> 0.55f
+                    meltAmount > 0.45f -> 0.36f * meltAmount
                     autoBehavior == AutonomousBehavior.DROWSY_BOB -> 0.48f
                     latestTimePhase == TimeOfDayPhase.NIGHT && !busyWithInteraction -> 0.16f
                     else -> 0f
@@ -1819,6 +2014,8 @@ fun LivingCreatureCanvas(
         tickleTimer > 0f || petHappyTimer > 0f -> FaceExpression.HAPPY_PET
         carryingBody || surprisedTimer > 0f -> FaceExpression.SURPRISED
         excitedTimer > 0f || reunionTimer > 0f -> FaceExpression.EXCITED
+        // Step 3 polish: keep eyes gently open (with sleepy half-lids) when listening while resting beside lamp
+        latestIsListeningVoice -> FaceExpression.IDLE
         latestIsNapping || autoBehavior == AutonomousBehavior.DOZING || habitatSleepyEyes || latestMood == CompanionMood.SLEEPY || isLowBatteryNow -> FaceExpression.SLEEPY
         else -> FaceExpression.IDLE
     }
@@ -1915,6 +2112,17 @@ fun LivingCreatureCanvas(
 
                     if (startedOnBody) {
                         habitat.wakeFromRest()
+                        idleSinceLastInteractionSec = 0f
+                        // Elastic mochi pop-back if poked or lifted while melted flat!
+                        if (meltAmount > 0.25f || autoBehavior == AutonomousBehavior.MELT) {
+                            autoBehavior = AutonomousBehavior.NONE
+                            autoBehaviorTimer = 0f
+                            squashX = 0.85f
+                            squashY = 1.24f
+                            velY -= 125f
+                            strainVelE1 -= 2.8f
+                            triggerHaptic(HapticCue.POKE_BOUNCE)
+                        }
                         activeFinger = downPos
                         dragStartPos = downPos
                         stretchAnchor = Offset(posX, posY)
@@ -2126,7 +2334,12 @@ fun LivingCreatureCanvas(
         val center = if (posX == 0f && posY == 0f) Offset(size.width * 0.5f, size.height * 0.48f)
         else Offset(posX, posY)
         val radius = (size.minDimension * if (previewOnly) 0.26f else 0.225f).coerceIn(72f, 175f)
-        val floorY = size.height * (if (previewOnly) 0.78f else 0.73f)
+        val baseFloorY = size.height * (if (previewOnly) 0.78f else 0.73f)
+        // Step 3 polish: keep floor shadow & reflection pool anchored under Lumi even when descending to bottom USB port
+        val effectiveFloorY = maxOf(
+            baseFloorY,
+            (center.y + radius * 0.96f * squashY).coerceAtMost(size.height * 0.95f)
+        )
 
         drawPoeticCircadianSky(
             aura = auraColor,
@@ -2136,10 +2349,11 @@ fun LivingCreatureCanvas(
             motes = ambientMotes,
             bokehOrbs = bokehOrbs,
             creatureCenter = center,
-            floorY = floorY,
+            floorY = effectiveFloorY,
             parallaxOffset = Offset(parallaxX, parallaxY),
             shootingStar = shootingStar,
-            ambientDarkness = smoothedDarkness
+            ambientDarkness = smoothedDarkness,
+            mannerCalmFactor = mannerCalmFactor
         )
 
         drawAccumulatingWatercolorWash(
@@ -2270,7 +2484,7 @@ fun LivingCreatureCanvas(
                 if (weatherAmbience == WeatherAmbience.WINTER_SNOW) 0.24f else 0f
             ),
             timeSec = timeSec,
-            floorY = floorY,
+            floorY = effectiveFloorY,
             growthStage = latestGrowthStage,
             personality = personality,
             leftBlinkProgress = leftBlinkProgress,
@@ -2285,7 +2499,9 @@ fun LivingCreatureCanvas(
             ambientDarkness = smoothedDarkness,
             tiltOffset = Offset(deviceState.tiltX, deviceState.tiltY),
             lampRimDirection = lampRimDir,
-            lampRimIntensity = if (previewOnly) 0f else habitat.lampActiveIntensity
+            lampRimIntensity = if (previewOnly) 0f else habitat.lampActiveIntensity,
+            meltAmount = meltAmount,
+            mannerCalmFactor = mannerCalmFactor
         )
 
         if (!previewOnly && equippedCharm != LightCharm.NONE) {
@@ -2310,7 +2526,7 @@ fun LivingCreatureCanvas(
             if (floorDrop != null) {
                 val dropCenter = Offset(
                     x = size.width * floorDrop.normX.coerceIn(0.14f, 0.34f),
-                    y = (floorY + keepsakeFloorOffsetPx).coerceAtMost(size.height - keepsakeHitRadiusPx)
+                    y = (baseFloorY + keepsakeFloorOffsetPx).coerceAtMost(size.height - keepsakeHitRadiusPx)
                 )
                 drawKeepsakeFragment(
                     kind = floorDrop.kind,

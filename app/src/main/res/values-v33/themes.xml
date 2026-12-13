@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Lumi.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/lumi_splash_background</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_lumi_splash</item>
+        <item name="postSplashScreenTheme">@style/Theme.MyApplication</item>
+        <item name="android:windowSplashScreenBehavior">icon_preferred</item>
+    </style>
+</resources>

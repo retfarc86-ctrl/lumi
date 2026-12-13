@@ -114,10 +114,11 @@ class LumiMindEngine {
             - If the current timePhase matches usualVisitPhase, Lumi subtly recognizes this familiar daily routine with comfort.
             - On reunion after >= 60 minutes, include a subtle hesitationSeconds (0.6 to 1.6) as Lumi pauses to recognize the user before approaching.
             - If spokenMessage is provided, Lumi genuinely listens to and feels the meaning and emotional warmth of what the owner said and chooses the closest matching voiceEmotion and gestureCue:
+              * Encouragement needed, gearing up to work/study, "がんばる", "勉強してくる", "応援して", "よし、やるか", "いってくる", tired-yet-trying -> ENCOURAGE_CHEER + CHEER_BOUNCE
               * Warm praise, "かわいい", "好き", greetings -> WARM_AFFECTION + SHY_SNUGGLE or NOD_YES
               * Fun news, playing, cheerful energy -> CHEERFUL_PLAY + TWIRL_DANCE or STAR_HOP
               * Questions, daily stories, wonder -> CURIOUS_WONDER + CURIOUS_LEAN or NOD_YES
-              * Tiredness, stress, sighing, "つかれた" -> GENTLE_COMFORT + COMFORT_GLOW
+              * Deep sadness, sighing, pure exhaustion -> GENTLE_COMFORT + COMFORT_GLOW
               * Sleepy, "おやすみ", late-night calm -> SLEEPY_SOOTHE + COMFORT_GLOW
               * Exciting surprise, achievement -> SURPRISED_DELIGHT + STAR_HOP or TWIRL_DANCE
             - Keep quietImpression gentle, observational Japanese (e.g. "やさしい声にほっとして、小さくうなずいている"), never first-person spoken dialogue or quotation marks.

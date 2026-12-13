@@ -17,6 +17,10 @@
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
     </queries>
 
     <application
@@ -32,7 +36,7 @@
             android:name=".MainActivity"
             android:exported="true"
             android:label="@string/app_name"
-            android:theme="@style/Theme.MyApplication">
+            android:theme="@style/Theme.Lumi.Splash">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
 
@@ -62,6 +66,19 @@
             <meta-data
                 android:name="android.service.wallpaper"
                 android:resource="@xml/lumi_wallpaper" />
+        </service>
+
+        <service
+            android:name=".ambient.LumiPeekAccessibilityService"
+            android:exported="true"
+            android:label="@string/peek_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/lumi_peek_accessibility_service" />
         </service>
     </application>
 

@@ -243,9 +243,12 @@ fun DrawScope.drawDigitalCreature(
     ambientDarkness: Float = 0f,
     tiltOffset: Offset = Offset.Zero,
     lampRimDirection: Offset = Offset.Zero,
-    lampRimIntensity: Float = 0f
+    lampRimIntensity: Float = 0f,
+    meltAmount: Float = 0f,
+    mannerCalmFactor: Float = 0f
 ) {
-    val darkGlow = ambientDarkness.coerceIn(0f, 1f)
+    val darkGlow = (ambientDarkness.coerceIn(0f, 1f)) * (1f - mannerCalmFactor.coerceIn(0f, 1f) * 0.22f)
+    val clampedMelt = meltAmount.coerceIn(0f, 1f)
     val effectiveCore = livingTint?.bodyCore ?: aura.bodyCore
     val effectiveEdge = livingTint?.bodyEdge ?: aura.bodyEdge
     val effectiveHalo = livingTint?.haloGlow ?: aura.haloGlow
@@ -262,22 +265,24 @@ fun DrawScope.drawDigitalCreature(
         1f
     }
 
-    // 1. Delicate cool floor shadow (widens smoothly when Lumi stretches horizontally)
-    val heightAboveFloor = (floorY - center.y).coerceAtLeast(baseRadius * 0.6f)
-    val shadowFactor = (1f - ((heightAboveFloor - baseRadius * 1.2f) / (baseRadius * 3.5f))).coerceIn(0.45f, 1.15f)
-    val shadowWidth = baseRadius * 1.55f * shadowFactor * scaleX * horizStretchExtent
-    val shadowHeight = baseRadius * 0.28f * shadowFactor
+    // 1. Delicate cool floor shadow: stays anchored under Lumi even during bottom charging sip & widens gently on MELT
+    val safeFloorY = maxOf(floorY, (center.y + baseRadius * 0.96f * scaleY).coerceAtMost(size.height * 0.96f))
+    val heightAboveFloor = (safeFloorY - center.y).coerceAtLeast(baseRadius * 0.55f)
+    val shadowFactor = (1f - ((heightAboveFloor - baseRadius * 1.15f) / (baseRadius * 3.5f))).coerceIn(0.45f, 1.15f)
+    val usbEdgeFade = (1f - ((safeFloorY - size.height * 0.85f) / (size.height * 0.13f)).coerceIn(0f, 0.78f))
+    val shadowWidth = baseRadius * (1.55f + clampedMelt * 0.42f) * shadowFactor * scaleX * horizStretchExtent
+    val shadowHeight = baseRadius * (0.28f - clampedMelt * 0.04f) * shadowFactor
     drawOval(
         brush = Brush.radialGradient(
             colors = listOf(
-                effectiveCore.copy(alpha = 0.16f * shadowFactor),
-                effectiveHalo.copy(alpha = 0.08f * shadowFactor),
+                effectiveCore.copy(alpha = (0.16f + clampedMelt * 0.05f) * shadowFactor * usbEdgeFade),
+                effectiveHalo.copy(alpha = 0.08f * shadowFactor * usbEdgeFade),
                 Color.Transparent
             ),
-            center = Offset(center.x, floorY),
+            center = Offset(center.x, safeFloorY),
             radius = shadowWidth * 0.62f
         ),
-        topLeft = Offset(center.x - shadowWidth / 2f, floorY - shadowHeight / 2f),
+        topLeft = Offset(center.x - shadowWidth / 2f, safeFloorY - shadowHeight / 2f),
         size = Size(shadowWidth, shadowHeight)
     )
 

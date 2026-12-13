@@ -108,7 +108,8 @@ fun DrawScope.drawPoeticCircadianSky(
     floorY: Float,
     parallaxOffset: Offset = Offset.Zero,
     shootingStar: ShootingStarState? = null,
-    ambientDarkness: Float = 0f
+    ambientDarkness: Float = 0f,
+    mannerCalmFactor: Float = 0f
 ) {
     val darkFactor = ambientDarkness.coerceIn(0f, 1f)
     val isNightSky = isNapping || timePhase == TimeOfDayPhase.NIGHT
@@ -249,23 +250,28 @@ fun DrawScope.drawPoeticCircadianSky(
         center = creatureCenter
     )
 
-    // Subtle luminous floor reflection pool mirroring Lumi's aura
+    // Subtle luminous floor reflection pool mirroring Lumi's aura (tracks smoothly & fades near USB port)
+    val bottomEdgeFade = (1f - ((floorY - size.height * 0.84f) / (size.height * 0.14f)).coerceIn(0f, 1f))
+    val mannerQuietScale = 1f - mannerCalmFactor.coerceIn(0f, 1f) * 0.34f
     val poolWidth = size.minDimension * 0.56f
     val poolHeight = size.minDimension * 0.11f
-    val poolAlpha = ((if (isNightSky) 0.22f else 0.11f) + darkFactor * 0.06f).coerceAtMost(0.28f)
-    drawOval(
-        brush = Brush.radialGradient(
-            colors = listOf(
-                aura.haloGlow.copy(alpha = poolAlpha),
-                aura.bodyEdge.copy(alpha = (if (isNightSky) 0.08f else 0.04f) + darkFactor * 0.025f),
-                Color.Transparent
+    val poolAlpha = (((if (isNightSky) 0.22f else 0.11f) + darkFactor * 0.06f).coerceAtMost(0.28f)) *
+        bottomEdgeFade * mannerQuietScale
+    if (poolAlpha > 0.008f) {
+        drawOval(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    aura.haloGlow.copy(alpha = poolAlpha),
+                    aura.bodyEdge.copy(alpha = ((if (isNightSky) 0.08f else 0.04f) + darkFactor * 0.025f) * bottomEdgeFade * mannerQuietScale),
+                    Color.Transparent
+                ),
+                center = Offset(creatureCenter.x, floorY + poolHeight * 0.18f),
+                radius = poolWidth * 0.55f
             ),
-            center = Offset(creatureCenter.x, floorY + poolHeight * 0.18f),
-            radius = poolWidth * 0.55f
-        ),
-        topLeft = Offset(creatureCenter.x - poolWidth / 2f, floorY - poolHeight * 0.32f),
-        size = Size(poolWidth, poolHeight)
-    )
+            topLeft = Offset(creatureCenter.x - poolWidth / 2f, floorY - poolHeight * 0.32f),
+            size = Size(poolWidth, poolHeight)
+        )
+    }
 
     // Drifting ambient motes & crisp 4-point starlight twinkles at night
     val moteColor = when {
@@ -273,13 +279,14 @@ fun DrawScope.drawPoeticCircadianSky(
         timePhase == TimeOfDayPhase.DUSK -> Color(0xFFFFAC8E)
         else -> aura.haloGlow
     }
-    val moteBoost = if (isNightSky) 0.78f else 0.36f
+    val moteBoost = (if (isNightSky) 0.78f else 0.36f) * mannerQuietScale
+    val shimmerRateScale = 1f - mannerCalmFactor.coerceIn(0f, 1f) * 0.35f
     motes.forEachIndexed { idx, mote ->
-        val mx = ((mote.normX + sin(timeSec * mote.speed * 0.38f + mote.phase) * 0.025f)
+        val mx = ((mote.normX + sin(timeSec * mote.speed * 0.38f * shimmerRateScale + mote.phase) * 0.025f)
             .coerceIn(0f, 1f)) * size.width + parallaxOffset.x * 0.35f
-        val rawY = (mote.normY - (timeSec * mote.speed * 0.011f)) % 1f
+        val rawY = (mote.normY - (timeSec * mote.speed * 0.011f * shimmerRateScale)) % 1f
         val my = (if (rawY < 0f) rawY + 1f else rawY) * size.height + parallaxOffset.y * 0.25f
-        val twinkle = 0.22f + 0.58f * ((sin(timeSec * (1.5f + (idx % 3) * 0.45f) + mote.phase) + 1f) * 0.5f)
+        val twinkle = 0.22f + 0.58f * ((sin(timeSec * (1.5f + (idx % 3) * 0.45f) * shimmerRateScale + mote.phase) + 1f) * 0.5f)
         val radiusPx = mote.sizeDp * density * (if (isNightSky) 1.05f else 1f)
         if (isNightSky && idx % 5 == 0 && my < size.height * 0.58f) {
             drawCrispStarSpark(

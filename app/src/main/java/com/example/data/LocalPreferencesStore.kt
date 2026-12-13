@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -57,6 +58,14 @@ class LocalPreferencesStore(context: Context) {
 
     val hapticsEnabled: Flow<Boolean> = appContext.lumiSensoryDataStore.data.map { prefs ->
         prefs[KEY_HAPTICS_ENABLED] ?: true
+    }
+
+    val notificationPeekEnabled: Flow<Boolean> = appContext.lumiSensoryDataStore.data.map { prefs ->
+        prefs[KEY_PEEK_NOTIFICATION_ENABLED] ?: true
+    }
+
+    val allowedPeekPackages: Flow<Set<String>> = appContext.lumiSensoryDataStore.data.map { prefs ->
+        prefs[KEY_PEEK_ALLOWED_PACKAGES] ?: emptySet()
     }
 
     val lastCelebratedStage: Flow<Int> = appContext.lumiSensoryDataStore.data.map { prefs ->
@@ -203,6 +212,21 @@ class LocalPreferencesStore(context: Context) {
         appContext.lumiSensoryDataStore.edit { prefs ->
             prefs[KEY_HAPTICS_ENABLED] = enabled
         }
+        PeekPreferencesCache.writeHapticsEnabled(appContext, enabled)
+    }
+
+    suspend fun setNotificationPeekEnabled(enabled: Boolean) {
+        appContext.lumiSensoryDataStore.edit { prefs ->
+            prefs[KEY_PEEK_NOTIFICATION_ENABLED] = enabled
+        }
+        PeekPreferencesCache.writeNotificationPeekEnabled(appContext, enabled)
+    }
+
+    suspend fun setAllowedPeekPackages(packages: Set<String>) {
+        appContext.lumiSensoryDataStore.edit { prefs ->
+            prefs[KEY_PEEK_ALLOWED_PACKAGES] = packages
+        }
+        PeekPreferencesCache.writeAllowedPackages(appContext, packages)
     }
 
     suspend fun setLastCelebratedStage(stageNumber: Int) {
@@ -276,6 +300,10 @@ class LocalPreferencesStore(context: Context) {
 
         // Autonomous mood-based charm pacing
         private val KEY_LAST_AUTO_CHARM_CHANGE_MILLIS = longPreferencesKey("last_auto_charm_change_millis")
+
+        // Out-of-app peek preferences (notification shade ON by default, allowed apps empty by default)
+        private val KEY_PEEK_NOTIFICATION_ENABLED = booleanPreferencesKey("peek_notification_enabled")
+        private val KEY_PEEK_ALLOWED_PACKAGES = stringSetPreferencesKey("peek_allowed_packages")
     }
 }
 
@@ -383,3 +411,113 @@ object AmbientSnapshotCache {
         )
     }
 }
+
+/**
+ * Synchronous lightweight cache for out-of-app AccessibilityService peek preferences,
+ * rate-limiting cooldowns, and daily caps (zero DataStore blocking in event callbacks).
+ */
+object PeekPreferencesCache {
+    private const val PREFS_NAME = "lumi_peek_prefs"
+    private const val KEY_NOTIFICATION_PEEK_ENABLED = "notification_peek_enabled"
+    private const val KEY_ALLOWED_PACKAGES = "allowed_packages"
+    private const val KEY_HAPTICS_ENABLED = "haptics_enabled"
+    private const val KEY_LAST_APP_PEEK_MS = "last_app_peek_ms"
+    private const val KEY_APP_PEEK_COOLDOWN_MS = "app_peek_cooldown_ms"
+    private const val KEY_SHADE_PEEK_DATE = "shade_peek_date"
+    private const val KEY_SHADE_PEEKS_TODAY = "shade_peeks_today"
+    private const val KEY_LAST_SHADE_PEEK_MS = "last_shade_peek_ms"
+
+    private const val DEFAULT_APP_COOLDOWN_MS = 25L * 60L * 1000L // 25 min default within 20-40 min band
+
+    fun isNotificationPeekEnabled(context: Context): Boolean =
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_NOTIFICATION_PEEK_ENABLED, true)
+
+    fun writeNotificationPeekEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_NOTIFICATION_PEEK_ENABLED, enabled)
+            .apply()
+    }
+
+    fun isHapticsEnabled(context: Context): Boolean =
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_HAPTICS_ENABLED, true)
+
+    fun writeHapticsEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_HAPTICS_ENABLED, enabled)
+            .apply()
+    }
+
+    fun readAllowedPackages(context: Context): Set<String> =
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getStringSet(KEY_ALLOWED_PACKAGES, emptySet())
+            ?.toSet()
+            ?: emptySet()
+
+    fun writeAllowedPackages(context: Context, packages: Set<String>) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putStringSet(KEY_ALLOWED_PACKAGES, packages.toSet())
+            .apply()
+    }
+
+    fun canTriggerAppPeek(context: Context, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val lastMs = prefs.getLong(KEY_LAST_APP_PEEK_MS, 0L)
+        if (lastMs <= 0L) return true
+        val cooldown = prefs.getLong(KEY_APP_PEEK_COOLDOWN_MS, DEFAULT_APP_COOLDOWN_MS)
+            .coerceIn(20L * 60L * 1000L, 40L * 60L * 1000L)
+        return (nowMs - lastMs) >= cooldown
+    }
+
+    fun recordAppPeekTriggered(
+        context: Context,
+        nextCooldownMs: Long,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putLong(KEY_LAST_APP_PEEK_MS, nowMs)
+            .putLong(KEY_APP_PEEK_COOLDOWN_MS, nextCooldownMs.coerceIn(20L * 60L * 1000L, 40L * 60L * 1000L))
+            .apply()
+    }
+
+    fun canTriggerShadePeekToday(
+        context: Context,
+        maxPerDay: Int = 2,
+        minGapMs: Long = 35L * 60L * 1000L,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMs))
+        val storedDay = prefs.getString(KEY_SHADE_PEEK_DATE, "")
+        val countToday = if (storedDay == today) prefs.getInt(KEY_SHADE_PEEKS_TODAY, 0) else 0
+        if (countToday >= maxPerDay) return false
+        val lastMs = prefs.getLong(KEY_LAST_SHADE_PEEK_MS, 0L)
+        if (lastMs > 0L && (nowMs - lastMs) < minGapMs) return false
+        return true
+    }
+
+    fun recordShadePeekTriggered(context: Context, nowMs: Long = System.currentTimeMillis()) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMs))
+        val sameDay = prefs.getString(KEY_SHADE_PEEK_DATE, "") == today
+        val nextCount = (if (sameDay) prefs.getInt(KEY_SHADE_PEEKS_TODAY, 0) else 0) + 1
+        prefs.edit()
+            .putString(KEY_SHADE_PEEK_DATE, today)
+            .putInt(KEY_SHADE_PEEKS_TODAY, nextCount)
+            .putLong(KEY_LAST_SHADE_PEEK_MS, nowMs)
+            .apply()
+    }
+}
+

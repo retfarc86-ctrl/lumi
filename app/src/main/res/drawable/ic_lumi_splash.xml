@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="288dp"
+    android:height="288dp"
+    android:viewportWidth="288"
+    android:viewportHeight="288">
+
+    <!--
+      Android 12+ SplashScreen masks the 288dp canvas to a 192dp central circle (radius 96dp).
+      Keep the outermost halo gradient finishing cleanly at 0 alpha at radius 72dp (24dp inside
+      the circular mask boundary) so no clipped circle edge can ever appear.
+    -->
+    <path android:pathData="M144,144m-72,0a72,72 0,1 1,144 0a72,72 0,1 1,-144 0">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="144"
+                android:centerY="144"
+                android:gradientRadius="72"
+                android:type="radial">
+                <item
+                    android:color="#4D8CCBFF"
+                    android:offset="0.22" />
+                <item
+                    android:color="#246EB9FF"
+                    android:offset="0.54" />
+                <item
+                    android:color="#086EB9FF"
+                    android:offset="0.80" />
+                <item
+                    android:color="#006EB9FF"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Soft inner mist halo (radius 48dp) -->
+    <path android:pathData="M144,144m-48,0a48,48 0,1 1,96 0a48,48 0,1 1,-96 0">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="144"
+                android:centerY="144"
+                android:gradientRadius="48"
+                android:type="radial">
+                <item
+                    android:color="#6BC6E8FF"
+                    android:offset="0.45" />
+                <item
+                    android:color="#1A9BD2FF"
+                    android:offset="0.78" />
+                <item
+                    android:color="#009BD2FF"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Luminous translucent Lumi orb (radius 30dp) -->
+    <path android:pathData="M144,144m-30,0a30,30 0,1 1,60 0a30,30 0,1 1,-60 0">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="139"
+                android:centerY="137"
+                android:gradientRadius="36"
+                android:type="radial">
+                <item
+                    android:color="#FFFFFFFF"
+                    android:offset="0.0" />
+                <item
+                    android:color="#F4E6F5FF"
+                    android:offset="0.52" />
+                <item
+                    android:color="#E8ADDCFF"
+                    android:offset="0.84" />
+                <item
+                    android:color="#DC7EC2FF"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Subtle inner bottom light reflection -->
+    <path android:pathData="M144,156.5m-15,0a15,10.5 0,1 1,30 0a15,10.5 0,1 1,-30 0">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="144"
+                android:centerY="156.5"
+                android:gradientRadius="15"
+                android:type="radial">
+                <item
+                    android:color="#4AFFFFFF"
+                    android:offset="0.0" />
+                <item
+                    android:color="#00FFFFFF"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Quiet dark-indigo pill eyes -->
+    <path
+        android:fillColor="#FF152542"
+        android:pathData="M133.5,137.8C135.54,137.8 137.2,139.46 137.2,141.5L137.2,146.9C137.2,148.94 135.54,150.6 133.5,150.6C131.46,150.6 129.8,148.94 129.8,146.9L129.8,141.5C129.8,139.46 131.46,137.8 133.5,137.8Z" />
+    <path
+        android:fillColor="#FF152542"
+        android:pathData="M154.5,137.8C156.54,137.8 158.2,139.46 158.2,141.5L158.2,146.9C158.2,148.94 156.54,150.6 154.5,150.6C152.46,150.6 150.8,148.94 150.8,146.9L150.8,141.5C150.8,139.46 152.46,137.8 154.5,137.8Z" />
+
+    <!-- Starlight eye glints -->
+    <path
+        android:fillColor="#E6FFFFFF"
+        android:pathData="M132.3,140.9m-1.45,0a1.45,1.45 0,1 1,2.9 0a1.45,1.45 0,1 1,-2.9 0" />
+    <path
+        android:fillColor="#E6FFFFFF"
+        android:pathData="M153.3,140.9m-1.45,0a1.45,1.45 0,1 1,2.9 0a1.45,1.45 0,1 1,-2.9 0" />
+</vector>
