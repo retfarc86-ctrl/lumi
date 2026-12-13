@@ -135,6 +135,50 @@
         "message",
         "createdAt"
       ]
+    },
+    "KeepsakeEntry": {
+      "title": "KeepsakeEntry",
+      "description": "A silent luminous keepsake fragment left behind by Lumi and gathered into the user's shelf.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID matching request.auth.uid."
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "DAWN_DEW",
+            "NOON_PRISM",
+            "DUSK_PETAL",
+            "MIDNIGHT_STAR",
+            "CHARGE_AMBER",
+            "LAMP_EMBER",
+            "SEASON_CRYSTAL"
+          ],
+          "description": "Procedural visual archetype of the collected light fragment."
+        },
+        "seed": {
+          "type": "integer",
+          "description": "Deterministic visual variation seed (0 to 999999) controlling tilt, scale, motes, and subtle hue."
+        },
+        "tonePitchIndex": {
+          "type": "integer",
+          "description": "Pentatonic bell pitch index (0 to 7) played softly when the fragment is tapped."
+        },
+        "collectedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() when collected; immutable and used for month-locked seasonal appearance."
+        }
+      },
+      "required": [
+        "userId",
+        "kind",
+        "seed",
+        "tonePitchIndex",
+        "collectedAt"
+      ]
     }
   },
   "firestore": {
@@ -149,6 +193,12 @@
         "$ref": "#/entities/MemoryEntry"
       },
       "description": "Stores each user's chronological memory log entries for Lumi."
+    },
+    "/users/{userId}/keepsakes/{keepsakeId}": {
+      "schema": {
+        "$ref": "#/entities/KeepsakeEntry"
+      },
+      "description": "Stores each user's collected silent keepsake light fragments."
     }
   }
 }

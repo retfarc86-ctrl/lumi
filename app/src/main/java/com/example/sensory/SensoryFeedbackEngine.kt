@@ -77,6 +77,7 @@ class SensoryFeedbackEngine(context: Context) {
 
     private var lastSoundMs: Long = 0L
     private var lastPurrHapticMs: Long = 0L
+    private var lastKeepsakeToneMs: Long = 0L
 
     private val vibrator: Vibrator? by lazy {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -260,6 +261,35 @@ class SensoryFeedbackEngine(context: Context) {
         scope.launch {
             runCatching {
                 val pcm = synthesizeCue(cue)
+                playPcmBuffer(pcm)
+            }
+        }
+    }
+
+    /**
+     * Plays a delicate, crystalline pentatonic windchime tone unique to a keepsake fragment.
+     * Supports rapid gentle tapping across the wordless shelf with a short 55ms debounce.
+     */
+    fun playKeepsakeTone(pitchIndex: Int) {
+        if (!soundEnabled) return
+        val now = System.currentTimeMillis()
+        if (now - lastKeepsakeToneMs < 55L) return
+        lastKeepsakeToneMs = now
+
+        val safeIdx = pitchIndex.coerceIn(0, KEEPSAKE_BELL_FREQS.lastIndex)
+        val baseHz = KEEPSAKE_BELL_FREQS[safeIdx]
+        val shimmerHz = baseHz * 1.5 // gentle fifth shimmer overtone
+
+        scope.launch {
+            runCatching {
+                val pcm = renderSequence(
+                    notes = listOf(
+                        ToneNote(freqHz = baseHz, startMs = 0, durationMs = 520, gain = 0.16),
+                        ToneNote(freqHz = shimmerHz, startMs = 28, durationMs = 420, gain = 0.055)
+                    ),
+                    totalMs = 560,
+                    decayRate = 5.2
+                )
                 playPcmBuffer(pcm)
             }
         }
@@ -561,5 +591,15 @@ class SensoryFeedbackEngine(context: Context) {
 
     companion object {
         private const val SAMPLE_RATE = 44_100
+        private val KEEPSAKE_BELL_FREQS = doubleArrayOf(
+            523.25,  // C5
+            587.33,  // D5
+            659.25,  // E5
+            783.99,  // G5
+            880.00,  // A5
+            1046.50, // C6
+            1174.66, // D6
+            1318.51  // E6
+        )
     }
 }

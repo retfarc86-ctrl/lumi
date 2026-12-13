@@ -315,6 +315,21 @@ enum class SanctuaryMode {
     MEMORIES
 }
 
+enum class HabitatActivity {
+    WANDER_DRIFT,
+    CHASE_MOTE,
+    CORNER_REST,
+    CURIOUS_INSPECT,
+    CHARGING_SIP,
+    LAMP_COMPANION
+}
+
+enum class TerrariumSheet {
+    NONE,
+    KEEPSAKE_SHELF,
+    SETTINGS
+}
+
 enum class CompanionMood(@StringRes val labelRes: Int) {
     BLISSFUL(R.string.mood_blissful),
     HAPPY(R.string.mood_happy),
@@ -676,6 +691,201 @@ data class MemoryEntry(
     @ServerTimestamp val createdAt: Timestamp? = null
 ) {
     fun resolvedCategory(): MemoryCategory = MemoryCategory.fromRaw(category)
+}
+
+enum class KeepsakeKind {
+    DAWN_DEW,
+    NOON_PRISM,
+    DUSK_PETAL,
+    MIDNIGHT_STAR,
+    CHARGE_AMBER,
+    LAMP_EMBER,
+    SEASON_CRYSTAL;
+
+    companion object {
+        fun fromRaw(raw: String): KeepsakeKind =
+            entries.firstOrNull { it.name == raw.uppercase() } ?: DAWN_DEW
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class KeepsakeEntry(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val kind: String = KeepsakeKind.DAWN_DEW.name,
+    val seed: Long = 0L,
+    val tonePitchIndex: Long = 0L,
+    @ServerTimestamp val collectedAt: Timestamp? = null
+) {
+    fun resolvedKind(): KeepsakeKind = KeepsakeKind.fromRaw(kind)
+
+    fun resolvedCollectedMillis(fallbackMillis: Long): Long =
+        collectedAt?.toDate()?.time ?: fallbackMillis
+}
+
+data class GroundKeepsakeDrop(
+    val kind: KeepsakeKind,
+    val seed: Long,
+    val tonePitchIndex: Long,
+    val normX: Float,
+    val droppedAtMillis: Long
+)
+
+data class RhythmExposureProfile(
+    val morningWeight: Float = 0.25f,
+    val dayWeight: Float = 0.25f,
+    val duskWeight: Float = 0.25f,
+    val nightWeight: Float = 0.25f,
+    val lampMinutes: Float = 0f,
+    val sessionCount: Int = 0
+)
+
+data class LivingTintProfile(
+    val bodyCore: Color,
+    val bodyEdge: Color,
+    val haloGlow: Color,
+    val cheekBlush: Color,
+    val dyeStrength: Float = 0f
+)
+
+data class LivingHabitProfile(
+    val inspectDelayScale: Float = 1f,
+    val approachProximityScale: Float = 1f,
+    val chaseMoteBias: Float = 1f,
+    val cornerRestBias: Float = 1f,
+    val affectionateBias: Float = 1f
+)
+
+private fun blendTintColor(base: Color, target: Color, fraction: Float): Color {
+    val t = fraction.coerceIn(0f, 1f)
+    return Color(
+        red = base.red + (target.red - base.red) * t,
+        green = base.green + (target.green - base.green) * t,
+        blue = base.blue + (target.blue - base.blue) * t,
+        alpha = base.alpha + (target.alpha - base.alpha) * t
+    )
+}
+
+/**
+ * Computes Lumi's gradual living tint from base aura + multi-week circadian rhythm,
+ * lamp time, and quiet personality leanings. Strictly capped at <= 28% shift so Lumi's
+ * base color always feels natural and subtly refracted rather than sharply overwritten.
+ */
+fun computeLivingTint(
+    profile: CompanionProfile,
+    exposure: RhythmExposureProfile,
+    nowMillis: Long = System.currentTimeMillis()
+): LivingTintProfile {
+    val base = profile.resolvedAura()
+    val wSum = (exposure.morningWeight + exposure.dayWeight + exposure.duskWeight + exposure.nightWeight)
+        .coerceAtLeast(0.001f)
+    val wMorning = (exposure.morningWeight / wSum).coerceIn(0f, 1f)
+    val wDay = (exposure.dayWeight / wSum).coerceIn(0f, 1f)
+    val wDusk = (exposure.duskWeight / wSum).coerceIn(0f, 1f)
+    val wNight = (exposure.nightWeight / wSum).coerceIn(0f, 1f)
+
+    // Weighted circadian light color targets
+    val morningCore = Color(0xFF7AD9FF)
+    val dayCore = Color(0xFF4CC6FF)
+    val duskCore = Color(0xFFFFA58A)
+    val nightCore = Color(0xFF7B84FF)
+
+    val morningEdge = Color(0xFFD6F4FF)
+    val dayEdge = Color(0xFFC4ECFF)
+    val duskEdge = Color(0xFFFFD8C4)
+    val nightEdge = Color(0xFFC7CCFF)
+
+    val morningHalo = Color(0xFF9EE8FF)
+    val dayHalo = Color(0xFF7CD9FF)
+    val duskHalo = Color(0xFFFFBD9E)
+    val nightHalo = Color(0xFF9DA5FF)
+
+    var targetCore = Color(
+        red = morningCore.red * wMorning + dayCore.red * wDay + duskCore.red * wDusk + nightCore.red * wNight,
+        green = morningCore.green * wMorning + dayCore.green * wDay + duskCore.green * wDusk + nightCore.green * wNight,
+        blue = morningCore.blue * wMorning + dayCore.blue * wDay + duskCore.blue * wDusk + nightCore.blue * wNight,
+        alpha = 1f
+    )
+    var targetEdge = Color(
+        red = morningEdge.red * wMorning + dayEdge.red * wDay + duskEdge.red * wDusk + nightEdge.red * wNight,
+        green = morningEdge.green * wMorning + dayEdge.green * wDay + duskEdge.green * wDusk + nightEdge.green * wNight,
+        blue = morningEdge.blue * wMorning + dayEdge.blue * wDay + duskEdge.blue * wDusk + nightEdge.blue * wNight,
+        alpha = 1f
+    )
+    var targetHalo = Color(
+        red = morningHalo.red * wMorning + dayHalo.red * wDay + duskHalo.red * wDusk + nightHalo.red * wNight,
+        green = morningHalo.green * wMorning + dayHalo.green * wDay + duskHalo.green * wDusk + nightHalo.green * wNight,
+        blue = morningHalo.blue * wMorning + dayHalo.blue * wDay + duskHalo.blue * wDusk + nightHalo.blue * wNight,
+        alpha = 1f
+    )
+
+    // Soft candle-amber warmth if user often rests together with Lamp mode
+    val lampWarmth = (exposure.lampMinutes / 65f).coerceIn(0f, 0.45f)
+    if (lampWarmth > 0.01f) {
+        targetCore = blendTintColor(targetCore, Color(0xFFFFBE82), lampWarmth)
+        targetEdge = blendTintColor(targetEdge, Color(0xFFFFE5BE), lampWarmth)
+        targetHalo = blendTintColor(targetHalo, Color(0xFFFFCF96), lampWarmth)
+    }
+
+    // Subtle personality refraction
+    val affectionBoost = ((profile.affectionTrait - 20L).coerceAtLeast(0L) / 80f).coerceIn(0f, 1f)
+    val calmBoost = ((profile.calmTrait - 20L).coerceAtLeast(0L) / 80f).coerceIn(0f, 1f)
+    val targetCheek = blendTintColor(
+        base.cheekBlush,
+        Color(0xFFFF88AC),
+        (affectionBoost * 0.45f + wDusk * 0.25f).coerceIn(0f, 0.55f)
+    )
+    if (calmBoost > 0.05f) {
+        targetHalo = blendTintColor(targetHalo, Color(0xFFBAC6FF), calmBoost * 0.22f)
+    }
+
+    // Maturity ramps smoothly across days, sessions, and care interactions, capped strictly at 28%
+    val daysFactor = ((profile.daysTogether(nowMillis) - 1) / 21f).coerceIn(0f, 1f)
+    val sessionFactor = (exposure.sessionCount / 24f).coerceIn(0f, 1f)
+    val interactionFactor = ((profile.petCount + profile.feedCount + profile.playCount) / 40f).coerceIn(0f, 1f)
+    val lampFactor = (exposure.lampMinutes / 40f).coerceIn(0f, 1f)
+    val maturity = (daysFactor * 0.35f + sessionFactor * 0.35f + interactionFactor * 0.18f + lampFactor * 0.12f)
+        .coerceIn(0f, 1f)
+    val dyeStrength = (0.04f + maturity * 0.24f).coerceIn(0f, 0.28f)
+
+    return LivingTintProfile(
+        bodyCore = blendTintColor(base.bodyCore, targetCore, dyeStrength),
+        bodyEdge = blendTintColor(base.bodyEdge, targetEdge, dyeStrength * 0.92f),
+        haloGlow = blendTintColor(base.haloGlow, targetHalo, dyeStrength * 1.05f),
+        cheekBlush = blendTintColor(base.cheekBlush, targetCheek, dyeStrength),
+        dyeStrength = dyeStrength
+    )
+}
+
+/**
+ * Computes Lumi's gradual behavioral habits (approach distance, inspection pause,
+ * mote chasing vs quiet corner resting) from lived rhythm and traits.
+ */
+fun computeLivingHabits(
+    profile: CompanionProfile,
+    exposure: RhythmExposureProfile
+): LivingHabitProfile {
+    val affection = ((profile.affectionTrait - 20L).coerceAtLeast(0L) / 80f).coerceIn(0f, 1f)
+    val curiosity = ((profile.curiosityTrait - 20L).coerceAtLeast(0L) / 80f).coerceIn(0f, 1f)
+    val calm = ((profile.calmTrait - 20L).coerceAtLeast(0L) / 80f).coerceIn(0f, 1f)
+    val nightAndLamp = ((exposure.nightWeight - 0.25f).coerceAtLeast(0f) * 1.4f +
+        (exposure.lampMinutes / 90f).coerceIn(0f, 0.5f)).coerceIn(0f, 1f)
+
+    // Higher affection => shorter shy hesitation and closer approach; higher calm => lingering gaze
+    val inspectDelayScale = (1.06f - affection * 0.32f + calm * 0.14f).coerceIn(0.72f, 1.24f)
+    val approachProximityScale = (1.08f - affection * 0.34f + calm * 0.08f).coerceIn(0.70f, 1.18f)
+    val chaseMoteBias = (0.94f + curiosity * 0.44f - nightAndLamp * 0.16f).coerceIn(0.76f, 1.42f)
+    val cornerRestBias = (0.92f + calm * 0.28f + nightAndLamp * 0.24f - curiosity * 0.12f).coerceIn(0.78f, 1.44f)
+    val affectionateBias = (0.95f + affection * 0.42f).coerceIn(0.85f, 1.40f)
+
+    return LivingHabitProfile(
+        inspectDelayScale = inspectDelayScale,
+        approachProximityScale = approachProximityScale,
+        chaseMoteBias = chaseMoteBias,
+        cornerRestBias = cornerRestBias,
+        affectionateBias = affectionateBias
+    )
 }
 
 sealed interface UiState<out T> {

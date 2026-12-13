@@ -1,8 +1,8 @@
 package com.example.ui.creature
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -20,14 +20,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.AuraColor
 import com.example.data.BreathingGuideUiState
@@ -36,9 +39,13 @@ import com.example.data.CompanionMood
 import com.example.data.CompanionRhythmTab
 import com.example.data.FocusTimerUiState
 import com.example.data.GestureTriggerEvent
+import com.example.data.GroundKeepsakeDrop
 import com.example.data.GrowthStage
+import com.example.data.HabitatActivity
 import com.example.data.InkDissolvePulse
 import com.example.data.LightCharm
+import com.example.data.LivingHabitProfile
+import com.example.data.LivingTintProfile
 import com.example.data.LumiGesture
 import com.example.data.LumiMindUiState
 import com.example.data.LumiThought
@@ -114,9 +121,24 @@ fun LivingCreatureCanvas(
     rhythmTab: CompanionRhythmTab = CompanionRhythmTab.CLOCK,
     inkDissolvePulse: InkDissolvePulse? = null,
     focusTimerState: FocusTimerUiState = FocusTimerUiState(),
-    breathingState: BreathingGuideUiState = BreathingGuideUiState()
+    breathingState: BreathingGuideUiState = BreathingGuideUiState(),
+    lampActive: Boolean = false,
+    startupAbsenceMinutes: Long = 0L,
+    fullness: Int = 80,
+    onCanvasInteracted: () -> Unit = {},
+    groundKeepsake: GroundKeepsakeDrop? = null,
+    onCollectKeepsake: (GroundKeepsakeDrop) -> Unit = {},
+    livingTint: LivingTintProfile? = null,
+    livingHabits: LivingHabitProfile = LivingHabitProfile()
 ) {
     val haptic = LocalHapticFeedback.current
+    val densityObj = LocalDensity.current
+    val holdChargeSlopPx = with(densityObj) { 24.dp.toPx() }
+    val bodyTapSlopPx = with(densityObj) { 14.dp.toPx() }
+    val keepsakeHitRadiusPx = with(densityObj) { 48.dp.toPx() }
+    val keepsakeFloorOffsetPx = with(densityObj) { 14.dp.toPx() }
+    val keepsakeTapSlopPx = with(densityObj) { 36.dp.toPx() }
+    val dotTargetInsetPx = with(densityObj) { 38.dp.toPx() }
     val canvasCd = stringResource(R.string.cd_lumi_canvas)
 
     val latestMode by rememberUpdatedState(activeMode)
@@ -140,12 +162,20 @@ fun LivingCreatureCanvas(
     val latestRhythmTab by rememberUpdatedState(rhythmTab)
     val latestFocusState by rememberUpdatedState(focusTimerState)
     val latestBreathingState by rememberUpdatedState(breathingState)
+    val latestLampActive by rememberUpdatedState(lampActive)
+    val latestStartupAbsence by rememberUpdatedState(startupAbsenceMinutes)
+    val latestFullness by rememberUpdatedState(fullness)
     val latestOnPet by rememberUpdatedState(onPetCompleted)
     val latestOnWake by rememberUpdatedState(onWakeFromNap)
     val latestOnTreatConsumed by rememberUpdatedState(onTreatConsumed)
     val latestOnPlayAction by rememberUpdatedState(onPlayAction)
     val latestOnThoughtBubbleTapped by rememberUpdatedState(onThoughtBubbleTapped)
     val latestOnDoubleTapGesture by rememberUpdatedState(onDoubleTapGesture)
+    val latestOnCanvasInteracted by rememberUpdatedState(onCanvasInteracted)
+    val latestGroundKeepsake by rememberUpdatedState(groundKeepsake)
+    val latestOnCollectKeepsake by rememberUpdatedState(onCollectKeepsake)
+    val latestLivingTint by rememberUpdatedState(livingTint)
+    val latestLivingHabits by rememberUpdatedState(livingHabits)
 
     fun triggerHaptic(cue: HapticCue, fallback: HapticFeedbackType = HapticFeedbackType.TextHandleMove) {
         val engine = latestSensory
@@ -213,14 +243,24 @@ fun LivingCreatureCanvas(
     var reunionTimer by remember { mutableFloatStateOf(0f) }
     var carryingBody by remember { mutableStateOf(false) }
 
-    // Multi-tap tickle & omnidirectional stretch drag detection
+    // Multi-tap tickle, omnidirectional stretch drag, & forgiving open-space hold-to-charge treat
     var lastPokeMillis by remember { mutableLongStateOf(0L) }
     var pokeStreak by remember { mutableIntStateOf(0) }
     var petStrokeAccum by remember { mutableFloatStateOf(0f) }
     var activeFinger by remember { mutableStateOf<Offset?>(null) }
     var dragStartPos by remember { mutableStateOf<Offset?>(null) }
+    var stretchAnchor by remember { mutableStateOf<Offset?>(null) }
     var dragStartedOnBody by remember { mutableStateOf(false) }
+    var bodyHoldStartMs by remember { mutableLongStateOf(0L) }
+    var bodyHoldMoved by remember { mutableStateOf(false) }
+    var bodyHugTriggered by remember { mutableStateOf(false) }
+    var isDraggingLightTrail by remember { mutableStateOf(false) }
     var lastStretchHapticLevel by remember { mutableIntStateOf(0) }
+    val holdCharge = remember { HoldChargeState() }
+    val habitat = remember { TerrariumHabitatState() }
+    var habitatCozyCurl by remember { mutableStateOf(false) }
+    var habitatSleepyEyes by remember { mutableStateOf(false) }
+    var activePickupArc by remember { mutableStateOf<KeepsakePickupArcState?>(null) }
 
     // Autonomous behavior & inner mind deliberation timers
     var autoBehavior by remember { mutableStateOf(AutonomousBehavior.NONE) }
@@ -652,17 +692,57 @@ fun LivingCreatureCanvas(
 
                 val home = homeCenter()
                 val radius = creatureRadius()
-                val currentFloorY = canvasSize.height * (if (previewOnly) 0.78f else 0.68f)
+                val currentFloorY = canvasSize.height * (if (previewOnly) 0.78f else 0.73f)
                 if (posX == 0f && posY == 0f) {
-                    posX = home.x
-                    posY = home.y
-                    followX = home.x
-                    followY = home.y
+                    val startPt = if (previewOnly) {
+                        home
+                    } else {
+                        habitat.initializeForAbsence(
+                            absenceMinutes = latestStartupAbsence,
+                            timePhase = latestTimePhase,
+                            isCharging = latestDeviceState.isCharging,
+                            batteryPercent = latestDeviceState.batteryPercent,
+                            width = canvasSize.width.toFloat(),
+                            height = canvasSize.height.toFloat(),
+                            radius = radius,
+                            floorY = currentFloorY
+                        )
+                    }
+                    posX = startPt.x
+                    posY = startPt.y
+                    followX = startPt.x
+                    followY = startPt.y
                 }
 
-                // Update quiet night shooting stars, watercolor time wash & seasonal weather particles
+                // Advance open-space hold-to-charge treat ring smoothly at 60fps
+                if (holdCharge.active && !holdCharge.latched) {
+                    holdCharge.elapsedSec += dt
+                    if (holdCharge.elapsedSec >= HOLD_CHARGE_DURATION_SEC) {
+                        holdCharge.latched = true
+                        triggerHaptic(HapticCue.PURR_TICK)
+                        latestSensory?.playSound(SoundCue.CURIOUS_NOTE)
+                    }
+                }
+
+                // Advance motionless warm hug on Lumi's body
+                if (dragStartedOnBody && !bodyHoldMoved && !bodyHugTriggered && bodyHoldStartMs > 0L) {
+                    if (System.currentTimeMillis() - bodyHoldStartMs >= 520L) {
+                        bodyHugTriggered = true
+                        habitat.wakeFromRest()
+                        hugBlissTimer = 2.2f
+                        petHappyTimer = 2.0f
+                        spawnRipple(Offset(posX, posY), radius * 2.7f, latestAura.haloGlow, 0.62f)
+                        spawnRipple(Offset(posX, posY), radius * 1.9f, latestAura.cheekBlush, 0.52f)
+                        spawnSymbols(Offset(posX, posY), 10, latestAura.cheekBlush, ParticleShape.HEART, upwardDrift = 55f)
+                        triggerHaptic(HapticCue.HEARTBEAT, HapticFeedbackType.LongPress)
+                        latestSensory?.playSound(SoundCue.WARM_CHORD)
+                        if (!previewOnly) latestOnPet(true)
+                    }
+                }
+
+                // Update quiet night shooting stars, watercolor time wash (lamp-driven!) & seasonal weather
                 shootingStar.update(dt, latestIsNapping || latestTimePhase == TimeOfDayPhase.NIGHT)
-                watercolorWash.update(dt, isRhythmActive = latestIsDeskMode)
+                watercolorWash.update(dt, isRhythmActive = latestIsDeskMode || latestLampActive)
                 weatherState.update(
                     dt = dt,
                     weather = latestWeather,
@@ -679,7 +759,100 @@ fun LivingCreatureCanvas(
                     clockPeekBoost = (clockPeekBoost - dt * 0.55f).coerceAtLeast(0f)
                 }
 
-                // Autonomous life behavior scheduler (when idle in HOME mode)
+                // Advance curved keepsake pickup absorption arc
+                val runningArc = activePickupArc
+                if (runningArc != null) {
+                    val nextArc = runningArc.copy(elapsedSec = runningArc.elapsedSec + dt)
+                    activePickupArc = if (nextArc.isFinished) null else nextArc
+                }
+
+                // Compute left-side floor safe-zone position for any resting keepsake fragment
+                val currentGroundDropPos = latestGroundKeepsake?.let { drop ->
+                    Offset(
+                        x = canvasSize.width.toFloat() * drop.normX.coerceIn(0.14f, 0.34f),
+                        y = (currentFloorY + keepsakeFloorOffsetPx).coerceAtMost(canvasSize.height - keepsakeHitRadiusPx)
+                    )
+                }
+
+                // Update autonomous 6-state terrarium habitat
+                val habitatPose = if (!previewOnly) {
+                    habitat.update(
+                        dt = dt,
+                        timeSec = timeSec,
+                        width = canvasSize.width.toFloat(),
+                        height = canvasSize.height.toFloat(),
+                        radius = radius,
+                        floorY = currentFloorY,
+                        creaturePos = Offset(posX, posY),
+                        timePhase = latestTimePhase,
+                        isCharging = latestDeviceState.isCharging,
+                        batteryPercent = latestDeviceState.batteryPercent,
+                        lampActive = latestLampActive,
+                        calmTrait = latestCalm,
+                        curiosityTrait = latestCuriosity,
+                        userTouching = activeFinger != null || holdCharge.active,
+                        fingerPos = activeFinger,
+                        isDraggingLightTrail = isDraggingLightTrail,
+                        livingHabits = latestLivingHabits,
+                        groundKeepsakePos = currentGroundDropPos
+                    )
+                } else {
+                    null
+                }
+
+                habitatCozyCurl = habitatPose?.cozyCurl == true
+                habitatSleepyEyes = habitatPose?.sleepyEyes == true
+
+                habitatPose?.moteCaughtEvent?.let { caughtPt ->
+                    velY -= 190f
+                    squashX = 1.18f
+                    squashY = 0.84f
+                    excitedTimer = 0.9f
+                    spawnRipple(caughtPt, radius * 1.4f, latestAura.haloGlow, 0.36f)
+                    spawnSymbols(caughtPt, 5, latestAura.haloGlow, ParticleShape.SPARKLE)
+                }
+
+                habitatPose?.treatConsumedEvent?.let { placed ->
+                    val eaten = placed.treat
+                    eatingTreatKind = eaten
+                    eatingTimer = 1.8f
+                    triggerHaptic(HapticCue.TREAT_CRUNCH, HapticFeedbackType.LongPress)
+                    latestSensory?.playSound(
+                        if (eaten == TreatItem.WARM_MILK) SoundCue.WARM_CHORD else SoundCue.HAPPY_CHIME
+                    )
+                    squashX = 1.24f
+                    squashY = 0.80f
+                    velY -= 170f
+                    spawnRipple(Offset(posX, posY), radius * 2.0f, eaten.accentColor, 0.48f)
+                    spawnSymbols(Offset(posX, posY), 10, eaten.accentColor, ParticleShape.SPARKLE)
+                    latestOnTreatConsumed(eaten)
+                }
+
+                if (habitatPose?.emitLampWatercolor == true) {
+                    val (primaryInk, secondaryInk) = resolveTimeInkPigments(
+                        timePhase = latestTimePhase,
+                        isNapping = false,
+                        isFocusRunning = false,
+                        focusProgress = 0f,
+                        auraColor = latestAura
+                    )
+                    val lampAnchor = habitat.lampAnchorPosition(
+                        canvasSize.width.toFloat(),
+                        canvasSize.height.toFloat()
+                    )
+                    watercolorWash.emitInkDissolve(
+                        normX = (lampAnchor.x / canvasSize.width.toFloat() + (Random.nextFloat() - 0.5f) * 0.25f)
+                            .coerceIn(0.14f, 0.86f),
+                        normY = (lampAnchor.y / canvasSize.height.toFloat() - 0.16f + (Random.nextFloat() - 0.5f) * 0.18f)
+                            .coerceIn(0.16f, 0.68f),
+                        isMajor = true,
+                        isUserTap = false,
+                        primaryColor = primaryInk,
+                        secondaryColor = secondaryInk
+                    )
+                }
+
+                // Autonomous life behavior scheduler (micro-expressions layered over habitat state)
                 val busyWithInteraction = activeFinger != null ||
                     activeTreat != null ||
                     eatingTimer > 0f ||
@@ -687,6 +860,8 @@ fun LivingCreatureCanvas(
                     hugBlissTimer > 0f ||
                     tickleTimer > 0f ||
                     latestIsListeningVoice ||
+                    habitatCozyCurl ||
+                    habitat.placedTreat != null ||
                     latestMode == SanctuaryMode.PLAY
 
                 if (latestIsNapping) {
@@ -828,26 +1003,35 @@ fun LivingCreatureCanvas(
                     .coerceIn(-canvasSize.width * 0.28f, canvasSize.width * 0.28f)
                 val gravityDriftY = (dev.tiltY * radius * 0.42f * tiltScale)
                     .coerceIn(-canvasSize.height * 0.14f, canvasSize.height * 0.14f)
-                var targetX = home.x + gravityDriftX
-                var targetY = home.y + gravityDriftY + sin(timeSec * floatSpeed) * floatAmp
+                val baseAnchorX = habitatPose?.targetX ?: home.x
+                val baseAnchorY = habitatPose?.targetY ?: home.y
+                var targetX = baseAnchorX + gravityDriftX * (if (habitatCozyCurl) 0.28f else 0.72f)
+                var targetY = baseAnchorY + gravityDriftY * (if (habitatCozyCurl) 0.25f else 0.65f) +
+                    sin(timeSec * floatSpeed) * (if (habitatCozyCurl) floatAmp * 0.42f else floatAmp)
 
                 val finger = activeFinger
                 if (carryingBody && finger != null) {
-                    // Elastic mochi tether: Lumi follows ~62% toward your finger while staying softly anchored to home
-                    val dxHome = finger.x - home.x
-                    val dyHome = finger.y - home.y
-                    targetX = (home.x + dxHome * 0.62f).coerceIn(radius * 0.82f, canvasSize.width - radius * 0.82f)
-                    targetY = (home.y + dyHome * 0.62f).coerceIn(canvasSize.height * 0.16f, canvasSize.height * 0.72f)
+                    // Elastic mochi tether anchored wherever Lumi currently lives in the terrarium
+                    val anchor = stretchAnchor ?: Offset(baseAnchorX, baseAnchorY)
+                    val dxAnchor = finger.x - anchor.x
+                    val dyAnchor = finger.y - anchor.y
+                    targetX = (anchor.x + dxAnchor * 0.62f).coerceIn(radius * 0.82f, canvasSize.width - radius * 0.82f)
+                    targetY = (anchor.y + dyAnchor * 0.62f).coerceIn(canvasSize.height * 0.14f, canvasSize.height * 0.78f)
                     targetGazeX = ((finger.x - posX) / (radius * 1.35f)).coerceIn(-1f, 1f)
                     targetGazeY = ((finger.y - posY) / (radius * 1.35f)).coerceIn(-1f, 1f)
-                } else if (finger != null && latestMode != SanctuaryMode.PLAY) {
+                } else if (finger != null && dragStartedOnBody && latestMode != SanctuaryMode.PLAY) {
                     val affectionPull = (0.85f + ((latestAffection - 20L).coerceAtLeast(0L) / 160f)).coerceIn(0.85f, 1.25f)
-                    val dx = finger.x - home.x
-                    val dy = finger.y - home.y
-                    targetX = home.x + dx.coerceIn(-radius * affectionPull, radius * affectionPull)
-                    targetY = home.y + dy.coerceIn(-radius * 0.75f, radius * 0.75f)
-                    targetGazeX = (dx / (radius * 1.4f)).coerceIn(-1f, 1f)
-                    targetGazeY = (dy / (radius * 1.4f)).coerceIn(-1f, 1f)
+                    val anchor = stretchAnchor ?: Offset(baseAnchorX, baseAnchorY)
+                    val dx = finger.x - anchor.x
+                    val dy = finger.y - anchor.y
+                    targetX = anchor.x + dx.coerceIn(-radius * affectionPull, radius * affectionPull)
+                    targetY = anchor.y + dy.coerceIn(-radius * 0.75f, radius * 0.75f)
+                    targetGazeX = ((finger.x - posX) / (radius * 1.4f)).coerceIn(-1f, 1f)
+                    targetGazeY = ((finger.y - posY) / (radius * 1.4f)).coerceIn(-1f, 1f)
+                } else if (habitatPose?.gazeTarget != null && !latestIsListeningVoice) {
+                    val gPt = habitatPose.gazeTarget
+                    targetGazeX = ((gPt.x - posX) / (radius * 1.75f)).coerceIn(-0.92f, 0.92f)
+                    targetGazeY = ((gPt.y - posY) / (radius * 1.55f)).coerceIn(-0.85f, 0.75f)
                 } else if (latestMode == SanctuaryMode.PLAY && latestToy == PlayToy.LIGHT_BALL && lightBall.active) {
                     val chaseX = (lightBall.x - home.x).coerceIn(-canvasSize.width * 0.30f, canvasSize.width * 0.30f)
                     val chaseY = (lightBall.y - home.y).coerceIn(-canvasSize.height * 0.18f, canvasSize.height * 0.18f)
@@ -1070,9 +1254,10 @@ fun LivingCreatureCanvas(
                 val stiffness = when {
                     carryingBody -> 48f
                     latestMode == SanctuaryMode.PLAY && latestToy == PlayToy.FIREFLY_CHASE -> 28f
+                    habitatPose != null -> habitatPose.followSpeedStiffness
                     else -> 22f
                 }
-                val damping = if (carryingBody) 9.5f else 6.0f
+                val damping = if (carryingBody) 9.5f else 5.8f
                 velX += ((targetX - posX) * stiffness - velX * damping) * dt
                 velY += ((targetY - posY) * stiffness - velY * damping) * dt
                 posX += velX * dt
@@ -1090,14 +1275,15 @@ fun LivingCreatureCanvas(
                 parallaxX += (targetParallaxX - parallaxX) * (5.5f * dt).coerceAtMost(1f)
                 parallaxY += (targetParallaxY - parallaxY) * (5.5f * dt).coerceAtMost(1f)
 
-                // Natural asymmetric breathing curve (smooth inhale, slightly longer serene exhale)
-                val breathRate = if (latestIsNapping || autoBehavior == AutonomousBehavior.DOZING) 1.18f else 2.05f
-                val breathAmp = if (latestIsNapping || autoBehavior == AutonomousBehavior.DOZING) 0.044f else 0.025f
+                // Natural asymmetric breathing curve (slower & cozier when curled in corner or beside lamp)
+                val slowCalmBreath = latestIsNapping || autoBehavior == AutonomousBehavior.DOZING || habitatCozyCurl
+                val breathRate = if (slowCalmBreath) 1.15f else 2.05f
+                val breathAmp = if (slowCalmBreath) 0.044f else 0.025f
                 val breathWave = sin(timeSec * breathRate) + 0.24f * sin(timeSec * breathRate * 2f - 0.65f)
                 val breath = 1f + breathWave * breathAmp
                 val blinkMicroDip = blinkProgress * 0.024f
-                var desiredSX = breath + blinkMicroDip
-                var desiredSY = (2f - breath) - blinkMicroDip
+                var desiredSX = (if (habitatCozyCurl) breath + 0.06f else breath) + blinkMicroDip
+                var desiredSY = (if (habitatCozyCurl) (2f - breath) - 0.06f else (2f - breath)) - blinkMicroDip
 
                 when {
                     carryingBody -> {
@@ -1198,8 +1384,9 @@ fun LivingCreatureCanvas(
                 var targetPullFaceY = 0f
 
                 if (carryingBody && finger != null) {
-                    val pullDx = (finger.x - posX) + (finger.x - home.x) * 0.28f
-                    val pullDy = (finger.y - posY) + (finger.y - home.y) * 0.28f
+                    val anchor = stretchAnchor ?: home
+                    val pullDx = (finger.x - posX) + (finger.x - anchor.x) * 0.28f
+                    val pullDy = (finger.y - posY) + (finger.y - anchor.y) * 0.28f
                     val pullDist = hypot(pullDx, pullDy)
                     if (pullDist > 6f) {
                         val pullAngle = atan2(pullDy, pullDx)
@@ -1210,6 +1397,11 @@ fun LivingCreatureCanvas(
                         targetPullFaceX = cos(pullAngle) * faceShiftMag
                         targetPullFaceY = sin(pullAngle) * faceShiftMag
                     }
+                } else if (habitat.wakeStretchTimer > 0f) {
+                    val stretchPhase = sin(((1.35f - habitat.wakeStretchTimer) / 1.35f).coerceIn(0f, 1f) * PI.toFloat())
+                    val stretchMag = stretchPhase * 0.28f
+                    targetE1 = stretchMag * cos(PI.toFloat())
+                    targetE2 = 0f
                 } else if (autoBehavior == AutonomousBehavior.STRETCH && autoBehaviorTimer > 0f) {
                     val stretchPhase = sin(((1.45f - autoBehaviorTimer) / 1.45f).coerceIn(0f, 1f) * PI.toFloat())
                     val stretchMag = stretchPhase * 0.30f
@@ -1284,6 +1476,7 @@ fun LivingCreatureCanvas(
                         9.5f
                     latestIsDeskMode && clockCuriosityTimer > 0f && !latestIsNapping ->
                         (if (clockCuriosityX >= 0.5f) 1f else -1f) * (6.5f + 5.5f * clockPeekBoost)
+                    habitatPose != null && habitatPose.extraTiltDeg != 0f -> habitatPose.extraTiltDeg
                     else -> 0f
                 }
                 // Lead & Follow: eyes dart swiftly first, body tilt gently follows gaze
@@ -1297,7 +1490,7 @@ fun LivingCreatureCanvas(
 
                 // Expressive blink, double-blink, playful wink & drowsy half-lid droop
                 val targetDrowsy = when {
-                    latestIsNapping || autoBehavior == AutonomousBehavior.DOZING -> 0.55f
+                    latestIsNapping || autoBehavior == AutonomousBehavior.DOZING || habitatSleepyEyes -> 0.55f
                     autoBehavior == AutonomousBehavior.DROWSY_BOB -> 0.48f
                     latestTimePhase == TimeOfDayPhase.NIGHT && !busyWithInteraction -> 0.16f
                     else -> 0f
@@ -1572,7 +1765,7 @@ fun LivingCreatureCanvas(
         tickleTimer > 0f || petHappyTimer > 0f -> FaceExpression.HAPPY_PET
         carryingBody || surprisedTimer > 0f -> FaceExpression.SURPRISED
         excitedTimer > 0f || reunionTimer > 0f -> FaceExpression.EXCITED
-        latestIsNapping || autoBehavior == AutonomousBehavior.DOZING || latestMood == CompanionMood.SLEEPY || isLowBatteryNow -> FaceExpression.SLEEPY
+        latestIsNapping || autoBehavior == AutonomousBehavior.DOZING || habitatSleepyEyes || latestMood == CompanionMood.SLEEPY || isLowBatteryNow -> FaceExpression.SLEEPY
         else -> FaceExpression.IDLE
     }
 
@@ -1583,256 +1776,281 @@ fun LivingCreatureCanvas(
             .semantics { contentDescription = canvasCd }
             .onSizeChanged { canvasSize = it }
             .pointerInput(previewOnly) {
-                detectTapGestures(
-                    onLongPress = { pressOffset ->
-                        if (latestIsNapping) {
-                            latestOnWake()
-                            return@detectTapGestures
-                        }
-                        val dist = hypot(pressOffset.x - posX, pressOffset.y - posY)
-                        if (dist <= creatureRadius() * 1.45f) {
-                            hugBlissTimer = 2.2f
-                            petHappyTimer = 2.0f
-                            spawnRipple(Offset(posX, posY), creatureRadius() * 2.7f, latestAura.haloGlow, 0.62f)
-                            spawnRipple(Offset(posX, posY), creatureRadius() * 1.9f, latestAura.cheekBlush, 0.52f)
-                            spawnSymbols(Offset(posX, posY), 10, latestAura.cheekBlush, ParticleShape.HEART, upwardDrift = 55f)
-                            triggerHaptic(HapticCue.HEARTBEAT, HapticFeedbackType.LongPress)
-                            latestSensory?.playSound(SoundCue.WARM_CHORD)
-                            if (!previewOnly) latestOnPet(true)
-                        }
-                    },
-                    onTap = { tapOffset ->
-                        if (latestIsNapping) {
-                            latestOnWake()
-                            triggerHaptic(HapticCue.PURR_TICK)
-                            return@detectTapGestures
-                        }
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val downPos = down.position
+                    val downTimeMs = System.currentTimeMillis()
+                    if (!previewOnly) {
+                        latestOnCanvasInteracted()
+                    }
+                    if (latestIsNapping) {
+                        latestOnWake()
+                    }
 
-                        // Tapping Lumi's floating Thought Bubble gently senses a fresh thought
-                        val currentMind = latestMindState
-                        if (!previewOnly && !latestIsDeskMode && currentMind is LumiMindUiState.Active) {
-                            val bCenter = thoughtBubbleCenter(Offset(posX, posY), creatureRadius(), timeSec)
-                            if (hypot(tapOffset.x - bCenter.x, tapOffset.y - bCenter.y) <= creatureRadius() * 0.45f) {
-                                spawnSymbols(bCenter, 6, latestAura.haloGlow, ParticleShape.SPARKLE)
-                                triggerHaptic(HapticCue.PURR_TICK)
-                                latestSensory?.playSound(SoundCue.CURIOUS_NOTE)
-                                latestOnThoughtBubbleTapped()
-                                return@detectTapGestures
-                            }
-                        }
+                    val r = creatureRadius()
+                    val dropFloorY = canvasSize.height * (if (previewOnly) 0.78f else 0.73f)
+                    val pendingDrop = if (!previewOnly) latestGroundKeepsake else null
+                    val pendingDropPos = pendingDrop?.let { drop ->
+                        Offset(
+                            x = canvasSize.width.toFloat() * drop.normX.coerceIn(0.14f, 0.34f),
+                            y = (dropFloorY + keepsakeFloorOffsetPx).coerceAtMost(canvasSize.height - keepsakeHitRadiusPx)
+                        )
+                    }
+                    val startedOnKeepsake = pendingDrop != null && pendingDropPos != null &&
+                        hypot(downPos.x - pendingDropPos.x, downPos.y - pendingDropPos.y) <= maxOf(keepsakeHitRadiusPx, r * 0.45f)
 
-                        // Bubbles tap
-                        if (!previewOnly && latestMode == SanctuaryMode.PLAY && latestToy == PlayToy.BUBBLES) {
-                            val hitIndex = bubbles.indexOfFirst { b ->
-                                hypot(tapOffset.x - b.x, tapOffset.y - b.y) <= b.radius * 1.45f
+                    if (startedOnKeepsake && pendingDrop != null && pendingDropPos != null) {
+                        var tappedDrop = true
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                                ?: event.changes.firstOrNull()
+                                ?: break
+                            val dist = hypot(change.position.x - downPos.x, change.position.y - downPos.y)
+                            if (dist > keepsakeTapSlopPx) {
+                                tappedDrop = false
                             }
-                            if (hitIndex >= 0) {
-                                val popped = bubbles.removeAt(hitIndex)
-                                spawnRipple(Offset(popped.x, popped.y), popped.radius * 2.2f, popped.tint, 0.55f)
-                                spawnSymbols(Offset(popped.x, popped.y), 10, popped.tint, ParticleShape.SPARKLE)
-                                velY -= 165f
-                                squashX = 1.14f
-                                squashY = 0.87f
-                                excitedTimer = 1.0f
-                                targetGazeX = ((popped.x - posX) / (creatureRadius() * 1.5f)).coerceIn(-1f, 1f)
-                                targetGazeY = ((popped.y - posY) / (creatureRadius() * 1.5f)).coerceIn(-1f, 1f)
-                                triggerHaptic(HapticCue.POKE_BOUNCE)
-                                latestSensory?.playSound(SoundCue.BUBBLE_POP)
-                                bubblePopStreak++
-                                if (bubblePopStreak >= 2) {
-                                    bubblePopStreak = 0
-                                    latestOnPlayAction(PlayToy.BUBBLES)
+                            if (change.changedToUpIgnoreConsumed() || !change.pressed) {
+                                if (tappedDrop) {
+                                    change.consume()
+                                    val nowMs = System.currentTimeMillis()
+                                    activePickupArc = KeepsakePickupArcState(
+                                        kind = pendingDrop.kind,
+                                        seed = pendingDrop.seed,
+                                        collectedMillis = nowMs,
+                                        startPos = pendingDropPos
+                                    )
+                                    val glowCol = latestLivingTint?.haloGlow ?: latestAura.haloGlow
+                                    spawnRipple(pendingDropPos, 66f, glowCol, 0.48f)
+                                    spawnSymbols(pendingDropPos, 7, glowCol, ParticleShape.SPARKLE, upwardDrift = 52f)
+                                    targetGazeX = ((pendingDropPos.x - posX) / (r * 1.4f)).coerceIn(-1f, 1f)
+                                    targetGazeY = ((pendingDropPos.y - posY) / (r * 1.4f)).coerceIn(-1f, 1f)
+                                    if (habitat.activity != HabitatActivity.CORNER_REST &&
+                                        habitat.activity != HabitatActivity.LAMP_COMPANION
+                                    ) {
+                                        velY -= 115f
+                                        petHappyTimer = maxOf(petHappyTimer, 0.9f)
+                                    }
+                                    triggerHaptic(HapticCue.PURR_TICK)
+                                    latestSensory?.playKeepsakeTone(pendingDrop.tonePitchIndex.toInt())
+                                    latestOnCollectKeepsake(pendingDrop)
                                 }
-                                return@detectTapGestures
+                                break
                             }
                         }
-
-                        // Light ball toss
-                        if (!previewOnly && latestMode == SanctuaryMode.PLAY && latestToy == PlayToy.LIGHT_BALL) {
-                            lightBall.active = true
-                            lightBall.x = tapOffset.x
-                            lightBall.y = tapOffset.y.coerceIn(canvasSize.height * 0.18f, canvasSize.height * 0.68f)
-                            lightBall.vx = (posX - tapOffset.x).coerceIn(-360f, 360f) * 1.15f
-                            lightBall.vy = -340f
-                            excitedTimer = 1.0f
-                            spawnSymbols(tapOffset, 6, latestAura.haloGlow, ParticleShape.SPARKLE)
-                            triggerHaptic(HapticCue.PURR_TICK)
-                            latestSensory?.playSound(SoundCue.WATER_DROP)
-                            return@detectTapGestures
-                        }
-
-                        // Firefly dart target
-                        if (!previewOnly && latestMode == SanctuaryMode.PLAY && latestToy == PlayToy.FIREFLY_CHASE) {
-                            firefly.active = true
-                            firefly.targetX = tapOffset.x
-                            firefly.targetY = tapOffset.y
-                            excitedTimer = 1.2f
-                            spawnSymbols(tapOffset, 5, Color(0xFFFFC95C), ParticleShape.SPARKLE)
-                            triggerHaptic(HapticCue.PURR_TICK)
-                            latestSensory?.playSound(SoundCue.CURIOUS_NOTE)
-                            return@detectTapGestures
-                        }
-
-                        // Poke vs Double-Tap Unlocked Gesture vs rapid Tickle on Lumi
-                        val dist = hypot(tapOffset.x - posX, tapOffset.y - posY)
-                        if (dist <= creatureRadius() * 1.35f) {
-                            val now = System.currentTimeMillis()
-                            if (now - lastPokeMillis < 550L) {
-                                pokeStreak++
-                            } else {
-                                pokeStreak = 1
-                            }
-                            lastPokeMillis = now
-
-                            if (!previewOnly && latestMode == SanctuaryMode.HOME && pokeStreak == 2) {
-                                // Double-tap trick: perform an unlocked living gesture!
-                                latestOnDoubleTapGesture()
-                            } else if (pokeStreak >= 2) {
-                                // Rapid triple-tap tickled giggling motion!
-                                tickleTimer = 1.25f
-                                velY -= 210f
-                                velX += (if (pokeStreak % 2 == 0) 140f else -140f)
-                                spawnSymbols(tapOffset, 7, latestAura.cheekBlush, ParticleShape.NOTE)
-                                spawnSymbols(Offset(posX, posY - creatureRadius() * 0.6f), 4, latestAura.cheekBlush, ParticleShape.HEART)
-                                triggerHaptic(HapticCue.GIGGLE_BURST)
-                                latestSensory?.playSound(SoundCue.HAPPY_CHIME)
-                            } else {
-                                // Startled cute hop + bounce
-                                val sideDir = if (tapOffset.x >= posX) -1f else 1f
-                                velX += sideDir * 190f
-                                velY -= 230f
-                                squashX = 1.25f
-                                squashY = 0.77f
-                                surprisedTimer = 0.55f
-                                petHappyTimer = 1.1f
-                                spawnRipple(Offset(posX, posY), creatureRadius() * 1.75f, latestAura.haloGlow, 0.45f)
-                                spawnSymbols(tapOffset, 7, latestAura.cheekBlush, ParticleShape.HEART)
-                                triggerHaptic(HapticCue.POKE_BOUNCE)
-                                latestSensory?.playSound(SoundCue.WATER_DROP)
-                            }
-                        } else {
-                            // Tap open space -> Lumi glances & drifts curiously toward tap
-                            targetGazeX = ((tapOffset.x - posX) / (creatureRadius() * 1.6f)).coerceIn(-1f, 1f)
-                            targetGazeY = ((tapOffset.y - posY) / (creatureRadius() * 1.6f)).coerceIn(-1f, 1f)
-                            velX += ((tapOffset.x - posX) * 0.75f).coerceIn(-210f, 210f)
-                            velY += ((tapOffset.y - posY) * 0.55f).coerceIn(-150f, 150f)
-                            spawnRipple(tapOffset, 64f, latestAura.haloGlow, 0.42f)
-                            spawnSymbols(tapOffset, 4, latestAura.haloGlow, ParticleShape.SPARKLE)
-                            latestSensory?.playSound(SoundCue.CURIOUS_NOTE)
-                        }
+                        return@awaitEachGesture
                     }
-                )
-            }
-            .pointerInput(previewOnly) {
-                detectDragGestures(
-                    onDragStart = { startOffset ->
-                        if (latestIsNapping) {
-                            latestOnWake()
-                        }
-                        activeFinger = startOffset
-                        dragStartPos = startOffset
-                        dragStartedOnBody = hypot(startOffset.x - posX, startOffset.y - posY) <= creatureRadius() * 1.48f
+
+                    val startedOnBody = hypot(downPos.x - posX, downPos.y - posY) <= r * 1.48f
+                    var lastPos = downPos
+                    var movedBeyondBodySlop = false
+                    var draggingLightTrail = false
+
+                    if (startedOnBody) {
+                        habitat.wakeFromRest()
+                        activeFinger = downPos
+                        dragStartPos = downPos
+                        stretchAnchor = Offset(posX, posY)
+                        dragStartedOnBody = true
+                        bodyHoldStartMs = downTimeMs
+                        bodyHoldMoved = false
+                        bodyHugTriggered = false
                         petStrokeAccum = 0f
                         carryingBody = false
                         lastStretchHapticLevel = 0
-                    },
-                    onDragEnd = {
-                        if (carryingBody) {
-                            // Elastic directional recoil bounce along the exact pulled axis!
-                            strainVelE1 -= strainE1 * 7.8f
-                            strainVelE2 -= strainE2 * 7.8f
-                            carryingBody = false
-                            triggerHaptic(HapticCue.POKE_BOUNCE)
-                            latestSensory?.playSound(SoundCue.WATER_DROP)
-                            spawnRipple(Offset(posX, posY), creatureRadius() * 1.85f, latestAura.haloGlow, 0.45f)
-                            spawnSymbols(Offset(posX, posY), 5, latestAura.haloGlow, ParticleShape.SPARKLE)
+                    } else if (!previewOnly) {
+                        holdCharge.active = true
+                        holdCharge.startPos = downPos
+                        holdCharge.currentPos = downPos
+                        holdCharge.elapsedSec = 0f
+                        holdCharge.latched = false
+                    }
+
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                                ?: event.changes.firstOrNull()
+                                ?: break
+
+                            val pt = change.position
+                            val delta = pt - lastPos
+                            val distFromDown = hypot(pt.x - downPos.x, pt.y - downPos.y)
+                            lastPos = pt
+
+                            if (change.changedToUpIgnoreConsumed() || !change.pressed) {
+                                // Release handling
+                                if (startedOnBody) {
+                                    if (carryingBody) {
+                                        // Elastic directional recoil bounce along the exact pulled axis
+                                        strainVelE1 -= strainE1 * 7.8f
+                                        strainVelE2 -= strainE2 * 7.8f
+                                        carryingBody = false
+                                        triggerHaptic(HapticCue.POKE_BOUNCE)
+                                        latestSensory?.playSound(SoundCue.WATER_DROP)
+                                        spawnRipple(Offset(posX, posY), r * 1.85f, latestAura.haloGlow, 0.45f)
+                                        spawnSymbols(Offset(posX, posY), 5, latestAura.haloGlow, ParticleShape.SPARKLE)
+                                    } else if (!movedBeyondBodySlop && !bodyHugTriggered) {
+                                        // Single poke vs double-tap unlocked gesture vs rapid tickle
+                                        val now = System.currentTimeMillis()
+                                        pokeStreak = if (now - lastPokeMillis < 550L) pokeStreak + 1 else 1
+                                        lastPokeMillis = now
+                                        if (!previewOnly && pokeStreak == 2) {
+                                            latestOnDoubleTapGesture()
+                                        } else if (pokeStreak >= 2) {
+                                            tickleTimer = 1.25f
+                                            velY -= 210f
+                                            velX += (if (pokeStreak % 2 == 0) 140f else -140f)
+                                            spawnSymbols(pt, 7, latestAura.cheekBlush, ParticleShape.NOTE)
+                                            spawnSymbols(Offset(posX, posY - r * 0.6f), 4, latestAura.cheekBlush, ParticleShape.HEART)
+                                            triggerHaptic(HapticCue.GIGGLE_BURST)
+                                            latestSensory?.playSound(SoundCue.HAPPY_CHIME)
+                                        } else {
+                                            val sideDir = if (pt.x >= posX) -1f else 1f
+                                            velX += sideDir * 190f
+                                            velY -= 230f
+                                            squashX = 1.25f
+                                            squashY = 0.77f
+                                            surprisedTimer = 0.55f
+                                            petHappyTimer = 1.1f
+                                            spawnRipple(Offset(posX, posY), r * 1.75f, latestAura.haloGlow, 0.45f)
+                                            spawnSymbols(pt, 7, latestAura.cheekBlush, ParticleShape.HEART)
+                                            triggerHaptic(HapticCue.POKE_BOUNCE)
+                                            latestSensory?.playSound(SoundCue.WATER_DROP)
+                                        }
+                                    } else if (!previewOnly && petStrokeAccum > 140f) {
+                                        latestOnPet(false)
+                                    }
+                                } else if (!previewOnly) {
+                                    if (holdCharge.active && holdCharge.latched) {
+                                        // Latched 0.65s hold -> drop glowing treat gently into the terrarium!
+                                        val dropFloorY = canvasSize.height * 0.73f
+                                        val dropped = habitat.dropTreatAt(
+                                            pos = holdCharge.currentPos,
+                                            floorY = dropFloorY,
+                                            width = canvasSize.width.toFloat().coerceAtLeast(1f),
+                                            fullness = latestFullness,
+                                            curiosityTrait = latestCuriosity,
+                                            favoriteTreat = latestFavoriteTreat,
+                                            livingHabits = latestLivingHabits
+                                        )
+                                        spawnRipple(holdCharge.currentPos, 74f, dropped.treat.accentColor, 0.50f)
+                                        spawnSymbols(holdCharge.currentPos, 6, dropped.treat.accentColor, ParticleShape.SPARKLE)
+                                        triggerHaptic(HapticCue.PURR_TICK)
+                                        latestSensory?.playSound(SoundCue.WATER_DROP)
+                                    } else if (!draggingLightTrail && distFromDown <= holdChargeSlopPx) {
+                                        // Quick tap on open glass -> soft ripple & Lumi glances curiously
+                                        targetGazeX = ((pt.x - posX) / (r * 1.6f)).coerceIn(-1f, 1f)
+                                        targetGazeY = ((pt.y - posY) / (r * 1.6f)).coerceIn(-1f, 1f)
+                                        if (habitat.activity != HabitatActivity.CORNER_REST &&
+                                            habitat.activity != HabitatActivity.LAMP_COMPANION
+                                        ) {
+                                            velX += ((pt.x - posX) * 0.55f).coerceIn(-180f, 180f)
+                                            velY += ((pt.y - posY) * 0.42f).coerceIn(-130f, 130f)
+                                        }
+                                        spawnRipple(pt, 58f, latestAura.haloGlow, 0.36f)
+                                        spawnSymbols(pt, 3, latestAura.haloGlow, ParticleShape.SPARKLE)
+                                        latestSensory?.playSound(SoundCue.CURIOUS_NOTE)
+                                    }
+                                }
+                                break
+                            }
+
+                            // Pointer movement handling
+                            if (startedOnBody) {
+                                activeFinger = pt
+                                if (distFromDown > bodyTapSlopPx) {
+                                    movedBeyondBodySlop = true
+                                    bodyHoldMoved = true
+                                }
+
+                                if (movedBeyondBodySlop) {
+                                    change.consume()
+                                    val anchor = stretchAnchor ?: Offset(posX, posY)
+                                    val distFromAnchor = hypot(pt.x - anchor.x, pt.y - anchor.y)
+                                    val distFromBody = hypot(pt.x - posX, pt.y - posY)
+                                    val startPt = dragStartPos
+                                    val netPullFromStart = if (startPt != null) hypot(pt.x - startPt.x, pt.y - startPt.y) else 0f
+
+                                    // Pulling Lumi outward in ANY direction stretches it like soft mochi!
+                                    if (!carryingBody &&
+                                        (netPullFromStart > r * 0.85f || distFromAnchor > r * 1.30f)
+                                    ) {
+                                        carryingBody = true
+                                        lastStretchHapticLevel = 1
+                                        triggerHaptic(HapticCue.PURR_TICK)
+                                    }
+
+                                    if (carryingBody) {
+                                        val stretchLevel = when {
+                                            distFromAnchor > r * 2.25f -> 3
+                                            distFromAnchor > r * 1.70f -> 2
+                                            else -> 1
+                                        }
+                                        if (stretchLevel > lastStretchHapticLevel) {
+                                            lastStretchHapticLevel = stretchLevel
+                                            triggerHaptic(HapticCue.PURR_TICK)
+                                            spawnSymbols(pt, 2, latestAura.haloGlow, ParticleShape.SPARKLE)
+                                        }
+                                    } else if (distFromBody <= r * 1.45f) {
+                                        val strokeDist = hypot(delta.x, delta.y)
+                                        petStrokeAccum += strokeDist
+                                        petHappyTimer = 1.45f
+                                        squashX = 1.11f + sin(timeSec * 36f) * 0.025f
+                                        squashY = 0.90f - sin(timeSec * 36f) * 0.025f
+                                        if (strokeDist > 2f && Random.nextFloat() < 0.35f) {
+                                            spawnSymbols(pt, 2, latestAura.cheekBlush, ParticleShape.HEART)
+                                        }
+                                        if (strokeDist > 3f) {
+                                            triggerHaptic(HapticCue.PURR_TICK)
+                                        }
+                                        if (petStrokeAccum > 240f) {
+                                            latestSensory?.playSound(SoundCue.WATER_DROP)
+                                            spawnRipple(Offset(posX, posY), r * 1.95f, latestAura.cheekBlush, 0.45f)
+                                            if (!previewOnly) latestOnPet(false)
+                                            petStrokeAccum = 0f
+                                        }
+                                    }
+                                }
+                            } else if (!previewOnly) {
+                                if (holdCharge.active && !holdCharge.latched) {
+                                    holdCharge.currentPos = pt
+                                    // Forgiving 24dp touch slop: small jitter keeps charging; intentional drag becomes light trail!
+                                    if (distFromDown > holdChargeSlopPx) {
+                                        holdCharge.reset()
+                                        draggingLightTrail = true
+                                        isDraggingLightTrail = true
+                                        activeFinger = pt
+                                        habitat.addFingerTrailDot(pt, latestAura.haloGlow)
+                                    }
+                                } else if (holdCharge.active && holdCharge.latched) {
+                                    // Latched after 0.65s: stays ready until finger is lifted
+                                    holdCharge.currentPos = pt
+                                } else if (draggingLightTrail) {
+                                    change.consume()
+                                    activeFinger = pt
+                                    isDraggingLightTrail = true
+                                    if (hypot(delta.x, delta.y) > 3.5f) {
+                                        habitat.addFingerTrailDot(pt, latestAura.haloGlow)
+                                    }
+                                }
+                            }
                         }
-                        activeFinger = null
-                        dragStartPos = null
-                        dragStartedOnBody = false
-                        lastStretchHapticLevel = 0
-                        if (!previewOnly && petStrokeAccum > 140f) {
-                            latestOnPet(false)
-                        }
-                        petStrokeAccum = 0f
-                    },
-                    onDragCancel = {
+                    } finally {
                         carryingBody = false
                         activeFinger = null
                         dragStartPos = null
+                        stretchAnchor = null
                         dragStartedOnBody = false
+                        bodyHoldStartMs = 0L
+                        bodyHoldMoved = false
+                        bodyHugTriggered = false
+                        isDraggingLightTrail = false
                         lastStretchHapticLevel = 0
                         petStrokeAccum = 0f
-                    },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        val pt = change.position
-                        activeFinger = pt
-
-                        if (!previewOnly && latestMode == SanctuaryMode.PLAY && latestToy == PlayToy.LIGHT_BALL) {
-                            lightBall.active = true
-                            lightBall.x = pt.x
-                            lightBall.y = pt.y.coerceIn(canvasSize.height * 0.16f, canvasSize.height * 0.70f)
-                            lightBall.vx = dragAmount.x * 22f
-                            lightBall.vy = dragAmount.y * 22f
-                            return@detectDragGestures
-                        }
-
-                        if (!previewOnly && latestMode == SanctuaryMode.PLAY && latestToy == PlayToy.FIREFLY_CHASE) {
-                            firefly.active = true
-                            firefly.targetX = pt.x
-                            firefly.targetY = pt.y
-                            excitedTimer = 1.0f
-                            return@detectDragGestures
-                        }
-
-                        val distFromHome = hypot(pt.x - homeCenter().x, pt.y - homeCenter().y)
-                        val distFromBody = hypot(pt.x - posX, pt.y - posY)
-                        val startPt = dragStartPos
-                        val netPullFromStart = if (startPt != null) hypot(pt.x - startPt.x, pt.y - startPt.y) else 0f
-
-                        // Pulling Lumi outward in ANY direction (left, right, up, down, diagonal) stretches it like soft mochi!
-                        if (!carryingBody && dragStartedOnBody &&
-                            (netPullFromStart > creatureRadius() * 0.85f || distFromHome > creatureRadius() * 1.30f)
-                        ) {
-                            carryingBody = true
-                            lastStretchHapticLevel = 1
-                            triggerHaptic(HapticCue.PURR_TICK)
-                        }
-
-                        if (carryingBody) {
-                            val stretchLevel = when {
-                                distFromHome > creatureRadius() * 2.25f -> 3
-                                distFromHome > creatureRadius() * 1.70f -> 2
-                                else -> 1
-                            }
-                            if (stretchLevel > lastStretchHapticLevel) {
-                                lastStretchHapticLevel = stretchLevel
-                                triggerHaptic(HapticCue.PURR_TICK)
-                                spawnSymbols(pt, 2, latestAura.haloGlow, ParticleShape.SPARKLE)
-                            }
-                        } else if (distFromBody <= creatureRadius() * 1.45f) {
-                            val strokeDist = hypot(dragAmount.x, dragAmount.y)
-                            petStrokeAccum += strokeDist
-                            petHappyTimer = 1.45f
-                            // Subtle purring jelly squish
-                            squashX = 1.11f + sin(timeSec * 36f) * 0.025f
-                            squashY = 0.90f - sin(timeSec * 36f) * 0.025f
-                            if (Random.nextFloat() < 0.35f) {
-                                spawnSymbols(pt, 2, latestAura.cheekBlush, ParticleShape.HEART)
-                            }
-                            triggerHaptic(HapticCue.PURR_TICK)
-                            if (petStrokeAccum > 240f) {
-                                latestSensory?.playSound(SoundCue.WATER_DROP)
-                                spawnRipple(Offset(posX, posY), creatureRadius() * 1.95f, latestAura.cheekBlush, 0.45f)
-                                if (!previewOnly) latestOnPet(false)
-                                petStrokeAccum = 0f
-                            }
-                        } else if (Random.nextFloat() < 0.25f) {
-                            spawnSymbols(pt, 1, latestAura.haloGlow, ParticleShape.DOT)
-                        }
+                        holdCharge.reset()
                     }
-                )
+                }
             }
     ) {
         @Suppress("UNUSED_VARIABLE")
@@ -1841,7 +2059,7 @@ fun LivingCreatureCanvas(
         val center = if (posX == 0f && posY == 0f) Offset(size.width * 0.5f, size.height * 0.48f)
         else Offset(posX, posY)
         val radius = (size.minDimension * if (previewOnly) 0.26f else 0.225f).coerceIn(72f, 175f)
-        val floorY = size.height * (if (previewOnly) 0.78f else 0.68f)
+        val floorY = size.height * (if (previewOnly) 0.78f else 0.73f)
 
         drawPoeticCircadianSky(
             aura = auraColor,
@@ -1860,8 +2078,8 @@ fun LivingCreatureCanvas(
             washState = watercolorWash,
             timePhase = timePhase,
             isNapping = isNapping,
-            isFocusRunning = isDeskMode && rhythmTab == CompanionRhythmTab.FOCUS && focusTimerState.isRunning,
-            focusProgress = focusTimerState.progressFraction,
+            isFocusRunning = false,
+            focusProgress = 0f,
             auraColor = auraColor,
             timeSec = timeSec
         )
@@ -1877,25 +2095,23 @@ fun LivingCreatureCanvas(
             timeSec = timeSec
         )
 
-        if (!previewOnly && isDeskMode && rhythmTab == CompanionRhythmTab.FOCUS &&
-            (focusTimerState.isRunning || focusTimerState.progressFraction > 0f)
-        ) {
-            drawFocusCompanionRing(
-                center = center,
-                baseRadius = radius,
-                progress = focusTimerState.progressFraction,
-                isBreak = focusTimerState.preset.isBreak,
+        if (!previewOnly) {
+            drawChargingPortStream(
+                sparks = habitat.chargingSparks,
                 auraColor = auraColor,
+                isCharging = deviceState.isCharging,
                 timeSec = timeSec
             )
-        }
-
-        if (!previewOnly && isDeskMode && rhythmTab == CompanionRhythmTab.BREATHE && breathingState.isRunning) {
-            drawBreathingGuideRing(
-                center = center,
-                baseRadius = radius,
-                phase = breathingState.phase,
-                phaseProgress = breathingState.phaseProgress,
+            drawQuietLampFlame(
+                anchor = habitat.lampAnchorPosition(size.width, size.height),
+                auraColor = auraColor,
+                timePhase = timePhase,
+                timeSec = timeSec,
+                intensity = habitat.lampActiveIntensity
+            )
+            drawFreeAmbientMote(
+                pos = habitat.freeMotePos,
+                active = habitat.freeMoteActive && habitat.activity == HabitatActivity.CHASE_MOTE,
                 auraColor = auraColor,
                 timeSec = timeSec
             )
@@ -1903,8 +2119,8 @@ fun LivingCreatureCanvas(
 
         drawAuraRipples(ripples)
 
-        if (bubbles.isNotEmpty()) {
-            drawBubbles(bubbles, timeSec)
+        if (!previewOnly) {
+            drawFingerLightTrail(habitat.fingerTrail)
         }
 
         if (deviceState.isCharging && !previewOnly) {
@@ -1981,7 +2197,8 @@ fun LivingCreatureCanvas(
             auraFollowOffset = secondaryLag,
             stretchAngleDeg = localStretchAngleDeg,
             stretchIntensity = currentStretchMag,
-            pullFaceShift = Offset(pullFaceX, pullFaceY)
+            pullFaceShift = Offset(pullFaceX, pullFaceY),
+            livingTint = livingTint
         )
 
         if (!previewOnly && equippedCharm != LightCharm.NONE) {
@@ -2000,36 +2217,48 @@ fun LivingCreatureCanvas(
             )
         }
 
-        if (!previewOnly && !isDeskMode) {
-            drawThoughtBubble(
-                creatureCenter = center,
+        if (!previewOnly) {
+            // Quiet uncollected keepsake fragment resting on the left-side floor (clear of bottom-right dot)
+            val floorDrop = groundKeepsake
+            if (floorDrop != null) {
+                val dropCenter = Offset(
+                    x = size.width * floorDrop.normX.coerceIn(0.14f, 0.34f),
+                    y = (floorY + keepsakeFloorOffsetPx).coerceAtMost(size.height - keepsakeHitRadiusPx)
+                )
+                drawKeepsakeFragment(
+                    kind = floorDrop.kind,
+                    seed = floorDrop.seed,
+                    collectedMillis = floorDrop.droppedAtMillis,
+                    center = dropCenter,
+                    baseRadius = (radius * 0.165f).coerceIn(13f * density, 21f * density),
+                    timeSec = timeSec,
+                    glowBoost = 0f,
+                    restingOnFloor = true
+                )
+            }
+
+            // Curved luminous absorption trail arcing into the bottom-right luminous dot
+            val pickupArc = activePickupArc
+            if (pickupArc != null) {
+                drawKeepsakePickupArc(
+                    arc = pickupArc,
+                    targetPos = Offset(size.width - dotTargetInsetPx, size.height - dotTargetInsetPx),
+                    timeSec = timeSec
+                )
+            }
+
+            drawPlacedTreat(
+                placed = habitat.placedTreat,
                 creatureRadius = radius,
-                aura = auraColor,
-                isThinking = mindState is LumiMindUiState.Thinking,
-                thought = (mindState as? LumiMindUiState.Active)?.thought,
-                favoriteTreat = latestFavoriteTreat,
+                timeSec = timeSec
+            )
+            drawHoldChargeRing(
+                charge = holdCharge,
+                auraColor = auraColor,
                 timeSec = timeSec
             )
         }
 
-        activeTreat?.let { anim ->
-            val ctrl = Offset((anim.startX + center.x) * 0.5f, minOf(anim.startY, center.y) - radius * 1.4f)
-            val tPos = quadBezierOffset(
-                Offset(anim.startX, anim.startY),
-                ctrl,
-                Offset(center.x, center.y + radius * 0.1f),
-                anim.progress.coerceIn(0f, 1f)
-            )
-            drawTreatOrb(
-                center = tPos,
-                treat = anim.treat,
-                radius = radius * 0.22f * (1f - anim.progress * 0.35f),
-                timeSec = timeSec
-            )
-        }
-
-        drawLightBall(lightBall, timeSec)
-        drawFirefly(firefly, timeSec)
         drawSparkleParticles(particles)
     }
 }

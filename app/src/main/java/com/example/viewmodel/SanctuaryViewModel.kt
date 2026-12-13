@@ -2,11 +2,13 @@ package com.example.viewmodel
 
 import android.content.Context
 import android.util.Log
+import androidx.compose.ui.graphics.toArgb
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
 import com.example.ambient.LumiQuickSettingsTileService
 import com.example.data.AmbientSnapshot
+import com.example.data.AmbientSnapshotCache
 import com.example.data.AuraColor
 import com.example.data.BreathingGuideUiState
 import com.example.data.BreathingPattern
@@ -19,9 +21,14 @@ import com.example.data.DailyRhythmStats
 import com.example.data.FocusPreset
 import com.example.data.FocusTimerUiState
 import com.example.data.GestureTriggerEvent
+import com.example.data.GroundKeepsakeDrop
 import com.example.data.GrowthStage
 import com.example.data.InkDissolvePulse
+import com.example.data.KeepsakeEntry
+import com.example.data.KeepsakeKind
 import com.example.data.LightCharm
+import com.example.data.LivingHabitProfile
+import com.example.data.LivingTintProfile
 import com.example.data.LocalPreferencesStore
 import com.example.data.LumiGesture
 import com.example.data.LumiMindEngine
@@ -30,6 +37,7 @@ import com.example.data.MemoryCategory
 import com.example.data.MemoryEntry
 import com.example.data.MindContextSnapshot
 import com.example.data.PlayToy
+import com.example.data.RhythmExposureProfile
 import com.example.data.SanctuaryMode
 import com.example.data.TimeOfDayPhase
 import com.example.data.TimeOfDayPreference
@@ -38,8 +46,11 @@ import com.example.data.UiState
 import com.example.data.VoiceEmotion
 import com.example.data.WeatherAmbience
 import com.example.data.WeatherAmbiencePreference
+import com.example.data.computeLivingHabits
+import com.example.data.computeLivingTint
 import com.google.firebase.firestore.FirebaseFirestoreException
 import java.util.Calendar
+import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
@@ -52,6 +63,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -84,9 +96,11 @@ class SanctuaryViewModel(
     private var voiceBannerFadeJob: Job? = null
     private var focusTimerJob: Job? = null
     private var breathingGuideJob: Job? = null
+    private var lampExposureJob: Job? = null
     private var lastVoiceSyncMillis = 0L
     private var lastCelebratedStageNumber: Int? = null
     private var lastDoubleTapGesture: LumiGesture? = null
+    private var hasEvaluatedSessionDrop = false
 
     private val _activeMode = MutableStateFlow(SanctuaryMode.HOME)
     val activeMode: StateFlow<SanctuaryMode> = _activeMode.asStateFlow()
@@ -102,6 +116,15 @@ class SanctuaryViewModel(
 
     private val _isDeskMode = MutableStateFlow(false)
     val isDeskMode: StateFlow<Boolean> = _isDeskMode.asStateFlow()
+
+    private val _lampActive = MutableStateFlow(false)
+    val lampActive: StateFlow<Boolean> = _lampActive.asStateFlow()
+
+    private val _activeSheet = MutableStateFlow(com.example.data.TerrariumSheet.NONE)
+    val activeSheet: StateFlow<com.example.data.TerrariumSheet> = _activeSheet.asStateFlow()
+
+    private val _startupAbsenceMinutes = MutableStateFlow(computeInitialAbsenceMinutes())
+    val startupAbsenceMinutes: StateFlow<Long> = _startupAbsenceMinutes.asStateFlow()
 
     private val _rhythmTab = MutableStateFlow(CompanionRhythmTab.CLOCK)
     val rhythmTab: StateFlow<CompanionRhythmTab> = _rhythmTab.asStateFlow()
@@ -148,6 +171,17 @@ class SanctuaryViewModel(
     private val _snackbarMessages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val snackbarMessages: SharedFlow<String> = _snackbarMessages.asSharedFlow()
 
+    // Client-side timestamp fallback map so newly collected keepsakes resolve MM.dd & season
+    // immediately even before FieldValue.serverTimestamp() finishes syncing from the server.
+    private val _localKeepsakeTimestamps = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val localKeepsakeTimestamps: StateFlow<Map<String, Long>> = _localKeepsakeTimestamps.asStateFlow()
+
+    private fun computeInitialAbsenceMinutes(): Long {
+        val lastExit = AmbientSnapshotCache.readLastExitMillis(appContext)
+        if (lastExit <= 0L) return 0L
+        return ((System.currentTimeMillis() - lastExit).coerceAtLeast(0L)) / 60_000L
+    }
+
     val soundEnabled: StateFlow<Boolean> = localPrefs.soundEnabled.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
@@ -172,6 +206,18 @@ class SanctuaryViewModel(
         initialValue = DailyRhythmStats()
     )
 
+    val rhythmExposure: StateFlow<RhythmExposureProfile> = localPrefs.rhythmExposure.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = RhythmExposureProfile()
+    )
+
+    val groundKeepsake: StateFlow<GroundKeepsakeDrop?> = localPrefs.pendingGroundDrop.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = null
+    )
+
     val companionState: StateFlow<UiState<CompanionProfile>> = repository.observeCompanion(currentUserId)
         .map<CompanionProfile?, UiState<CompanionProfile>> { profile ->
             if (profile == null) {
@@ -184,21 +230,13 @@ class SanctuaryViewModel(
                     hasTriggeredInitialThought = true
                     val now = System.currentTimeMillis()
                     val lastMs = profile.lastInteractionAt?.toDate()?.time ?: now
-                    val awayMinutes = ((now - lastMs).coerceAtLeast(0L)) / 60_000L
-                    if (awayMinutes >= 5L) {
-                        _reunionIsLong.value = awayMinutes >= 60L
-                        _reunionEventId.value = now
-                    }
-                    val reunionDesc = when {
-                        awayMinutes >= 60L -> "久しぶりに飼い主さんが帰ってきて再会した（約${awayMinutes}分ぶり）"
-                        awayMinutes >= 5L -> "少し離れていた飼い主さんとまた会えた"
-                        else -> "アプリが開かれて、飼い主さんと顔を合わせた"
-                    }
-                    triggerThoughtCycle(
-                        recentEvent = reunionDesc,
-                        force = true,
-                        profileOverride = profile
-                    )
+                    val profileAwayMinutes = ((now - lastMs).coerceAtLeast(0L)) / 60_000L
+                    val effectiveAway = maxOf(_startupAbsenceMinutes.value, profileAwayMinutes)
+                    _startupAbsenceMinutes.value = effectiveAway
+                }
+                if (!hasEvaluatedSessionDrop) {
+                    hasEvaluatedSessionDrop = true
+                    evaluateKeepsakeDropIfEligible()
                 }
                 UiState.Success(profile)
             }
@@ -211,6 +249,49 @@ class SanctuaryViewModel(
             val rootError = firestoreError ?: error
             Log.w(TAG, "Error observing companion", rootError)
             emit(UiState.Error(rootError.message ?: "データの読み込みに失敗しました"))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = UiState.Loading
+        )
+
+    val livingTint: StateFlow<LivingTintProfile?> = combine(
+        companionState,
+        rhythmExposure
+    ) { state, exposure ->
+        val profile = (state as? UiState.Success)?.data ?: return@combine null
+        val tint = computeLivingTint(profile, exposure)
+        syncAmbientSnapshot(profile, tintOverride = tint)
+        tint
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = null
+    )
+
+    val livingHabits: StateFlow<LivingHabitProfile> = combine(
+        companionState,
+        rhythmExposure
+    ) { state, exposure ->
+        val profile = (state as? UiState.Success)?.data ?: return@combine LivingHabitProfile()
+        computeLivingHabits(profile, exposure)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = LivingHabitProfile()
+    )
+
+    val keepsakesState: StateFlow<UiState<List<KeepsakeEntry>>> = repository.observeKeepsakes(currentUserId)
+        .map<List<KeepsakeEntry>, UiState<List<KeepsakeEntry>>> { UiState.Success(it) }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            val rootError = firestoreError ?: error
+            Log.w(TAG, "Error observing keepsakes", rootError)
+            emit(UiState.Error(rootError.message ?: "落とし物の読み込みに失敗しました"))
         }
         .stateIn(
             scope = viewModelScope,
@@ -241,6 +322,10 @@ class SanctuaryViewModel(
             (companionState.value as? UiState.Success)?.data?.let { checkGrowthStageEvolution(it) }
         }
         viewModelScope.launch {
+            val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+            localPrefs.recordSessionExposure(TimeOfDayPhase.fromHour(hour))
+        }
+        viewModelScope.launch {
             localPrefs.dailyRhythmStats.collect { stats ->
                 _focusTimerState.value = _focusTimerState.value.copy(
                     todayFocusMinutes = stats.todayFocusMinutes,
@@ -257,21 +342,11 @@ class SanctuaryViewModel(
     private fun checkGrowthStageEvolution(profile: CompanionProfile) {
         val celebrated = lastCelebratedStageNumber ?: return
         val currentStage = profile.growthStage()
-        if (currentStage.stageNumber > celebrated && _evolutionCelebrationStage.value == null) {
+        if (currentStage.stageNumber > celebrated) {
+            // Silently record growth stage without celebratory modal popups or diary text
             lastCelebratedStageNumber = currentStage.stageNumber
-            _evolutionCelebrationStage.value = currentStage
-            _gestureEvent.value = GestureTriggerEvent(
-                gesture = LumiGesture.STAR_HOP,
-                emotion = VoiceEmotion.SURPRISED_DELIGHT
-            )
-            val stageName = appContext.getString(currentStage.labelRes)
             viewModelScope.launch {
                 localPrefs.setLastCelebratedStage(currentStage.stageNumber)
-                repository.addMemory(
-                    userId = currentUserId,
-                    category = MemoryCategory.MILESTONE,
-                    message = "${profile.name}が Stage ${currentStage.stageNumber}「$stageName」に進化した！"
-                )
             }
         }
     }
@@ -354,6 +429,111 @@ class SanctuaryViewModel(
         }
         _activeMode.value = mode
         (companionState.value as? UiState.Success)?.data?.let { syncAmbientSnapshot(it) }
+    }
+
+    fun onSessionBackgrounded() {
+        AmbientSnapshotCache.writeLastExitMillis(appContext, System.currentTimeMillis())
+    }
+
+    fun toggleLamp() {
+        setLampActive(!_lampActive.value)
+    }
+
+    fun setLampActive(active: Boolean) {
+        _lampActive.value = active
+        lampExposureJob?.cancel()
+        lampExposureJob = null
+        if (active) {
+            _activeSheet.value = com.example.data.TerrariumSheet.NONE
+            lampExposureJob = viewModelScope.launch {
+                var elapsedSec = 0
+                while (_lampActive.value) {
+                    delay(15_000L)
+                    elapsedSec += 15
+                    if (elapsedSec % 30 == 0) {
+                        localPrefs.recordLampMinutes(0.5f)
+                    }
+                    if (elapsedSec == 45) {
+                        evaluateKeepsakeDropIfEligible(isLampMoment = true)
+                    }
+                }
+            }
+        }
+    }
+
+    fun evaluateKeepsakeDropIfEligible(
+        isLampMoment: Boolean = false,
+        isChargingMoment: Boolean = false
+    ) {
+        viewModelScope.launch {
+            // Never overwrite an uncollected floor keepsake
+            val existingPending = localPrefs.pendingGroundDrop.first()
+            if (existingPending != null) return@launch
+
+            val pacing = localPrefs.readKeepsakePacing()
+            val now = System.currentTimeMillis()
+            // Quiet pacing: at most 1–2 drops per day with ~4h breathing space between drops
+            if (pacing.dropsToday >= MAX_KEEPSAKE_DROPS_PER_DAY) return@launch
+            if (pacing.hasEverDropped && (now - pacing.lastDropMillis) < KEEPSAKE_DROP_COOLDOWN_MS) {
+                return@launch
+            }
+
+            val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+            val phase = TimeOfDayPhase.fromHour(hour)
+            val kind = when {
+                isLampMoment -> KeepsakeKind.LAMP_EMBER
+                (isChargingMoment || latestIsCharging) && Random.nextFloat() < 0.65f -> KeepsakeKind.CHARGE_AMBER
+                Random.nextFloat() < 0.24f -> KeepsakeKind.SEASON_CRYSTAL
+                else -> when (phase) {
+                    TimeOfDayPhase.MORNING -> KeepsakeKind.DAWN_DEW
+                    TimeOfDayPhase.DAY -> KeepsakeKind.NOON_PRISM
+                    TimeOfDayPhase.DUSK -> KeepsakeKind.DUSK_PETAL
+                    TimeOfDayPhase.NIGHT -> KeepsakeKind.MIDNIGHT_STAR
+                }
+            }
+
+            // Strictly place on left-side floor safe zone (14%..34% X), completely clear
+            // of the bottom-right corner dot trigger and bottom-center USB charging stream.
+            val safeNormX = 0.14f + Random.nextFloat() * 0.20f
+            val drop = GroundKeepsakeDrop(
+                kind = kind,
+                seed = Random.nextLong(0L, 1_000_000L),
+                tonePitchIndex = Random.nextLong(0L, 8L),
+                normX = safeNormX,
+                droppedAtMillis = now
+            )
+            localPrefs.recordKeepsakeDropped(drop)
+        }
+    }
+
+    fun collectGroundKeepsake(drop: GroundKeepsakeDrop) {
+        val nowMs = System.currentTimeMillis()
+        val allocatedId = repository.allocateKeepsakeId(currentUserId)
+        // Register local fallback timestamp BEFORE Firestore write so pending/offline
+        // snapshots immediately resolve MM.dd and locked SEASON_CRYSTAL month cleanly.
+        _localKeepsakeTimestamps.value = _localKeepsakeTimestamps.value + (allocatedId to nowMs)
+
+        viewModelScope.launch {
+            localPrefs.savePendingGroundDrop(null)
+            val result = repository.addKeepsake(
+                userId = currentUserId,
+                kind = drop.kind,
+                seed = drop.seed,
+                tonePitchIndex = drop.tonePitchIndex,
+                documentId = allocatedId
+            )
+            if (result.isFailure) {
+                Log.w(TAG, "Quiet keepsake save failed")
+            }
+        }
+    }
+
+    fun openSheet(sheet: com.example.data.TerrariumSheet) {
+        _activeSheet.value = sheet
+    }
+
+    fun closeSheet() {
+        _activeSheet.value = com.example.data.TerrariumSheet.NONE
     }
 
     fun setDeskMode(enabled: Boolean) {
@@ -658,16 +838,12 @@ class SanctuaryViewModel(
     }
 
     fun updateDevicePower(isCharging: Boolean, batteryPercent: Int) {
-        val previousCharging = lastChargingState
+        val wasCharging = lastChargingState
         latestIsCharging = isCharging
         latestBatteryPercent = batteryPercent
         lastChargingState = isCharging
-
-        if (previousCharging != null && !previousCharging && isCharging) {
-            triggerThoughtCycle(
-                recentEvent = "充電ケーブルがつながり、あたたかな光のエネルギーが満ちはじめた",
-                force = false
-            )
+        if (wasCharging == false && isCharging) {
+            evaluateKeepsakeDropIfEligible(isChargingMoment = true)
         }
     }
 
@@ -715,23 +891,29 @@ class SanctuaryViewModel(
 
     private fun syncAmbientSnapshot(
         profile: CompanionProfile,
-        weatherOverride: WeatherAmbiencePreference? = null
+        weatherOverride: WeatherAmbiencePreference? = null,
+        tintOverride: LivingTintProfile? = null
     ) {
         val mood = if (_napModeActive.value) {
             CompanionMood.SLEEPY
         } else {
             profile.deriveMood(_activeMode.value)
         }
+        val tint = tintOverride ?: livingTint.value ?: computeLivingTint(profile, rhythmExposure.value)
         localPrefs.saveAmbientSnapshot(
             AmbientSnapshot(
                 name = profile.name,
                 auraColor = profile.resolvedAura(),
                 equippedCharm = profile.resolvedCharm(),
                 mood = mood,
-                timePreference = _timePreference.value,
-                weatherPreference = weatherOverride ?: weatherPreference.value,
+                timePreference = TimeOfDayPreference.AUTO,
+                weatherPreference = weatherOverride ?: WeatherAmbiencePreference.AUTO,
                 growthStage = profile.growthStage(),
-                personality = profile.personalityArchetype()
+                personality = profile.personalityArchetype(),
+                dyedBodyCoreArgb = tint.bodyCore.toArgb(),
+                dyedBodyEdgeArgb = tint.bodyEdge.toArgb(),
+                dyedHaloGlowArgb = tint.haloGlow.toArgb(),
+                dyedCheekBlushArgb = tint.cheekBlush.toArgb()
             )
         )
         LumiQuickSettingsTileService.requestUpdate(appContext)
@@ -862,29 +1044,22 @@ class SanctuaryViewModel(
             _mindState.value = LumiMindUiState.Thinking
             try {
                 val thought = mindEngine.generateThought(snapshot)
-                _mindState.value = LumiMindUiState.Active(thought)
-                if (thought.quietImpression.isNotBlank()) {
-                    _lastQuietImpression.value = thought.quietImpression
-                    if (showVoiceWhisper) {
-                        showVoiceWhisperBanner(thought.quietImpression, thought.voiceEmotion)
-                    }
-                }
+                // Keep inner mind completely non-verbal: drive only gesture + subtle emotional tint
+                _mindState.value = LumiMindUiState.Idle
                 if (showVoiceWhisper || thought.gestureCue != null) {
                     val chosenGesture = thought.gestureCue ?: fallbackGestureForEmotion(thought.voiceEmotion)
-                    val delayMs = (thought.hesitationSeconds * 1000L).toLong().coerceIn(0L, 1200L)
+                    val delayMs = (thought.hesitationSeconds * 1000L).toLong().coerceIn(0L, 900L)
                     viewModelScope.launch {
                         if (delayMs > 0L) delay(delayMs)
+                        _activeVoiceEmotion.value = if (showVoiceWhisper) thought.voiceEmotion else null
                         _gestureEvent.value = GestureTriggerEvent(
                             gesture = chosenGesture,
                             emotion = if (showVoiceWhisper) thought.voiceEmotion else null
                         )
-                    }
-                }
-                thoughtAutoFadeJob = viewModelScope.launch {
-                    delay(THOUGHT_DISPLAY_DURATION_MS)
-                    val current = _mindState.value
-                    if (current is LumiMindUiState.Active && current.thought.id == thought.id) {
-                        _mindState.value = LumiMindUiState.Idle
+                        if (showVoiceWhisper) {
+                            delay(VOICE_WHISPER_DURATION_MS)
+                            _activeVoiceEmotion.value = null
+                        }
                     }
                 }
             } catch (e: TimeoutCancellationException) {
@@ -892,7 +1067,7 @@ class SanctuaryViewModel(
                 if (showVoiceWhisper && !spokenMessage.isNullOrBlank()) {
                     applyOfflineVoiceFallback(spokenMessage)
                 } else {
-                    _mindState.value = LumiMindUiState.Error("ルミの思考の受信がタイムアウトしました。もう一度試してください。")
+                    _mindState.value = LumiMindUiState.Idle
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -901,21 +1076,19 @@ class SanctuaryViewModel(
                 if (showVoiceWhisper && !spokenMessage.isNullOrBlank()) {
                     applyOfflineVoiceFallback(spokenMessage)
                 } else {
-                    _mindState.value = LumiMindUiState.Error(
-                        e.localizedMessage ?: "思考エンジンの呼び出しに失敗しました。"
-                    )
+                    _mindState.value = LumiMindUiState.Idle
                 }
             }
         }
     }
 
     private fun showVoiceWhisperBanner(impression: String, emotion: VoiceEmotion?) {
+        // Non-verbal terrarium mode: glow emotion tint briefly without displaying text captions
         voiceBannerFadeJob?.cancel()
-        _voiceReactionBanner.value = impression
+        _voiceReactionBanner.value = null
         _activeVoiceEmotion.value = emotion
         voiceBannerFadeJob = viewModelScope.launch {
             delay(VOICE_WHISPER_DURATION_MS)
-            _voiceReactionBanner.value = null
             _activeVoiceEmotion.value = null
         }
     }
@@ -1067,31 +1240,9 @@ class SanctuaryViewModel(
                 newUsualVisitPhase = realWorldVisitPhase()
             )
             if (result.isFailure) {
-                _snackbarMessages.tryEmit("同期に失敗しました。通信環境をご確認ください。")
+                Log.w(TAG, "Quiet pet sync failed")
                 return@launch
             }
-            if (newLevel > current.bondLevel) {
-                repository.addMemory(
-                    userId = currentUserId,
-                    category = MemoryCategory.MILESTONE,
-                    message = "${current.name}とのなかよし度が Lv.$newLevel にあがった！"
-                )
-            } else if (newPetCount == 1L || newPetCount % 10L == 0L) {
-                val msg = if (isHug) {
-                    "${current.name}をそっとぎゅっとして、穏やかな時間を過ごした"
-                } else {
-                    "${current.name}をたくさんなでて、うっとりごきげんになった"
-                }
-                repository.addMemory(
-                    userId = currentUserId,
-                    category = MemoryCategory.PET,
-                    message = msg
-                )
-            }
-            triggerThoughtCycle(
-                recentEvent = if (isHug) "あたたかくぎゅっと長押しで包まれた" else "やさしくたくさんなでられた",
-                force = false
-            )
         }
     }
 
@@ -1145,26 +1296,8 @@ class SanctuaryViewModel(
                 newUsualVisitPhase = realWorldVisitPhase()
             )
             if (result.isFailure) {
-                _snackbarMessages.tryEmit("ごはんの記録に失敗しました。")
-                return@launch
+                Log.w(TAG, "Quiet treat sync failed")
             }
-            if (newLevel > current.bondLevel) {
-                repository.addMemory(
-                    userId = currentUserId,
-                    category = MemoryCategory.MILESTONE,
-                    message = "${current.name}とのなかよし度が Lv.$newLevel にあがった！"
-                )
-            } else if (newFeedCount == 1L || newFeedCount % 3L == 0L) {
-                repository.addMemory(
-                    userId = currentUserId,
-                    category = MemoryCategory.FEED,
-                    message = "${current.name}が${treat.memoryVerb}"
-                )
-            }
-            triggerThoughtCycle(
-                recentEvent = "${treat.memoryVerb}（味を覚えた）",
-                force = false
-            )
         }
     }
 
@@ -1196,46 +1329,18 @@ class SanctuaryViewModel(
                 newUsualVisitPhase = realWorldVisitPhase()
             )
             if (result.isFailure) {
-                _snackbarMessages.tryEmit("遊びの記録に失敗しました。")
-                return@launch
+                Log.w(TAG, "Quiet play sync failed")
             }
-            val toyDesc = when (toy) {
-                PlayToy.LIGHT_BALL -> "ひかり玉"
-                PlayToy.BUBBLES -> "しゃぼん玉"
-                PlayToy.FIREFLY_CHASE -> "光のホタル追いかけっこ"
-            }
-            if (newLevel > current.bondLevel) {
-                repository.addMemory(
-                    userId = currentUserId,
-                    category = MemoryCategory.MILESTONE,
-                    message = "${current.name}とのなかよし度が Lv.$newLevel にあがった！"
-                )
-            } else if (newPlayCount == 1L || newPlayCount % 5L == 0L) {
-                repository.addMemory(
-                    userId = currentUserId,
-                    category = MemoryCategory.PLAY,
-                    message = "${current.name}と${toyDesc}で楽しく遊んだ"
-                )
-            }
-            triggerThoughtCycle(
-                recentEvent = "${toyDesc}で一緒に遊んで楽しかった",
-                force = false
-            )
         }
     }
 
     fun updateCompanionProfile(newName: String, newAura: AuraColor) {
         val trimmed = newName.trim()
-        if (trimmed.length !in 1..20) {
-            _snackbarMessages.tryEmit("名前は1〜20文字で入力してください。")
-            return
-        }
+        if (trimmed.length !in 1..20) return
         viewModelScope.launch {
             val result = repository.updateProfile(currentUserId, trimmed, newAura)
-            if (result.isSuccess) {
-                _snackbarMessages.tryEmit("プロフィールを更新しました")
-            } else {
-                _snackbarMessages.tryEmit("プロフィールの更新に失敗しました。")
+            if (result.isFailure) {
+                Log.w(TAG, "Quiet profile update failed")
             }
         }
     }
@@ -1272,6 +1377,8 @@ class SanctuaryViewModel(
         private const val AUTO_THOUGHT_COOLDOWN_MS = 22_000L
         private const val THOUGHT_DISPLAY_DURATION_MS = 10_500L
         private const val VOICE_WHISPER_DURATION_MS = 6_800L
+        private const val MAX_KEEPSAKE_DROPS_PER_DAY = 2
+        private const val KEEPSAKE_DROP_COOLDOWN_MS = 4L * 3_600_000L
 
         const val CUE_FOCUS_COMPLETE = "focus_complete"
         const val CUE_BREATH_INHALE = "breath_inhale"

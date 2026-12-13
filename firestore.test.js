@@ -319,3 +319,130 @@ test("Owner: memory CRUD and ordered list query succeed; invalid memory fails", 
   // Delete succeeds
   await assertSucceeds(memoriesCol.doc("mem_1").delete());
 });
+
+test("Keepsakes: unauth denied, owner create/ordered query/delete succeed, invalid/immutable/cross-user denied", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("keepsakes").get()
+  );
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("keepsakes").doc("ks_unauth").set({
+      userId: ALICE_UID,
+      kind: "DAWN_DEW",
+      seed: 12345,
+      tonePitchIndex: 2,
+      collectedAt: new Date(Date.now() - 2000),
+    })
+  );
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const keepsakesCol = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("keepsakes");
+
+  // Empty ordered query succeeds (mirrors CompanionRepository.observeKeepsakes)
+  await assertSucceeds(keepsakesCol.orderBy("collectedAt", "desc").limit(80).get());
+
+  // Valid create succeeds
+  const collected = new Date(Date.now() - 3000);
+  await assertSucceeds(
+    keepsakesCol.doc("ks_1").set({
+      userId: ALICE_UID,
+      kind: "SEASON_CRYSTAL",
+      seed: 482913,
+      tonePitchIndex: 5,
+      collectedAt: collected,
+    })
+  );
+
+  // Ordered query and single get succeed
+  await assertSucceeds(keepsakesCol.doc("ks_1").get());
+  await assertSucceeds(keepsakesCol.orderBy("collectedAt", "desc").limit(80).get());
+
+  // Keepsakes are immutable once collected
+  await assertFails(
+    keepsakesCol.doc("ks_1").update({
+      tonePitchIndex: 3,
+    })
+  );
+
+  // Reject extra @DocumentId `id` field
+  await assertFails(
+    keepsakesCol.doc("ks_bad_id").set({
+      id: "ks_bad_id",
+      userId: ALICE_UID,
+      kind: "DAWN_DEW",
+      seed: 100,
+      tonePitchIndex: 0,
+      collectedAt: collected,
+    })
+  );
+
+  // Reject invalid kind
+  await assertFails(
+    keepsakesCol.doc("ks_bad_kind").set({
+      userId: ALICE_UID,
+      kind: "FAKE_GEM",
+      seed: 100,
+      tonePitchIndex: 0,
+      collectedAt: collected,
+    })
+  );
+
+  // Reject out-of-bounds seed (> 999999)
+  await assertFails(
+    keepsakesCol.doc("ks_bad_seed").set({
+      userId: ALICE_UID,
+      kind: "LAMP_EMBER",
+      seed: 1000000,
+      tonePitchIndex: 1,
+      collectedAt: collected,
+    })
+  );
+
+  // Reject out-of-bounds tonePitchIndex (> 7)
+  await assertFails(
+    keepsakesCol.doc("ks_bad_pitch").set({
+      userId: ALICE_UID,
+      kind: "CHARGE_AMBER",
+      seed: 42,
+      tonePitchIndex: 8,
+      collectedAt: collected,
+    })
+  );
+
+  // Reject future collectedAt timestamp
+  await assertFails(
+    keepsakesCol.doc("ks_future").set({
+      userId: ALICE_UID,
+      kind: "MIDNIGHT_STAR",
+      seed: 42,
+      tonePitchIndex: 4,
+      collectedAt: new Date(Date.now() + 60000),
+    })
+  );
+
+  // Cross-user isolation: Bob cannot read, create, or delete Alice's keepsakes
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const aliceKeepsakesAsBob = bobDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("keepsakes");
+  await assertFails(aliceKeepsakesAsBob.get());
+  await assertFails(aliceKeepsakesAsBob.doc("ks_1").get());
+  await assertFails(aliceKeepsakesAsBob.doc("ks_1").delete());
+  await assertFails(
+    aliceKeepsakesAsBob.doc("ks_bob").set({
+      userId: BOB_UID,
+      kind: "DUSK_PETAL",
+      seed: 77,
+      tonePitchIndex: 2,
+      collectedAt: collected,
+    })
+  );
+
+  // Owner delete succeeds
+  await assertSucceeds(keepsakesCol.doc("ks_1").delete());
+});
+

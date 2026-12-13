@@ -58,6 +58,20 @@ service cloud.firestore {
              category in ['MILESTONE', 'FEED', 'PLAY', 'PET', 'NOTE'];
     }
 
+    function isValidKeepsakeKind(kind) {
+      return kind is string &&
+             kind.size() <= 24 &&
+             kind in [
+               'DAWN_DEW',
+               'NOON_PRISM',
+               'DUSK_PETAL',
+               'MIDNIGHT_STAR',
+               'CHARGE_AMBER',
+               'LAMP_EMBER',
+               'SEASON_CRYSTAL'
+             ];
+    }
+
     function isValidCompanion(data, userId) {
       return data.userId is string &&
              data.userId.size() >= 1 &&
@@ -115,6 +129,23 @@ service cloud.firestore {
              data.message.size() <= 140 &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time;
+    }
+
+    function isValidKeepsake(data, userId) {
+      return data.userId is string &&
+             data.userId.size() >= 1 &&
+             data.userId.size() <= 128 &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             isValidKeepsakeKind(data.kind) &&
+             data.seed is int &&
+             data.seed >= 0 &&
+             data.seed <= 999999 &&
+             data.tonePitchIndex is int &&
+             data.tonePitchIndex >= 0 &&
+             data.tonePitchIndex <= 7 &&
+             data.collectedAt is timestamp &&
+             data.collectedAt <= request.time;
     }
 
     // Companion profile documents scoped strictly to authenticated owner
@@ -181,6 +212,27 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys().hasOnly(['message']);
 
       allow delete: if isOwner(userId) && isValidId(memoryId);
+    }
+
+    // Silent keepsake light fragments scoped strictly to authenticated owner
+    match /users/{userId}/keepsakes/{keepsakeId} {
+      allow get: if isOwner(userId) && isValidId(keepsakeId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(keepsakeId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'kind', 'seed', 'tonePitchIndex', 'collectedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'kind', 'seed', 'tonePitchIndex', 'collectedAt'
+                       ]) &&
+                       isValidKeepsake(incoming(), userId);
+
+      // Keepsake fragments are immutable once gathered
+      allow update: if false;
+
+      allow delete: if isOwner(userId) && isValidId(keepsakeId);
     }
   }
 }

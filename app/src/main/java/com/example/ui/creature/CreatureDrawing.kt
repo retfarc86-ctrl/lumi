@@ -14,6 +14,7 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import com.example.data.AuraColor
 import com.example.data.GrowthStage
 import com.example.data.LightCharm
+import com.example.data.LivingTintProfile
 import com.example.data.LumiThought
 import com.example.data.PersonalityArchetype
 import com.example.data.ThoughtSymbol
@@ -237,8 +238,14 @@ fun DrawScope.drawDigitalCreature(
     auraFollowOffset: Offset = Offset.Zero,
     stretchAngleDeg: Float = 0f,
     stretchIntensity: Float = 0f,
-    pullFaceShift: Offset = Offset.Zero
+    pullFaceShift: Offset = Offset.Zero,
+    livingTint: LivingTintProfile? = null
 ) {
+    val effectiveCore = livingTint?.bodyCore ?: aura.bodyCore
+    val effectiveEdge = livingTint?.bodyEdge ?: aura.bodyEdge
+    val effectiveHalo = livingTint?.haloGlow ?: aura.haloGlow
+    val effectiveCheek = livingTint?.cheekBlush ?: aura.cheekBlush
+
     // Directional soft-body stretch factors (volume-preserving along any 360-degree axis)
     val clampedStretch = stretchIntensity.coerceIn(0f, 0.62f)
     val stretchAlong = 1f + clampedStretch
@@ -258,8 +265,8 @@ fun DrawScope.drawDigitalCreature(
     drawOval(
         brush = Brush.radialGradient(
             colors = listOf(
-                aura.bodyCore.copy(alpha = 0.16f * shadowFactor),
-                aura.haloGlow.copy(alpha = 0.08f * shadowFactor),
+                effectiveCore.copy(alpha = 0.16f * shadowFactor),
+                effectiveHalo.copy(alpha = 0.08f * shadowFactor),
                 Color.Transparent
             ),
             center = Offset(center.x, floorY),
@@ -304,8 +311,8 @@ fun DrawScope.drawDigitalCreature(
         drawCircle(
             brush = Brush.radialGradient(
                 colorStops = arrayOf(
-                    0.64f to aura.haloGlow.copy(alpha = if (expression == FaceExpression.HUG_BLISS) 0.36f else 0.26f),
-                    0.84f to aura.bodyEdge.copy(alpha = 0.15f),
+                    0.64f to effectiveHalo.copy(alpha = if (expression == FaceExpression.HUG_BLISS) 0.36f else 0.26f),
+                    0.84f to effectiveEdge.copy(alpha = 0.15f),
                     1.0f to Color.Transparent
                 ),
                 center = Offset.Zero,
@@ -319,11 +326,11 @@ fun DrawScope.drawDigitalCreature(
         drawCircle(
             brush = Brush.radialGradient(
                 colorStops = arrayOf(
-                    0.0f to aura.bodyCore,
-                    0.56f to aura.bodyCore.copy(alpha = 0.96f),
-                    0.82f to aura.bodyEdge.copy(alpha = 0.92f),
-                    0.96f to aura.bodyEdge.copy(alpha = 0.85f),
-                    1.0f to aura.haloGlow.copy(alpha = 0.78f)
+                    0.0f to effectiveCore,
+                    0.56f to effectiveCore.copy(alpha = 0.96f),
+                    0.82f to effectiveEdge.copy(alpha = 0.92f),
+                    0.96f to effectiveEdge.copy(alpha = 0.85f),
+                    1.0f to effectiveHalo.copy(alpha = 0.78f)
                 ),
                 center = Offset(gazeOffset.x * baseRadius * 0.08f, baseRadius * 0.05f),
                 radius = baseRadius
@@ -342,7 +349,7 @@ fun DrawScope.drawDigitalCreature(
         } * corePulse
         val coreCenter = Offset(-gazeOffset.x * baseRadius * 0.08f, baseRadius * 0.22f)
         val coreTint = when (personality) {
-            PersonalityArchetype.AFFECTIONATE -> aura.cheekBlush
+            PersonalityArchetype.AFFECTIONATE -> effectiveCheek
             PersonalityArchetype.CURIOUS -> Color(0xFFFFE58F)
             PersonalityArchetype.SERENE -> Color(0xFFD5E4FF)
             PersonalityArchetype.HARMONIOUS -> Color(0xFFE3D7FF)
@@ -381,7 +388,7 @@ fun DrawScope.drawDigitalCreature(
                     brush = Brush.radialGradient(
                         colors = listOf(
                             Color.White.copy(alpha = twinkle * 0.82f),
-                            aura.haloGlow.copy(alpha = twinkle * 0.35f),
+                            effectiveHalo.copy(alpha = twinkle * 0.35f),
                             Color.Transparent
                         ),
                         center = Offset(mx, my),
@@ -398,7 +405,7 @@ fun DrawScope.drawDigitalCreature(
             brush = Brush.radialGradient(
                 colors = listOf(
                     Color.White.copy(alpha = 0.22f),
-                    aura.haloGlow.copy(alpha = 0.12f),
+                    effectiveHalo.copy(alpha = 0.12f),
                     Color.Transparent
                 ),
                 center = Offset(gazeOffset.x * baseRadius * 0.08f, baseRadius * 0.68f),
@@ -455,7 +462,7 @@ fun DrawScope.drawDigitalCreature(
             brush = Brush.verticalGradient(
                 colors = listOf(
                     Color.White.copy(alpha = if (growthStage.stageNumber >= 3) 0.72f else 0.58f),
-                    aura.bodyEdge.copy(alpha = 0.34f),
+                    effectiveEdge.copy(alpha = 0.34f),
                     Color.White.copy(alpha = 0.28f)
                 )
             ),
@@ -504,7 +511,7 @@ fun DrawScope.drawDigitalCreature(
                 drawOval(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            aura.cheekBlush.copy(alpha = 0.48f * effectiveBlush),
+                            effectiveCheek.copy(alpha = 0.48f * effectiveBlush),
                             Color.Transparent
                         ),
                         center = Offset(cx, cheekY),

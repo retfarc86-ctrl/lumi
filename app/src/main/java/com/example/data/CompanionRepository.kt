@@ -44,6 +44,10 @@ class CompanionRepository(
         db.collection("users").document(userId)
             .collection("memories")
 
+    private fun keepsakesCollection(userId: String) =
+        db.collection("users").document(userId)
+            .collection("keepsakes")
+
     fun observeCompanion(userId: String): Flow<CompanionProfile?> = flow {
         val uid = requireSignedInOwner(userId)
         val path = "users/$uid/companions/$MAIN_COMPANION_DOC_ID"
@@ -98,6 +102,37 @@ class CompanionRepository(
                 }
         )
     }
+
+    fun observeKeepsakes(userId: String): Flow<List<KeepsakeEntry>> = flow {
+        val uid = requireSignedInOwner(userId)
+        val path = "users/$uid/keepsakes"
+        emitAll(
+            keepsakesCollection(uid)
+                .orderBy("collectedAt", Query.Direction.DESCENDING)
+                .limit(80)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        KeepsakeEntry::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun allocateKeepsakeId(userId: String): String =
+        keepsakesCollection(userId).document().id
 
     suspend fun ensureCompanionExists(userId: String): Result<Unit> {
         val docPath = "users/$userId/companions/$MAIN_COMPANION_DOC_ID"
@@ -291,6 +326,55 @@ class CompanionRepository(
             val uid = requireSignedInOwner(userId)
             require(memoryId.isNotBlank()) { "削除対象のIDが不正です。" }
             memoriesCollection(uid).document(memoryId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addKeepsake(
+        userId: String,
+        kind: KeepsakeKind,
+        seed: Long,
+        tonePitchIndex: Long,
+        documentId: String? = null
+    ): Result<String> {
+        val colPath = "users/$userId/keepsakes"
+        return try {
+            val uid = requireSignedInOwner(userId)
+            val docRef = if (!documentId.isNullOrBlank()) {
+                keepsakesCollection(uid).document(documentId)
+            } else {
+                keepsakesCollection(uid).document()
+            }
+            val safeSeed = seed.coerceIn(0L, 999_999L)
+            val safePitch = tonePitchIndex.coerceIn(0L, 7L)
+            val payload = mapOf(
+                "userId" to uid,
+                "kind" to kind.name,
+                "seed" to safeSeed,
+                "tonePitchIndex" to safePitch,
+                "collectedAt" to FieldValue.serverTimestamp()
+            )
+            docRef.set(payload).await()
+            Result.success(docRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, colPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteKeepsake(userId: String, keepsakeId: String): Result<Unit> {
+        val docPath = "users/$userId/keepsakes/$keepsakeId"
+        return try {
+            val uid = requireSignedInOwner(userId)
+            require(keepsakeId.isNotBlank()) { "削除対象のIDが不正です。" }
+            keepsakesCollection(uid).document(keepsakeId).delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

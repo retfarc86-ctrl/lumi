@@ -250,6 +250,24 @@
     <string name="rhythm_stats_breathe_label">深呼吸リラックス</string>
     <string name="rhythm_stats_breathe_value">%1$d回</string>
 
+    <!-- Minimal Digital Terrarium Labels & Accessibility -->
+    <string name="terrarium_cd_dot_trigger">ツールを開く</string>
+    <string name="terrarium_cd_lamp">灯り</string>
+    <string name="terrarium_cd_listen">声を聴く</string>
+    <string name="terrarium_cd_shelf">落とし物の棚</string>
+    <string name="terrarium_cd_keepsake_item">光の欠片</string>
+    <string name="terrarium_cd_settings">設定</string>
+    <string name="terrarium_cd_close">閉じる</string>
+    <string name="terrarium_setting_sound">音</string>
+    <string name="terrarium_setting_haptics">振動</string>
+    <string name="terrarium_setting_wallpaper">ライブ壁紙</string>
+    <string name="terrarium_setting_name">なまえ</string>
+    <string name="terrarium_setting_sign_out">サインアウト</string>
+    <string name="terrarium_setting_save">保存</string>
+    <string name="terrarium_setting_cancel">もどる</string>
+    <string name="terrarium_error_load">読み込みに失敗しました</string>
+    <string name="terrarium_retry">再試行</string>
+
     <!-- Errors & Messages -->
     <string name="error_load_companion">データの読み込みに失敗しました</string>
     <string name="error_sync_failed">クラウド同期に失敗しました。通信環境をご確認ください。</string>

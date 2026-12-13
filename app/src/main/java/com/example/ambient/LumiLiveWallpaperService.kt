@@ -217,9 +217,10 @@ class LumiLiveWallpaperService : WallpaperService() {
             val cy = h * 0.57f + bobY
             val floorY = h * 0.75f
 
-            val coreArgb = aura.bodyCore.toArgb()
-            val edgeArgb = aura.bodyEdge.toArgb()
-            val haloArgb = aura.haloGlow.toArgb()
+            val coreArgb = snapshot.dyedBodyCoreArgb ?: aura.bodyCore.toArgb()
+            val edgeArgb = snapshot.dyedBodyEdgeArgb ?: aura.bodyEdge.toArgb()
+            val haloArgb = snapshot.dyedHaloGlowArgb ?: aura.haloGlow.toArgb()
+            val cheekArgb = snapshot.dyedCheekBlushArgb ?: aura.cheekBlush.toArgb()
 
             // Soft atmospheric bloom behind Lumi
             val bloomR = minDim * (if (isNight) 0.66f else 0.58f)
@@ -317,7 +318,7 @@ class LumiLiveWallpaperService : WallpaperService() {
             if (stage.stageNumber >= GrowthStage.RADIANT.stageNumber) {
                 strokePaint.shader = null
                 val motifColor = when (personality) {
-                    PersonalityArchetype.AFFECTIONATE -> aura.cheekBlush.toArgb()
+                    PersonalityArchetype.AFFECTIONATE -> cheekArgb
                     PersonalityArchetype.CURIOUS -> 0xFFFFD873.toInt()
                     PersonalityArchetype.SERENE -> 0xFF9FB8FF.toInt()
                     else -> edgeArgb
