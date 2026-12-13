@@ -81,6 +81,7 @@ class LumiLiveWallpaperService : WallpaperService() {
         }
         private val tempRect = RectF()
         private val tempPath = Path()
+        private val lumiRenderer = LumiCanvasRenderer()
 
         private var visible = false
         private var snapshot: AmbientSnapshot = AmbientSnapshot()
@@ -615,266 +616,32 @@ class LumiLiveWallpaperService : WallpaperService() {
             val scaleY = (2f - breath) - restCozyFactor * 0.045f - tempMeltFactor * 0.20f - musicBounce -
                 if (happyTimer > 0f) sin(timeSec * 15f) * 0.035f else 0f
 
-            canvas.save()
-            canvas.translate(cx, cy)
-            canvas.rotate(sin(timeSec * 3.1f) * 4.5f * musicGrooveFactor)
-            canvas.scale(scaleX, scaleY)
-
-            // Misty outer halo (grows deeper with evolution stage)
-            val stage = snapshot.growthStage
-            val personality = snapshot.personality
-            val stageHaloScale = when (stage) {
-                GrowthStage.SPROUT -> 1.0f
-                GrowthStage.GLOW -> 1.05f
-                GrowthStage.RADIANT -> 1.10f
-                GrowthStage.ASTRAL -> 1.16f
-            }
-            val haloR = radius * 1.24f * stageHaloScale
-            fillPaint.shader = RadialGradient(
-                0f, 0f, haloR,
-                intArrayOf(
-                    withAlpha(haloArgb, 0.25f),
-                    withAlpha(edgeArgb, 0.13f),
-                    Color.TRANSPARENT
-                ),
-                floatArrayOf(0.64f, 0.85f, 1f),
-                Shader.TileMode.CLAMP
-            )
-            canvas.drawCircle(0f, 0f, haloR, fillPaint)
-
-            // Stage 3+ subtle evolved ring behind orb
-            if (stage.stageNumber >= GrowthStage.RADIANT.stageNumber) {
-                strokePaint.shader = null
-                val motifColor = when (personality) {
-                    PersonalityArchetype.AFFECTIONATE -> cheekArgb
-                    PersonalityArchetype.CURIOUS -> 0xFFFFD873.toInt()
-                    PersonalityArchetype.SERENE -> 0xFF9FB8FF.toInt()
-                    else -> edgeArgb
-                }
-                strokePaint.color = withAlpha(motifColor, 0.34f)
-                strokePaint.strokeWidth = 2.6f
-                canvas.drawCircle(0f, 0f, radius * (1.28f + sin(timeSec * 1.3f) * 0.03f), strokePaint)
-            }
-
-            // Main jelly-glass orb
-            fillPaint.shader = RadialGradient(
-                gazeX * radius * 0.08f, radius * 0.05f, radius,
-                intArrayOf(
-                    coreArgb,
-                    withAlpha(coreArgb, 0.95f),
-                    withAlpha(edgeArgb, 0.90f),
-                    withAlpha(haloArgb, 0.78f)
-                ),
-                floatArrayOf(0f, 0.56f, 0.84f, 1f),
-                Shader.TileMode.CLAMP
-            )
-            canvas.drawCircle(0f, 0f, radius, fillPaint)
-
-            // Stage 2+ inner light nucleus
-            if (stage.stageNumber >= GrowthStage.GLOW.stageNumber) {
-                val coreR = radius * (if (stage == GrowthStage.ASTRAL) 0.54f else 0.44f) * (0.9f + 0.1f * sin(timeSec * 2.2f))
-                fillPaint.shader = RadialGradient(
-                    0f, radius * 0.22f, coreR,
-                    intArrayOf(withAlpha(Color.WHITE, 0.40f), Color.TRANSPARENT),
-                    floatArrayOf(0f, 1f),
-                    Shader.TileMode.CLAMP
-                )
-                canvas.drawCircle(0f, radius * 0.22f, coreR, fillPaint)
-            }
-
-            // Subtle lower floor bounce-light + soft top highlight
-            fillPaint.shader = RadialGradient(
-                0f, radius * 0.66f, radius * 0.54f,
-                intArrayOf(withAlpha(Color.WHITE, 0.20f), Color.TRANSPARENT),
-                floatArrayOf(0f, 1f),
-                Shader.TileMode.CLAMP
-            )
-            canvas.drawCircle(0f, 0f, radius * 0.96f, fillPaint)
-
-            fillPaint.shader = RadialGradient(
-                -radius * 0.28f, -radius * 0.34f, radius * 0.72f,
-                intArrayOf(withAlpha(Color.WHITE, 0.32f), withAlpha(Color.WHITE, 0.06f), Color.TRANSPARENT),
-                floatArrayOf(0f, 0.55f, 1f),
-                Shader.TileMode.CLAMP
-            )
-            canvas.drawCircle(0f, 0f, radius, fillPaint)
-
-            // Glossy jelly specular crescent + glint dot
-            strokePaint.shader = null
-            strokePaint.color = withAlpha(Color.WHITE, 0.46f)
-            strokePaint.strokeWidth = radius * 0.064f
-            tempPath.reset()
-            tempPath.moveTo(-radius * 0.52f, -radius * 0.26f)
-            tempPath.quadTo(-radius * 0.40f, -radius * 0.60f, -radius * 0.08f, -radius * 0.64f)
-            canvas.drawPath(tempPath, strokePaint)
-            fillPaint.shader = null
-            fillPaint.color = withAlpha(Color.WHITE, 0.58f)
-            canvas.drawCircle(-radius * 0.56f, -radius * 0.14f, radius * 0.034f, fillPaint)
-
-            // Rim sheen
-            strokePaint.shader = LinearGradient(
-                0f, -radius, 0f, radius,
-                intArrayOf(withAlpha(Color.WHITE, 0.65f), withAlpha(edgeArgb, 0.32f), withAlpha(Color.WHITE, 0.25f)),
-                null,
-                Shader.TileMode.CLAMP
-            )
-            strokePaint.strokeWidth = if (stage == GrowthStage.ASTRAL) 3.1f else 2.6f
-            canvas.drawCircle(0f, 0f, radius - 1.5f, strokePaint)
-            strokePaint.shader = null
-
-            // 4. 3D-projected pure-white pill eyes (or happy curved arcs on tap)
-            val faceX = gazeX * radius * 0.32f
-            val faceY = gazeY * radius * 0.24f - radius * 0.12f
-            val hCompress = (1f - abs(gazeX) * 0.20f).coerceIn(0.76f, 1f)
-            val eyeSpacing = radius * 0.235f * hCompress
-
-            if (happyTimer > 0f) {
-                val arcW = radius * 0.24f * hCompress
-                val arcH = radius * 0.15f
-                strokePaint.color = Color.WHITE
-                strokePaint.strokeWidth = radius * 0.095f
-                for (dir in listOf(-1f, 1f)) {
-                    val ex = faceX + dir * eyeSpacing
-                    tempPath.reset()
-                    tempPath.moveTo(ex - arcW / 2f, faceY + arcH * 0.3f)
-                    tempPath.quadTo(ex, faceY - arcH * 0.85f, ex + arcW / 2f, faceY + arcH * 0.3f)
-                    canvas.drawPath(tempPath, strokePaint)
-                }
+            // 3. Render Lumi via shared LumiCanvasRenderer (exact parity with main sanctuary & peek overlay)
+            val blinkPhase = timeSec % 4.6f
+            val blinkProgress = if (blinkPhase < 0.18f) {
+                sin((blinkPhase / 0.18f) * PI.toFloat())
             } else {
-                // Periodic gentle blink every ~4.6 seconds
-                val blinkPhase = timeSec % 4.6f
-                val blinkAmt = if (blinkPhase < 0.18f) {
-                    sin((blinkPhase / 0.18f) * PI.toFloat())
-                } else {
-                    0f
-                }
-                val openness = ((1f - blinkAmt) * (1f - restCozyFactor * 0.48f)).coerceIn(0.08f, 1f)
-                val pillW = radius * 0.195f
-                val pillH = radius * 0.36f * openness
-
-                fillPaint.shader = null
-                for (dir in listOf(-1f, 1f)) {
-                    val ex = faceX + dir * eyeSpacing
-                    val ey = faceY - dir * gazeX * radius * 0.03f
-                    val edgeProx = (abs(ex) / radius).coerceIn(0f, 0.85f)
-                    val ew = pillW * (1f - edgeProx * 0.24f)
-
-                    fillPaint.color = withAlpha(Color.WHITE, 0.24f)
-                    tempRect.set(ex - ew / 2f - 2.5f, ey - pillH / 2f - 2.5f, ex + ew / 2f + 2.5f, ey + pillH / 2f + 2.5f)
-                    canvas.drawRoundRect(tempRect, ew, ew, fillPaint)
-
-                    fillPaint.color = Color.WHITE
-                    tempRect.set(ex - ew / 2f, ey - pillH / 2f, ex + ew / 2f, ey + pillH / 2f)
-                    canvas.drawRoundRect(tempRect, ew / 2f, ew / 2f, fillPaint)
-                }
+                0f
             }
-
-            // 5. Stage 4 Astral constellation stars
-            if (stage == GrowthStage.ASTRAL) {
-                fillPaint.shader = null
-                val twoPi = 2f * PI.toFloat()
-                for (i in 0 until 4) {
-                    val angle = -timeSec * 0.42f + i * (twoPi / 4f)
-                    val sx = cos(angle) * radius * 1.40f
-                    val sy = sin(angle) * radius * 1.40f
-                    val twinkle = 0.55f + 0.45f * ((sin(timeSec * 3.0f + i * 1.6f) + 1f) * 0.5f)
-                    drawStar(canvas, sx, sy, radius * (0.06f + 0.03f * twinkle), withAlpha(0xFFFFF1B8.toInt(), twinkle))
-                }
-            }
-
-            // 6. Equipped Light Charm
-            drawCharm(canvas, snapshot.equippedCharm, radius, aura, timeSec)
-
-            canvas.restore()
-        }
-
-        private fun drawCharm(
-            canvas: Canvas,
-            charm: LightCharm,
-            radius: Float,
-            aura: AuraColor,
-            timeSec: Float
-        ) {
-            if (charm == LightCharm.NONE) return
-            val bob = sin(timeSec * 2.5f) * (radius * 0.045f)
-            fillPaint.shader = null
-            strokePaint.shader = null
-
-            when (charm) {
-                LightCharm.NONE -> Unit
-
-                LightCharm.DEW_DROP -> {
-                    val dx = radius * 0.05f
-                    val dy = -radius * 1.24f + bob
-                    val r = radius * 0.15f
-                    tempPath.reset()
-                    tempPath.moveTo(dx, dy - r * 1.35f)
-                    tempPath.cubicTo(dx + r * 0.95f, dy - r * 0.1f, dx + r * 0.95f, dy + r * 1.05f, dx, dy + r * 1.05f)
-                    tempPath.cubicTo(dx - r * 0.95f, dy + r * 1.05f, dx - r * 0.95f, dy - r * 0.1f, dx, dy - r * 1.35f)
-                    tempPath.close()
-                    fillPaint.shader = LinearGradient(
-                        dx, dy - r * 1.3f, dx, dy + r * 1.1f,
-                        intArrayOf(Color.WHITE, 0xFFB5ECFF.toInt(), aura.haloGlow.toArgb()),
-                        null,
-                        Shader.TileMode.CLAMP
-                    )
-                    canvas.drawPath(tempPath, fillPaint)
-                    fillPaint.shader = null
-                }
-
-                LightCharm.STAR_CROWN -> {
-                    val cy = -radius * 1.18f + bob
-                    drawStar(canvas, 0f, cy - radius * 0.07f, radius * 0.18f, 0xFFFFC95C.toInt())
-                    drawStar(canvas, -radius * 0.29f, cy + radius * 0.05f, radius * 0.11f, 0xFFFFE599.toInt())
-                    drawStar(canvas, radius * 0.29f, cy + radius * 0.05f, radius * 0.11f, 0xFFFFE599.toInt())
-                }
-
-                LightCharm.CRESCENT_HALO -> {
-                    val hy = -radius * 1.23f + bob
-                    strokePaint.color = withAlpha(0xFFD5E1FF.toInt(), 0.78f)
-                    strokePaint.strokeWidth = 2.6f
-                    tempRect.set(-radius * 0.44f, hy - radius * 0.09f, radius * 0.44f, hy + radius * 0.09f)
-                    canvas.drawOval(tempRect, strokePaint)
-
-                    val mx = radius * 0.36f
-                    val my = hy - radius * 0.08f
-                    val mr = radius * 0.13f
-                    fillPaint.color = 0xFF8AA8FF.toInt()
-                    canvas.drawCircle(mx, my, mr, fillPaint)
-                    fillPaint.color = 0xFFF6F9FF.toInt()
-                    canvas.drawCircle(mx + mr * 0.42f, my - mr * 0.22f, mr * 0.82f, fillPaint)
-                }
-
-                LightCharm.FIREFLY_RING -> {
-                    val twoPi = 2f * PI.toFloat()
-                    for (i in 0 until 3) {
-                        val angle = timeSec * 1.35f + i * (twoPi / 3f)
-                        val ox = cos(angle) * radius * 1.28f
-                        val oy = sin(angle) * radius * 0.42f - radius * 0.18f
-                        val alpha = (0.48f + 0.52f * ((sin(angle) + 1f) * 0.5f)).coerceIn(0.35f, 1f)
-                        fillPaint.color = withAlpha(0xFFFFDE7A.toInt(), 0.55f * alpha)
-                        canvas.drawCircle(ox, oy, radius * 0.13f, fillPaint)
-                        fillPaint.color = withAlpha(Color.WHITE, 0.95f * alpha)
-                        canvas.drawCircle(ox, oy, radius * 0.055f, fillPaint)
-                    }
-                }
-            }
-        }
-
-        private fun drawStar(canvas: Canvas, cx: Float, cy: Float, s: Float, color: Int) {
-            val inner = s * 0.26f
-            tempPath.reset()
-            tempPath.moveTo(cx, cy - s)
-            tempPath.lineTo(cx + inner, cy - inner)
-            tempPath.lineTo(cx + s, cy)
-            tempPath.lineTo(cx + inner, cy + inner)
-            tempPath.lineTo(cx, cy + s)
-            tempPath.lineTo(cx - inner, cy + inner)
-            tempPath.lineTo(cx - s, cy)
-            tempPath.lineTo(cx - inner, cy - inner)
-            tempPath.close()
-            fillPaint.color = color
-            canvas.drawPath(tempPath, fillPaint)
+            lumiRenderer.drawLumi(
+                canvas = canvas,
+                snapshot = snapshot,
+                cx = cx,
+                cy = cy,
+                radius = radius,
+                scaleX = scaleX,
+                scaleY = scaleY,
+                tiltDeg = sin(timeSec * 3.1f) * 4.5f * musicGrooveFactor,
+                gazeX = gazeX,
+                gazeY = gazeY,
+                blinkProgress = blinkProgress,
+                drowsyLidAmount = restCozyFactor * 0.72f,
+                faceStyle = if (happyTimer > 0f) LumiCanvasFaceStyle.HAPPY_PET else LumiCanvasFaceStyle.IDLE,
+                timeSec = timeSec,
+                softOuterBloomAlpha = 0f,
+                mannerAlphaScale = mannerAlphaScale,
+                charmScale = 1f
+            )
         }
 
         private fun drawWallpaperWeather(

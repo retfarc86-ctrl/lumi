@@ -5,12 +5,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.RadialGradient
-import android.graphics.RectF
-import android.graphics.Shader
 import android.os.Build
-import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -19,8 +14,6 @@ import android.view.MotionEvent
 import android.view.View
 import androidx.core.graphics.ColorUtils
 import com.example.data.AmbientSnapshot
-import com.example.data.AuraColor
-import com.example.data.GrowthStage
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -39,7 +32,9 @@ enum class PeekStyle {
 
 /**
  * Lightweight, silent Canvas View rendering Lumi peeking gently from a screen edge.
- * Runs Choreographer strictly during its brief 3-5s on-screen life and never plays audio.
+ * Delegates all creature rendering to the shared LumiCanvasRenderer so body translucency,
+ * radial aura glow, pure-white pill eyes, growth motifs, and LightCharm match the main
+ * app and live wallpaper seamlessly.
  */
 @SuppressLint("ViewConstructor")
 class LumiPeekOverlayView(
@@ -60,24 +55,10 @@ class LumiPeekOverlayView(
     }
 
     private val density = resources.displayMetrics.density
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val eyePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(232, 24, 38, 60)
+    private val renderer = LumiCanvasRenderer()
+    private val sparklePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
-    private val eyeStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(226, 24, 38, 60)
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-    }
-    private val sparklePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val ovalRect = RectF()
-    private val arcPath = Path()
-
-    private val bodyCoreColor: Int
-    private val bodyEdgeColor: Int
-    private val haloGlowColor: Int
-    private val cheekBlushColor: Int
 
     private val holdDurationSec: Float = when (style) {
         PeekStyle.CURIOUS_EDGE -> 3.3f + Random.nextFloat() * 1.4f
@@ -93,7 +74,7 @@ class LumiPeekOverlayView(
 
     private var lastBodyCenterX = 0f
     private var lastBodyCenterY = 0f
-    private var lastBodyRadius = 32f * density
+    private var lastBodyRadius = 28f * density
     private var startledFromProgress = 1f
 
     private val frameCallback = object : Choreographer.FrameCallback {
@@ -114,11 +95,6 @@ class LumiPeekOverlayView(
     }
 
     init {
-        val (fallbackCore, fallbackEdge, fallbackHalo, fallbackBlush) = resolveAuraPalette(snapshot.auraColor)
-        bodyCoreColor = snapshot.dyedBodyCoreArgb ?: fallbackCore
-        bodyEdgeColor = snapshot.dyedBodyEdgeArgb ?: fallbackEdge
-        haloGlowColor = snapshot.dyedHaloGlowArgb ?: fallbackHalo
-        cheekBlushColor = snapshot.dyedCheekBlushArgb ?: fallbackBlush
         isClickable = true
         isFocusable = false
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -167,7 +143,7 @@ class LumiPeekOverlayView(
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             val dist = hypot(event.x - lastBodyCenterX, event.y - lastBodyCenterY)
-            if (dist <= lastBodyRadius * 1.45f) {
+            if (dist <= lastBodyRadius * 1.48f) {
                 triggerStartled()
                 return true
             }
@@ -226,7 +202,6 @@ class LumiPeekOverlayView(
             Phase.STARTLED -> {
                 val t = (phaseElapsedSec / STARTLED_DURATION_SEC).coerceIn(0f, 1f)
                 if (t < 0.34f) {
-                    // Brief flinch & pop outward slightly before darting away
                     val pop = sin((t / 0.34f) * PI.toFloat())
                     (startledFromProgress + pop * 0.14f).coerceAtMost(1.16f)
                 } else {
@@ -249,48 +224,46 @@ class LumiPeekOverlayView(
         val slide = currentSlideProgress()
         if (slide <= 0.005f) return
 
-        val radius = (minOf(width, height) * 0.33f).coerceIn(24f * density, 38f * density)
-        val breath = sin(totalElapsedSec * if (style == PeekStyle.SHADE_SLEEPY) 1.55f else 2.25f)
+        // Compact radius with generous transparent margin inside the overlay window so outer aura
+        // and charms fade completely to 0 alpha without ever clipping against the window bounds
+        val radius = (minOf(width * 0.27f, height * 0.185f)).coerceIn(22f * density, 31f * density)
+        val breathWave = sin(totalElapsedSec * if (style == PeekStyle.SHADE_SLEEPY) 1.55f else 2.0f) +
+            0.22f * sin(totalElapsedSec * 3.8f - 0.6f)
         val isStartled = phase == Phase.STARTLED
 
-        val scaleX = if (isStartled) {
-            val flinch = sin((phaseElapsedSec * 36f).coerceAtMost(12f)) * 0.08f
-            0.94f + flinch
-        } else if (style == PeekStyle.SHADE_SLEEPY) {
-            1.08f + breath * 0.03f
-        } else {
-            1.0f + breath * 0.028f
+        val scaleX = when {
+            isStartled -> 0.93f + sin((phaseElapsedSec * 36f).coerceAtMost(12f)) * 0.07f
+            style == PeekStyle.SHADE_SLEEPY -> 1.07f + breathWave * 0.024f
+            else -> 1.0f + breathWave * 0.024f
+        }
+        val scaleY = when {
+            isStartled -> 1.09f
+            style == PeekStyle.SHADE_SLEEPY -> 0.92f - breathWave * 0.022f
+            else -> 1.0f - breathWave * 0.024f
         }
 
-        val scaleY = if (isStartled) {
-            1.08f
-        } else if (style == PeekStyle.SHADE_SLEEPY) {
-            0.90f - breath * 0.025f
-        } else {
-            1.0f - breath * 0.028f
-        }
-
-        // Half-body protrusion: Lumi hides behind the screen edge and peeks ~56% of its face out
-        val hiddenOffset = -radius * 1.08f
-        val peekedOffset = radius * (if (style == PeekStyle.SHADE_SLEEPY) 0.44f else 0.56f)
+        // Slide smoothly out from behind the physical screen bezel (~half-body peeking)
+        val hiddenOffset = -radius * 1.55f
+        val peekedOffset = radius * (if (style == PeekStyle.SHADE_SLEEPY) 0.44f else 0.50f)
         val edgeDist = hiddenOffset + (peekedOffset - hiddenOffset) * slide
 
         val shakeX = if (isStartled && phaseElapsedSec < 0.16f) {
-            sin(phaseElapsedSec * 92f) * 3.8f * density
+            sin(phaseElapsedSec * 92f) * 3.4f * density
         } else {
             0f
         }
         val bobY = if (isStartled) {
-            -sin((phaseElapsedSec / STARTLED_DURATION_SEC).coerceIn(0f, 1f) * PI.toFloat()) * 7f * density
+            -sin((phaseElapsedSec / STARTLED_DURATION_SEC).coerceIn(0f, 1f) * PI.toFloat()) * 6.5f * density
         } else {
-            sin(totalElapsedSec * 1.9f) * 2.6f * density
+            sin(totalElapsedSec * 1.85f) * 2.4f * density
         }
 
         val cx = when (edge) {
             PeekEdge.LEFT -> edgeDist + shakeX
             PeekEdge.RIGHT -> width - edgeDist + shakeX
         }
-        val cy = height * 0.52f + bobY
+        // Slightly below vertical center to give top charms & halo extra unclipped headroom
+        val cy = height * 0.54f + bobY
 
         lastBodyCenterX = cx
         lastBodyCenterY = cy
@@ -298,169 +271,75 @@ class LumiPeekOverlayView(
 
         val lookDir = if (edge == PeekEdge.LEFT) 1f else -1f
         val tiltDeg = when {
-            isStartled -> -lookDir * 14f
-            style == PeekStyle.SHADE_SLEEPY -> lookDir * (6f + sin(totalElapsedSec * 1.1f) * 2.2f)
-            else -> lookDir * (10f + sin(totalElapsedSec * 1.4f) * 4.5f)
+            isStartled -> -lookDir * 13f
+            style == PeekStyle.SHADE_SLEEPY -> lookDir * (6f + sin(totalElapsedSec * 1.1f) * 2.0f)
+            else -> lookDir * (10f + sin(totalElapsedSec * 1.35f) * 4.2f)
         }
 
-        canvas.save()
-        canvas.translate(cx, cy)
-        canvas.rotate(tiltDeg)
-        canvas.scale(scaleX, scaleY)
-
-        // 1. Soft atmospheric halo behind Lumi
-        val haloR = radius * 1.62f
-        paint.style = Paint.Style.FILL
-        paint.shader = RadialGradient(
-            0f,
-            0f,
-            haloR,
-            intArrayOf(
-                ColorUtils.setAlphaComponent(haloGlowColor, 128),
-                ColorUtils.setAlphaComponent(haloGlowColor, 38),
-                Color.TRANSPARENT
-            ),
-            floatArrayOf(0f, 0.55f, 1f),
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawCircle(0f, 0f, haloR, paint)
-
-        // 2. Translucent jelly body
-        paint.shader = RadialGradient(
-            -radius * 0.24f * lookDir,
-            -radius * 0.28f,
-            radius * 1.32f,
-            intArrayOf(
-                Color.argb(244, 255, 255, 255),
-                ColorUtils.setAlphaComponent(bodyCoreColor, 236),
-                ColorUtils.setAlphaComponent(bodyEdgeColor, 224)
-            ),
-            floatArrayOf(0f, 0.50f, 1f),
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawCircle(0f, 0f, radius, paint)
-        paint.shader = null
-
-        // 3. Subtle luminous inner core for evolved stages
-        if (snapshot.growthStage != GrowthStage.SPROUT) {
-            paint.color = ColorUtils.setAlphaComponent(Color.WHITE, 96)
-            canvas.drawCircle(0f, radius * 0.04f, radius * 0.42f, paint)
+        // Spherical 3D gaze directed out toward the screen so both white pill eyes peek clearly
+        val gazeX = when {
+            isStartled -> lookDir * 0.52f
+            style == PeekStyle.SHADE_SLEEPY -> lookDir * 0.46f
+            else -> (lookDir * 0.58f + sin(totalElapsedSec * 1.65f) * 0.22f).coerceIn(-0.92f, 0.92f)
+        }
+        val gazeY = when {
+            isStartled -> -0.10f
+            style == PeekStyle.SHADE_SLEEPY -> 0.14f
+            else -> cos(totalElapsedSec * 1.15f) * 0.22f
         }
 
-        // 4. Delicate glass rim highlight
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 1.25f * density
-        paint.color = Color.argb(135, 255, 255, 255)
-        canvas.drawCircle(0f, 0f, radius - 0.8f * density, paint)
-
-        // 5. Top specular gloss crescent
-        paint.style = Paint.Style.FILL
-        paint.color = Color.argb(145, 255, 255, 255)
-        ovalRect.set(
-            -radius * 0.44f,
-            -radius * 0.72f,
-            radius * 0.24f,
-            -radius * 0.36f
-        )
-        canvas.drawOval(ovalRect, paint)
-
-        // 6. Face shifted slightly toward the visible screen side
-        val faceShiftX = lookDir * radius * 0.16f
-        val curiousSweepX = if (style == PeekStyle.CURIOUS_EDGE && !isStartled) {
-            sin(totalElapsedSec * 1.75f) * radius * 0.08f
-        } else {
-            0f
-        }
-        val curiousSweepY = if (style == PeekStyle.CURIOUS_EDGE && !isStartled) {
-            cos(totalElapsedSec * 1.15f) * radius * 0.06f
+        // Natural soft blink cycle while curious
+        val blinkPhase = totalElapsedSec % 3.4f
+        val blinkProgress = if (style == PeekStyle.CURIOUS_EDGE && !isStartled && blinkPhase < 0.17f) {
+            sin((blinkPhase / 0.17f) * PI.toFloat())
         } else {
             0f
         }
 
-        val eyeSpacing = radius * 0.31f
-        val eyeY = -radius * 0.02f + curiousSweepY
-        val leftEyeX = faceShiftX - eyeSpacing + curiousSweepX
-        val rightEyeX = faceShiftX + eyeSpacing + curiousSweepX
-
-        // Soft cheek blush
-        paint.color = ColorUtils.setAlphaComponent(cheekBlushColor, if (isStartled) 132 else 95)
-        canvas.drawOval(
-            leftEyeX - radius * 0.18f,
-            eyeY + radius * 0.14f,
-            leftEyeX + radius * 0.14f,
-            eyeY + radius * 0.32f,
-            paint
-        )
-        canvas.drawOval(
-            rightEyeX - radius * 0.14f,
-            eyeY + radius * 0.14f,
-            rightEyeX + radius * 0.18f,
-            eyeY + radius * 0.32f,
-            paint
-        )
-
-        // Periodic natural blink while curious
-        val blinkCycle = totalElapsedSec % 3.1f
-        val isBlinking = style == PeekStyle.CURIOUS_EDGE && !isStartled && blinkCycle in 2.86f..2.98f
-
-        when {
-            style == PeekStyle.SHADE_SLEEPY && !isStartled -> {
-                // Peaceful closed sleeping eye arcs
-                eyeStrokePaint.strokeWidth = 2.0f * density
-                drawSleepyEyeArc(canvas, leftEyeX, eyeY + radius * 0.03f, radius * 0.13f)
-                drawSleepyEyeArc(canvas, rightEyeX, eyeY + radius * 0.03f, radius * 0.13f)
-            }
-            isBlinking -> {
-                eyeStrokePaint.strokeWidth = 1.9f * density
-                canvas.drawLine(
-                    leftEyeX - radius * 0.11f,
-                    eyeY,
-                    leftEyeX + radius * 0.11f,
-                    eyeY,
-                    eyeStrokePaint
-                )
-                canvas.drawLine(
-                    rightEyeX - radius * 0.11f,
-                    eyeY,
-                    rightEyeX + radius * 0.11f,
-                    eyeY,
-                    eyeStrokePaint
-                )
-            }
-            else -> {
-                val eyeR = radius * if (isStartled) 0.135f else 0.112f
-                canvas.drawCircle(leftEyeX, eyeY, eyeR, eyePaint)
-                canvas.drawCircle(rightEyeX, eyeY, eyeR, eyePaint)
-                // Tiny starlight eye catchlights
-                paint.color = Color.argb(235, 255, 255, 255)
-                val glintR = eyeR * 0.38f
-                canvas.drawCircle(leftEyeX - eyeR * 0.28f, eyeY - eyeR * 0.30f, glintR, paint)
-                canvas.drawCircle(rightEyeX - eyeR * 0.28f, eyeY - eyeR * 0.30f, glintR, paint)
-            }
+        val faceStyle = when {
+            isStartled -> LumiCanvasFaceStyle.SURPRISED
+            style == PeekStyle.SHADE_SLEEPY -> LumiCanvasFaceStyle.SLEEPY
+            else -> LumiCanvasFaceStyle.IDLE
         }
 
-        // Startled little sparkle droplets bursting gently around Lumi when poked
+        renderer.drawLumi(
+            canvas = canvas,
+            snapshot = snapshot,
+            cx = cx,
+            cy = cy,
+            radius = radius,
+            scaleX = scaleX,
+            scaleY = scaleY,
+            tiltDeg = tiltDeg,
+            gazeX = gazeX,
+            gazeY = gazeY,
+            blinkProgress = blinkProgress,
+            drowsyLidAmount = if (style == PeekStyle.SHADE_SLEEPY) 0.4f else 0f,
+            faceStyle = faceStyle,
+            timeSec = totalElapsedSec,
+            softOuterBloomAlpha = 0.20f * slide.coerceIn(0f, 1f),
+            mannerAlphaScale = 1f,
+            charmScale = 0.86f
+        )
+
+        // Startled delicate white starlight droplets when poked
         if (isStartled) {
             val burst = (phaseElapsedSec / STARTLED_DURATION_SEC).coerceIn(0f, 1f)
-            val alpha = ((1f - burst) * 215).toInt().coerceIn(0, 255)
-            sparklePaint.color = ColorUtils.setAlphaComponent(Color.WHITE, alpha)
+            val alpha = ((1f - burst) * 220).toInt().coerceIn(0, 255)
+            val baseColor = ColorUtils.setAlphaComponent(Color.WHITE, alpha)
             for (i in 0 until 3) {
-                val angle = (-0.75f + i * 0.72f) + if (edge == PeekEdge.RIGHT) PI.toFloat() else 0f
-                val dist = radius * (1.05f + burst * 0.55f)
-                val sx = cos(angle) * dist
-                val sy = sin(angle) * dist
-                canvas.drawCircle(sx, sy, (2.4f - burst * 1.2f) * density, sparklePaint)
+                val angle = (-0.72f + i * 0.72f) + if (edge == PeekEdge.RIGHT) PI.toFloat() else 0f
+                val dist = radius * (1.12f + burst * 0.56f)
+                val sx = cx + cos(angle) * dist
+                val sy = cy + sin(angle) * dist
+                if (i == 1) {
+                    renderer.drawFourPointStar(canvas, sx, sy, (3.4f - burst * 1.5f) * density, baseColor)
+                } else {
+                    sparklePaint.color = baseColor
+                    canvas.drawCircle(sx, sy, (2.1f - burst * 1.0f) * density, sparklePaint)
+                }
             }
         }
-
-        canvas.restore()
-    }
-
-    private fun drawSleepyEyeArc(canvas: Canvas, cx: Float, cy: Float, halfW: Float) {
-        arcPath.reset()
-        arcPath.moveTo(cx - halfW, cy - halfW * 0.12f)
-        arcPath.quadTo(cx, cy + halfW * 0.52f, cx + halfW, cy - halfW * 0.12f)
-        canvas.drawPath(arcPath, eyeStrokePaint)
     }
 
     private fun playGentleTapHaptic() {
@@ -480,41 +359,6 @@ class LumiPeekOverlayView(
                     vibrator.vibrate(16L)
                 }
             }
-        }
-    }
-
-    private fun resolveAuraPalette(aura: AuraColor): IntArray {
-        return when (aura) {
-            AuraColor.MOONBEAM -> intArrayOf(
-                Color.rgb(184, 224, 255),
-                Color.rgb(112, 174, 245),
-                Color.rgb(142, 204, 255),
-                Color.rgb(255, 174, 198)
-            )
-            AuraColor.SKY_CYAN -> intArrayOf(
-                Color.rgb(174, 242, 248),
-                Color.rgb(88, 198, 224),
-                Color.rgb(122, 226, 244),
-                Color.rgb(255, 182, 200)
-            )
-            AuraColor.PEACH_GLOW -> intArrayOf(
-                Color.rgb(255, 214, 196),
-                Color.rgb(245, 152, 134),
-                Color.rgb(255, 196, 172),
-                Color.rgb(255, 146, 168)
-            )
-            AuraColor.LAVENDER -> intArrayOf(
-                Color.rgb(220, 204, 255),
-                Color.rgb(158, 134, 236),
-                Color.rgb(196, 174, 255),
-                Color.rgb(255, 172, 212)
-            )
-            AuraColor.MINT_DEW -> intArrayOf(
-                Color.rgb(188, 248, 222),
-                Color.rgb(102, 208, 174),
-                Color.rgb(142, 236, 204),
-                Color.rgb(255, 186, 196)
-            )
         }
     }
 

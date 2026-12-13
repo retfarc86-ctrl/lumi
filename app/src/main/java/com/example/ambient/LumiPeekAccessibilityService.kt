@@ -216,8 +216,9 @@ class LumiPeekAccessibilityService : AccessibilityService() {
 
         val dm = resources.displayMetrics
         val density = dm.density
-        val overlayW = (106f * density).toInt()
-        val overlayH = (128f * density).toInt()
+        // Generous transparent margin so soft outer aura glow & top charms fade to 0 alpha unclipped
+        val overlayW = (108f * density).toInt()
+        val overlayH = (160f * density).toInt()
 
         // Safe Y band: 20% to 45% from top of screen (clear of back gestures & thumb scrolling)
         val screenH = dm.heightPixels.coerceAtLeast(overlayH * 2)
