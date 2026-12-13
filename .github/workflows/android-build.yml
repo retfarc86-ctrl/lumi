@@ -54,28 +54,26 @@ jobs:
           if [ -n "${SDKMANAGER}" ]; then
             set +o pipefail
             yes | "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --licenses >/dev/null 2>&1 || true
+            yes | "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --install "cmdline-tools;latest" "platform-tools" "platforms;android-36.1" "build-tools;36.1.0" || \
+              yes | "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --install "platform-tools" "platforms;android-36.1" "build-tools;36.0.0" || true
+            yes | "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --licenses >/dev/null 2>&1 || true
             set -o pipefail
-            "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --install "platform-tools" "platforms;android-36.1" || \
-              "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --install "platform-tools" "platforms;android-36"
-            "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --install "build-tools;36.1.0" || \
-              "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --install "build-tools;36.0.0" || true
-            if [ -d "${SDK_ROOT}/platforms/android-36" ] && [ ! -d "${SDK_ROOT}/platforms/android-36.1" ]; then
-              ln -s "${SDK_ROOT}/platforms/android-36" "${SDK_ROOT}/platforms/android-36.1"
-            fi
           fi
+          ls -la "${SDK_ROOT}/platforms" || true
           echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
 
-      - name: Restore debug.keystore
+      - name: Restore or generate debug.keystore
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ -n "${DEBUG_KEYSTORE_BASE64}" ]; then
-            printf '%s' "${DEBUG_KEYSTORE_BASE64}" | tr -d '\r\n' | base64 --decode > debug.keystore
+            printf '%s' "${DEBUG_KEYSTORE_BASE64}" | tr -d ' \t\r\n' | base64 --decode > debug.keystore || rm -f debug.keystore
           elif [ -s debug.keystore.base64 ]; then
-            tr -d '\r\n' < debug.keystore.base64 | base64 --decode > debug.keystore
+            tr -d ' \t\r\n' < debug.keystore.base64 | base64 --decode > debug.keystore || rm -f debug.keystore
           fi
-          if [ ! -s debug.keystore ]; then
+          if [ ! -s debug.keystore ] || ! keytool -list -keystore debug.keystore -storepass android >/dev/null 2>&1; then
+            rm -f debug.keystore
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -storepass android \
@@ -85,19 +83,37 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Restore google-services.json from secret if provided
+      - name: Check google-services.json
         env:
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
           if [ -n "${GOOGLE_SERVICES_JSON_BASE64}" ]; then
-            printf '%s' "${GOOGLE_SERVICES_JSON_BASE64}" | tr -d '\r\n' | base64 --decode > app/google-services.json
+            printf '%s' "${GOOGLE_SERVICES_JSON_BASE64}" | tr -d ' \t\r\n' | base64 --decode > app/google-services.json
+          fi
+          if [ ! -s app/google-services.json ]; then
+            echo "::warning::app/google-services.json is missing. Add GOOGLE_SERVICES_JSON_BASE64 secret to enable Firebase in CI builds."
           fi
 
       - name: Ensure gradlew is executable
         run: chmod +x gradlew
 
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --stacktrace
+        run: |
+          set +e
+          ./gradlew :app:assembleDebug --stacktrace --console=plain 2>&1 | tee gradle-build.log
+          EXIT_CODE=${PIPESTATUS[0]}
+          set -e
+          if [ "${EXIT_CODE}" -ne 0 ]; then
+            {
+              echo "### Build Debug APK Error Details"
+              echo '```text'
+              grep -E '^(FAILURE:|> |e: |Caused by:|Execution failed)' gradle-build.log | tail -n 60 || tail -n 60 gradle-build.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            FIRST_ERR="$(grep -m 1 -E '^(> |e: |Caused by:)' gradle-build.log || tail -n 1 gradle-build.log)"
+            echo "::error::${FIRST_ERR}"
+            exit "${EXIT_CODE}"
+          fi
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v6
@@ -137,14 +153,10 @@ jobs:
           if [ -n "${SDKMANAGER}" ]; then
             set +o pipefail
             yes | "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --licenses >/dev/null 2>&1 || true
+            yes | "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --install "cmdline-tools;latest" "platform-tools" "platforms;android-36.1" "build-tools;36.1.0" || \
+              yes | "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --install "platform-tools" "platforms;android-36.1" "build-tools;36.0.0" || true
+            yes | "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --licenses >/dev/null 2>&1 || true
             set -o pipefail
-            "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --install "platform-tools" "platforms;android-36.1" || \
-              "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --install "platform-tools" "platforms;android-36"
-            "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --install "build-tools;36.1.0" || \
-              "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --install "build-tools;36.0.0" || true
-            if [ -d "${SDK_ROOT}/platforms/android-36" ] && [ ! -d "${SDK_ROOT}/platforms/android-36.1" ]; then
-              ln -s "${SDK_ROOT}/platforms/android-36" "${SDK_ROOT}/platforms/android-36.1"
-            fi
           fi
           echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
@@ -159,14 +171,14 @@ jobs:
             echo "::error::Release build requires KEYSTORE_BASE64, STORE_PASSWORD, and KEY_PASSWORD repository secrets."
             exit 1
           fi
-          printf '%s' "${KEYSTORE_BASE64}" | tr -d '\r\n' | base64 --decode > my-upload-key.jks
+          printf '%s' "${KEYSTORE_BASE64}" | tr -d ' \t\r\n' | base64 --decode > my-upload-key.jks
 
       - name: Restore google-services.json from secret if provided
         env:
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
           if [ -n "${GOOGLE_SERVICES_JSON_BASE64}" ]; then
-            printf '%s' "${GOOGLE_SERVICES_JSON_BASE64}" | tr -d '\r\n' | base64 --decode > app/google-services.json
+            printf '%s' "${GOOGLE_SERVICES_JSON_BASE64}" | tr -d ' \t\r\n' | base64 --decode > app/google-services.json
           fi
 
       - name: Ensure gradlew is executable
@@ -177,7 +189,22 @@ jobs:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew :app:assembleRelease :app:bundleRelease --stacktrace
+        run: |
+          set +e
+          ./gradlew :app:assembleRelease :app:bundleRelease --stacktrace --console=plain 2>&1 | tee gradle-build.log
+          EXIT_CODE=${PIPESTATUS[0]}
+          set -e
+          if [ "${EXIT_CODE}" -ne 0 ]; then
+            {
+              echo "### Build Release Error Details"
+              echo '```text'
+              grep -E '^(FAILURE:|> |e: |Caused by:|Execution failed)' gradle-build.log | tail -n 60 || tail -n 60 gradle-build.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            FIRST_ERR="$(grep -m 1 -E '^(> |e: |Caused by:)' gradle-build.log || tail -n 1 gradle-build.log)"
+            echo "::error::${FIRST_ERR}"
+            exit "${EXIT_CODE}"
+          fi
 
       - name: Upload Release Artifacts
         uses: actions/upload-artifact@v6
