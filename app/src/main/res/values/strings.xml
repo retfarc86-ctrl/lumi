@@ -141,6 +141,15 @@
     <string name="habit_visit_learning">これから覚えるよ</string>
     <string name="charging_badge">充電中</string>
 
+    <!-- Voice Talk to Lumi -->
+    <string name="voice_talk_action">はなす</string>
+    <string name="voice_listening_label">きいてるよ…</string>
+    <string name="voice_listening_hint">ルミにそっと話しかけてみてね</string>
+    <string name="cd_voice_talk">マイクでルミに話しかける</string>
+    <string name="voice_permission_denied">マイクの許可があると、ルミに声で話しかけられます</string>
+    <string name="voice_unavailable">この端末では音声認識を利用できません</string>
+    <string name="voice_no_match">うまく聞き取れませんでした。もう一度話しかけてみてね</string>
+
     <!-- Errors & Messages -->
     <string name="error_load_companion">データの読み込みに失敗しました</string>
     <string name="error_sync_failed">クラウド同期に失敗しました。通信環境をご確認ください。</string>

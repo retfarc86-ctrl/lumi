@@ -31,22 +31,40 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
 
-      - name: Accept Android SDK licenses
+      - name: Install Android SDK API 36.1 and accept licenses
         run: |
-          if [ -n "${ANDROID_HOME:-}" ] && [ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "${SDKMANAGER}" ]; then
+            SDKMANAGER="$(command -v sdkmanager || true)"
           fi
+          if [ -n "${SDKMANAGER}" ]; then
+            set +o pipefail
+            yes | "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --licenses >/dev/null 2>&1 || true
+            set -o pipefail
+            "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --install "platform-tools" "platforms;android-36.1" || \
+              "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --install "platform-tools" "platforms;android-36"
+            "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --install "build-tools;36.1.0" || \
+              "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --install "build-tools;36.0.0" || true
+            if [ -d "${SDK_ROOT}/platforms/android-36" ] && [ ! -d "${SDK_ROOT}/platforms/android-36.1" ]; then
+              ln -s "${SDK_ROOT}/platforms/android-36" "${SDK_ROOT}/platforms/android-36.1"
+            fi
+          fi
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
 
       - name: Restore debug.keystore
         env:
@@ -54,9 +72,10 @@ jobs:
         run: |
           if [ -n "${DEBUG_KEYSTORE_BASE64}" ]; then
             printf '%s' "${DEBUG_KEYSTORE_BASE64}" | tr -d '\r\n' | base64 --decode > debug.keystore
-          elif [ -f debug.keystore.base64 ]; then
+          elif [ -s debug.keystore.base64 ]; then
             tr -d '\r\n' < debug.keystore.base64 | base64 --decode > debug.keystore
-          else
+          fi
+          if [ ! -s debug.keystore ]; then
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -storepass android \
@@ -81,7 +100,7 @@ jobs:
         run: ./gradlew :app:assembleDebug --stacktrace
 
       - name: Upload Debug APK artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: Lumi-debug-apk
           path: app/build/outputs/apk/debug/*.apk
@@ -95,22 +114,40 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
 
-      - name: Accept Android SDK licenses
+      - name: Install Android SDK API 36.1 and accept licenses
         run: |
-          if [ -n "${ANDROID_HOME:-}" ] && [ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "${SDKMANAGER}" ]; then
+            SDKMANAGER="$(command -v sdkmanager || true)"
           fi
+          if [ -n "${SDKMANAGER}" ]; then
+            set +o pipefail
+            yes | "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --licenses >/dev/null 2>&1 || true
+            set -o pipefail
+            "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --install "platform-tools" "platforms;android-36.1" || \
+              "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --install "platform-tools" "platforms;android-36"
+            "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --install "build-tools;36.1.0" || \
+              "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --install "build-tools;36.0.0" || true
+            if [ -d "${SDK_ROOT}/platforms/android-36" ] && [ ! -d "${SDK_ROOT}/platforms/android-36.1" ]; then
+              ln -s "${SDK_ROOT}/platforms/android-36" "${SDK_ROOT}/platforms/android-36.1"
+            fi
+          fi
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
 
       - name: Decode Release Keystore & Verify Secrets
         env:
@@ -143,7 +180,7 @@ jobs:
         run: ./gradlew :app:assembleRelease :app:bundleRelease --stacktrace
 
       - name: Upload Release Artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: Lumi-release-artifacts
           path: |

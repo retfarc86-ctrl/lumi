@@ -66,6 +66,8 @@ class SanctuaryViewModel(
     private var napRecoveryJob: Job? = null
     private var mindJob: Job? = null
     private var thoughtAutoFadeJob: Job? = null
+    private var voiceBannerFadeJob: Job? = null
+    private var lastVoiceSyncMillis = 0L
 
     private val _activeMode = MutableStateFlow(SanctuaryMode.HOME)
     val activeMode: StateFlow<SanctuaryMode> = _activeMode.asStateFlow()
@@ -96,6 +98,9 @@ class SanctuaryViewModel(
 
     private val _lastQuietImpression = MutableStateFlow<String?>(null)
     val lastQuietImpression: StateFlow<String?> = _lastQuietImpression.asStateFlow()
+
+    private val _voiceReactionBanner = MutableStateFlow<String?>(null)
+    val voiceReactionBanner: StateFlow<String?> = _voiceReactionBanner.asStateFlow()
 
     private val _snackbarMessages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val snackbarMessages: SharedFlow<String> = _snackbarMessages.asSharedFlow()
@@ -316,10 +321,69 @@ class SanctuaryViewModel(
         }
     }
 
+    fun notifyVoiceMessage(message: String) {
+        if (message.isNotBlank()) {
+            _snackbarMessages.tryEmit(message)
+        }
+    }
+
+    fun onSpokenToLumi(utterance: String) {
+        val cleanUtterance = utterance.trim().take(140)
+        if (cleanUtterance.isEmpty()) return
+
+        if (_napModeActive.value) {
+            stopNapMode(recordRest = false)
+        }
+
+        val now = System.currentTimeMillis()
+        val current = (companionState.value as? UiState.Success)?.data
+        if (current != null && now - lastVoiceSyncMillis >= 2500L) {
+            lastVoiceSyncMillis = now
+            val newFullness = current.effectiveFullness(now)
+            val newHappiness = (current.effectiveHappiness(now) + 6).coerceAtMost(100)
+            val newExp = current.bondExp + 8L
+            val newLevel = (newExp / 100L) + 1L
+            val newAffection = (current.affectionTrait + 2L).coerceAtMost(100L)
+            val newCuriosity = (current.curiosityTrait + 1L).coerceAtMost(100L)
+
+            viewModelScope.launch {
+                val result = repository.recordCareAction(
+                    userId = currentUserId,
+                    newFullness = newFullness,
+                    newHappiness = newHappiness,
+                    newBondExp = newExp,
+                    newBondLevel = newLevel,
+                    newPetCount = current.petCount,
+                    newFeedCount = current.feedCount,
+                    newPlayCount = current.playCount,
+                    newAffectionTrait = newAffection,
+                    newCuriosityTrait = newCuriosity,
+                    newUsualVisitPhase = realWorldVisitPhase()
+                )
+                if (result.isSuccess && newLevel > current.bondLevel) {
+                    repository.addMemory(
+                        userId = currentUserId,
+                        category = MemoryCategory.MILESTONE,
+                        message = "${current.name}とのなかよし度が Lv.$newLevel にあがった！"
+                    )
+                }
+            }
+        }
+
+        triggerThoughtCycle(
+            recentEvent = "飼い主さんがやさしい声で話しかけてくれた",
+            force = true,
+            spokenMessage = cleanUtterance,
+            showVoiceWhisper = true
+        )
+    }
+
     private fun triggerThoughtCycle(
         recentEvent: String,
         force: Boolean,
-        profileOverride: CompanionProfile? = null
+        profileOverride: CompanionProfile? = null,
+        spokenMessage: String? = null,
+        showVoiceWhisper: Boolean = false
     ) {
         val now = System.currentTimeMillis()
         if (!force && now - lastAutoThoughtMillis < AUTO_THOUGHT_COOLDOWN_MS) {
@@ -354,7 +418,8 @@ class SanctuaryViewModel(
             isCharging = latestIsCharging,
             batteryPercent = latestBatteryPercent,
             usualVisitPhase = profile.resolvedUsualVisitPhase(),
-            equippedCharmName = if (equippedCharm == LightCharm.NONE) null else appContext.getString(equippedCharm.labelRes)
+            equippedCharmName = if (equippedCharm == LightCharm.NONE) null else appContext.getString(equippedCharm.labelRes),
+            spokenMessage = spokenMessage
         )
 
         mindJob?.cancel()
@@ -366,6 +431,14 @@ class SanctuaryViewModel(
                 _mindState.value = LumiMindUiState.Active(thought)
                 if (thought.quietImpression.isNotBlank()) {
                     _lastQuietImpression.value = thought.quietImpression
+                    if (showVoiceWhisper) {
+                        voiceBannerFadeJob?.cancel()
+                        _voiceReactionBanner.value = thought.quietImpression
+                        voiceBannerFadeJob = viewModelScope.launch {
+                            delay(VOICE_WHISPER_DURATION_MS)
+                            _voiceReactionBanner.value = null
+                        }
+                    }
                 }
                 thoughtAutoFadeJob = viewModelScope.launch {
                     delay(THOUGHT_DISPLAY_DURATION_MS)
@@ -689,5 +762,6 @@ class SanctuaryViewModel(
         const val STOP_TIMEOUT_MILLIS = 5000L
         const val AUTO_THOUGHT_COOLDOWN_MS = 22_000L
         const val THOUGHT_DISPLAY_DURATION_MS = 10_500L
+        const val VOICE_WHISPER_DURATION_MS = 6_800L
     }
 }

@@ -528,6 +528,45 @@ fun DrawScope.drawChargingShimmer(
     }
 }
 
+fun DrawScope.drawListeningWaves(
+    center: Offset,
+    baseRadius: Float,
+    aura: AuraColor,
+    voiceLevel: Float,
+    timeSec: Float
+) {
+    val energy = voiceLevel.coerceIn(0f, 1f)
+    // Soft luminous listening bloom that swells with the user's voice
+    val bloomRadius = baseRadius * (1.42f + energy * 0.45f)
+    drawCircle(
+        brush = Brush.radialGradient(
+            colorStops = arrayOf(
+                0.55f to aura.haloGlow.copy(alpha = 0.14f + energy * 0.18f),
+                0.82f to aura.bodyEdge.copy(alpha = 0.08f + energy * 0.10f),
+                1.0f to Color.Transparent
+            ),
+            center = center,
+            radius = bloomRadius
+        ),
+        radius = bloomRadius,
+        center = center
+    )
+
+    // 3 gentle concentric porcelain-glass sound-wave rings expanding outward
+    for (i in 0 until 3) {
+        val phase = ((timeSec * (0.55f + energy * 0.35f)) + i / 3f) % 1f
+        val ringRadius = baseRadius * (1.06f + phase * (0.68f + energy * 0.48f))
+        val ringAlpha = ((1f - phase) * (0.28f + energy * 0.42f)).coerceIn(0f, 0.72f)
+        val strokeWidth = (2.0f + energy * 2.2f) * (1f - phase * 0.45f)
+        drawCircle(
+            color = if (i % 2 == 0) aura.bodyCore.copy(alpha = ringAlpha) else aura.haloGlow.copy(alpha = ringAlpha),
+            radius = ringRadius,
+            center = center,
+            style = Stroke(width = strokeWidth)
+        )
+    }
+}
+
 fun DrawScope.drawLightCharm(
     charm: LightCharm,
     center: Offset,

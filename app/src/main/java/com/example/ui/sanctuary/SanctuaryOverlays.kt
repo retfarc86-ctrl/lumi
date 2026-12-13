@@ -15,7 +15,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,7 +51,9 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.BubbleChart
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Restaurant
@@ -366,10 +370,17 @@ fun NapLampControls(
     onSenseMind: () -> Unit,
     onDismissMindError: () -> Unit,
     modifier: Modifier = Modifier,
-    onEnterDeskMode: () -> Unit = {}
+    onEnterDeskMode: () -> Unit = {},
+    isListeningVoice: Boolean = false,
+    voicePartialText: String = "",
+    voiceReactionWhisper: String? = null,
+    onToggleVoiceTalk: () -> Unit = {}
 ) {
     val senseCd = stringResource(R.string.cd_sense_mind)
     val deskCd = stringResource(R.string.cd_desk_mode)
+    val voiceCd = stringResource(R.string.cd_voice_talk)
+    val scrollState = rememberScrollState()
+
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn() + slideInVertically { it / 2 },
@@ -378,8 +389,80 @@ fun NapLampControls(
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
         ) {
+            if (isListeningVoice) {
+                val pulseTransition = rememberInfiniteTransition(label = "voiceListeningDot")
+                val dotAlpha by pulseTransition.animateFloat(
+                    initialValue = 0.35f,
+                    targetValue = 1.0f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = 650),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "voiceDotAlpha"
+                )
+                Surface(
+                    color = MaterialTheme.colorScheme.background.copy(alpha = 0.94f),
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .padding(bottom = 8.dp)
+                        .widthIn(max = 360.dp)
+                        .testTag("voice_listening_bubble")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(SoftCoralSecondary.copy(alpha = dotAlpha))
+                        )
+                        Spacer(Modifier.width(9.dp))
+                        Text(
+                            text = voicePartialText.ifBlank { stringResource(R.string.voice_listening_hint) },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            } else if (!voiceReactionWhisper.isNullOrBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.background.copy(alpha = 0.92f),
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier
+                        .padding(bottom = 8.dp)
+                        .widthIn(max = 360.dp)
+                        .testTag("voice_whisper_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            text = voiceReactionWhisper,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
             if (mindState is LumiMindUiState.Error) {
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.94f),
@@ -427,6 +510,16 @@ fun NapLampControls(
                 }
             }
 
+            val voiceBg by animateColorAsState(
+                targetValue = if (isListeningVoice) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.background.copy(alpha = 0.92f),
+                label = "voiceBg"
+            )
+            val voiceFg by animateColorAsState(
+                targetValue = if (isListeningVoice) MaterialTheme.colorScheme.onPrimary
+                else MaterialTheme.colorScheme.primary,
+                label = "voiceFg"
+            )
             val pillBg by animateColorAsState(
                 targetValue = if (isNapping) MaterialTheme.colorScheme.primary
                 else MaterialTheme.colorScheme.background.copy(alpha = 0.90f),
@@ -440,9 +533,48 @@ fun NapLampControls(
             val isThinking = mindState is LumiMindUiState.Thinking
 
             Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .horizontalScroll(scrollState)
+                    .padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Surface(
+                    color = voiceBg,
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isListeningVoice) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                    ),
+                    modifier = Modifier
+                        .testTag("voice_talk_button")
+                        .semantics { contentDescription = voiceCd }
+                        .clip(RoundedCornerShape(50))
+                        .minimumInteractiveComponentSize()
+                        .clickable(onClick = onToggleVoiceTalk)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = if (isListeningVoice) Icons.Rounded.GraphicEq else Icons.Rounded.Mic,
+                            contentDescription = null,
+                            tint = voiceFg,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = stringResource(
+                                if (isListeningVoice) R.string.voice_listening_label else R.string.voice_talk_action
+                            ),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (isListeningVoice) voiceFg else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+
                 Surface(
                     color = pillBg,
                     shape = RoundedCornerShape(50),
@@ -457,7 +589,7 @@ fun NapLampControls(
                         .clickable(onClick = onToggleNap)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
@@ -466,7 +598,7 @@ fun NapLampControls(
                             tint = pillFg,
                             modifier = Modifier.size(16.dp)
                         )
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(5.dp))
                         Text(
                             text = stringResource(if (isNapping) R.string.nap_lamp_wake else R.string.nap_lamp_start),
                             style = MaterialTheme.typography.labelLarge,
@@ -492,7 +624,7 @@ fun NapLampControls(
                         .clickable(enabled = !isThinking, onClick = onSenseMind)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (isThinking) {
@@ -509,7 +641,7 @@ fun NapLampControls(
                                 modifier = Modifier.size(16.dp)
                             )
                         }
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(5.dp))
                         Text(
                             text = stringResource(if (isThinking) R.string.mind_thinking_label else R.string.mind_sense_action),
                             style = MaterialTheme.typography.labelLarge,

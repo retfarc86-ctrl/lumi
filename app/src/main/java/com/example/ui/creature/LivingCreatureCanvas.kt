@@ -84,7 +84,9 @@ fun LivingCreatureCanvas(
     reunionEventId: Long = 0L,
     reunionIsLong: Boolean = false,
     isDeskMode: Boolean = false,
-    sensoryEngine: SensoryFeedbackEngine? = null
+    sensoryEngine: SensoryFeedbackEngine? = null,
+    isListeningVoice: Boolean = false,
+    voiceLevel: Float = 0f
 ) {
     val haptic = LocalHapticFeedback.current
     val canvasCd = stringResource(R.string.cd_lumi_canvas)
@@ -103,6 +105,8 @@ fun LivingCreatureCanvas(
     val latestDeviceState by rememberUpdatedState(deviceState)
     val latestIsDeskMode by rememberUpdatedState(isDeskMode)
     val latestSensory by rememberUpdatedState(sensoryEngine)
+    val latestIsListeningVoice by rememberUpdatedState(isListeningVoice)
+    val latestVoiceLevel by rememberUpdatedState(voiceLevel)
     val latestOnPet by rememberUpdatedState(onPetCompleted)
     val latestOnWake by rememberUpdatedState(onWakeFromNap)
     val latestOnTreatConsumed by rememberUpdatedState(onTreatConsumed)
@@ -416,6 +420,7 @@ fun LivingCreatureCanvas(
                     petHappyTimer > 0f ||
                     hugBlissTimer > 0f ||
                     tickleTimer > 0f ||
+                    latestIsListeningVoice ||
                     latestMode == SanctuaryMode.PLAY
 
                 if (latestIsNapping) {
@@ -570,6 +575,12 @@ fun LivingCreatureCanvas(
                     targetY = fy
                     targetGazeX = ((firefly.x - posX) / (radius * 1.5f)).coerceIn(-1f, 1f)
                     targetGazeY = ((firefly.y - posY) / (radius * 1.5f)).coerceIn(-1f, 1f)
+                } else if (latestIsListeningVoice) {
+                    // Attentive forward gaze while listening closely to the owner's voice
+                    targetX = home.x
+                    targetY = home.y - radius * 0.06f + sin(timeSec * 3.0f) * (radius * 0.03f)
+                    targetGazeX = 0f
+                    targetGazeY = -0.06f
                 } else if (latestMindState is LumiMindUiState.Thinking) {
                     // Subtle contemplative upward-sideways gaze while thinking
                     targetGazeX = 0.42f
@@ -682,6 +693,11 @@ fun LivingCreatureCanvas(
                         desiredSX = 1f - stretchPhase * 0.16f
                         desiredSY = 1f + stretchPhase * 0.24f
                     }
+                    latestIsListeningVoice -> {
+                        val voicePulse = latestVoiceLevel.coerceIn(0f, 1f) * 0.065f
+                        desiredSX = breath + voicePulse
+                        desiredSY = (2f - breath) + voicePulse
+                    }
                     eatingTimer > 0f -> {
                         when (eatingTreatKind) {
                             TreatItem.MOON_JELLY -> {
@@ -719,6 +735,7 @@ fun LivingCreatureCanvas(
                     tickleTimer > 0f -> sin(timeSec * 28f) * 14f
                     autoBehavior == AutonomousBehavior.CURIOUS_PEEK -> autoPeekDir * 13f
                     eatingTimer > 0f && eatingTreatKind == TreatItem.PRISM_RAMUNE -> sin(timeSec * 16f) * 14f
+                    latestIsListeningVoice -> 7.5f + sin(timeSec * 4.5f) * (2.5f + latestVoiceLevel.coerceIn(0f, 1f) * 4.5f)
                     latestMindState is LumiMindUiState.Thinking || mindHesitationTimer > 0f -> 8.5f
                     currentThought != null && mindActionTimer > 0f && currentThought.intent == MindIntent.JOYFUL_WIGGLE ->
                         sin(timeSec * 12f) * 11f
@@ -1230,6 +1247,16 @@ fun LivingCreatureCanvas(
             drawChargingShimmer(
                 center = center,
                 baseRadius = radius,
+                timeSec = timeSec
+            )
+        }
+
+        if (isListeningVoice && !previewOnly) {
+            drawListeningWaves(
+                center = center,
+                baseRadius = radius,
+                aura = auraColor,
+                voiceLevel = voiceLevel,
                 timeSec = timeSec
             )
         }

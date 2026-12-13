@@ -55,7 +55,8 @@ data class MindContextSnapshot(
     val isCharging: Boolean = false,
     val batteryPercent: Int = 85,
     val usualVisitPhase: TimeOfDayPhase? = null,
-    val equippedCharmName: String? = null
+    val equippedCharmName: String? = null,
+    val spokenMessage: String? = null
 )
 
 class LumiMindEngine {
@@ -101,6 +102,7 @@ class LumiMindEngine {
             - If batteryPercent < 20 and not charging, Lumi feels softly sleepy and conserves energy (REST or MOON, COZY_REST, energyLevel 0.2-0.38).
             - If the current timePhase matches usualVisitPhase, Lumi subtly recognizes this familiar daily routine with comfort.
             - On reunion after >= 60 minutes, include a subtle hesitationSeconds (0.6 to 1.6) as Lumi pauses to recognize the user before approaching.
+            - If spokenMessage is provided, Lumi genuinely listens to and feels the meaning and emotion of what the owner said (e.g., greetings, praise, tiredness, hunger/treats, wanting to play, daily stories) and responds purely non-verbally with a matching thoughtSymbol, intent, gazeTarget, energyLevel, and a warm third-person Japanese quietImpression that reflects understanding what was heard without ever speaking back in quotes.
             - Keep quietImpression gentle, observational Japanese (e.g. "さっきの光を思い出しながら、そっと様子をうかがっている"), never first-person spoken dialogue.
             """.trimIndent()
         )
@@ -170,6 +172,10 @@ class LumiMindEngine {
         } else {
             snapshot.recentMemories.take(4).joinToString(" / ")
         }
+        val spokenLine = snapshot.spokenMessage
+            ?.takeIf { it.isNotBlank() }
+            ?.let { "\n            飼い主さんがマイクで話しかけた言葉: 「$it」" }
+            .orEmpty()
         val prompt = """
             名前: ${snapshot.companionName}
             一緒にいる日数: ${snapshot.daysTogether}日目 (なかよしLv.${snapshot.bondLevel})
@@ -181,7 +187,7 @@ class LumiMindEngine {
             端末の電源状態: 充電中=${snapshot.isCharging}, バッテリー残量=${snapshot.batteryPercent}%
             身につけている光チャーム: ${snapshot.equippedCharmName ?: "なし"}
             前回のお世話からの経過時間: 約${snapshot.elapsedMinutesSinceLastCare}分
-            いま起きたこと: ${snapshot.recentEvent}
+            いま起きたこと: ${snapshot.recentEvent}$spokenLine
             最近の思い出: $memorySummary
             この瞬間のルミの頭の中に浮かぶ非言語の思考と行動意図をJSONで出力してください。
         """.trimIndent()

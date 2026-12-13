@@ -1,12 +1,17 @@
 package com.example.ui.sanctuary
 
+import android.Manifest
 import android.app.Activity
 import android.app.WallpaperManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -59,7 +64,10 @@ import com.example.data.MindIntent
 import com.example.data.SanctuaryMode
 import com.example.data.UiState
 import com.example.data.signOutUser
+import com.example.sensory.HapticCue
 import com.example.sensory.SensoryFeedbackEngine
+import com.example.sensory.SoundCue
+import com.example.sensory.VoiceListenerController
 import com.example.sensory.rememberDeviceEnvironmentState
 import com.example.ui.creature.LivingCreatureCanvas
 import com.example.ui.memories.MemoriesPanel
@@ -112,12 +120,67 @@ fun SanctuaryScreen(
     val pendingTreat by viewModel.pendingTreat.collectAsStateWithLifecycle()
     val mindState by viewModel.mindState.collectAsStateWithLifecycle()
     val lastQuietImpression by viewModel.lastQuietImpression.collectAsStateWithLifecycle()
+    val voiceReactionBanner by viewModel.voiceReactionBanner.collectAsStateWithLifecycle()
 
     val deviceState by rememberDeviceEnvironmentState()
     val sensoryEngine = remember(context) { SensoryFeedbackEngine(context.applicationContext) }
+    val voiceController = remember(context, viewModel, sensoryEngine) {
+        VoiceListenerController(
+            context = context,
+            onResult = { spokenText ->
+                sensoryEngine.playHaptic(HapticCue.PURR_TICK)
+                sensoryEngine.playSound(SoundCue.HAPPY_CHIME)
+                viewModel.onSpokenToLumi(spokenText)
+            },
+            onError = { errorMsg ->
+                viewModel.notifyVoiceMessage(errorMsg)
+            }
+        )
+    }
+    val voiceListenState by voiceController.state.collectAsStateWithLifecycle()
 
     DisposableEffect(sensoryEngine) {
         onDispose { sensoryEngine.release() }
+    }
+
+    DisposableEffect(voiceController) {
+        onDispose { voiceController.release() }
+    }
+
+    LaunchedEffect(isDeskMode, activeMode) {
+        if (isDeskMode || activeMode != SanctuaryMode.HOME) {
+            voiceController.stopListening()
+        }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            sensoryEngine.playHaptic(HapticCue.PURR_TICK)
+            sensoryEngine.playSound(SoundCue.CURIOUS_NOTE)
+            voiceController.startListening()
+        } else {
+            viewModel.notifyVoiceMessage(context.getString(R.string.voice_permission_denied))
+        }
+    }
+
+    val onToggleVoiceTalk: () -> Unit = {
+        if (voiceListenState.isListening) {
+            voiceController.stopListening()
+        } else {
+            val hasPermission = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasPermission) {
+                sensoryEngine.playHaptic(HapticCue.PURR_TICK)
+                sensoryEngine.playSound(SoundCue.CURIOUS_NOTE)
+                voiceController.startListening()
+            } else {
+                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
     }
 
     LaunchedEffect(soundEnabled, hapticsEnabled) {
@@ -283,7 +346,9 @@ fun SanctuaryScreen(
                                     reunionEventId = reunionEventId,
                                     reunionIsLong = reunionIsLong,
                                     isDeskMode = false,
-                                    sensoryEngine = sensoryEngine
+                                    sensoryEngine = sensoryEngine,
+                                    isListeningVoice = voiceListenState.isListening,
+                                    voiceLevel = voiceListenState.voiceLevel
                                 )
 
                                 TopSanctuaryHud(
@@ -312,7 +377,11 @@ fun SanctuaryScreen(
                                         onToggleNap = { viewModel.toggleNapMode() },
                                         onSenseMind = { viewModel.senseInnerMindNow() },
                                         onDismissMindError = { viewModel.dismissMindError() },
-                                        onEnterDeskMode = { viewModel.setDeskMode(true) }
+                                        onEnterDeskMode = { viewModel.setDeskMode(true) },
+                                        isListeningVoice = voiceListenState.isListening,
+                                        voicePartialText = voiceListenState.partialText,
+                                        voiceReactionWhisper = voiceReactionBanner,
+                                        onToggleVoiceTalk = onToggleVoiceTalk
                                     )
                                     FeedTreatTray(
                                         visible = activeMode == SanctuaryMode.FEED,
@@ -379,7 +448,9 @@ fun SanctuaryScreen(
                             reunionEventId = reunionEventId,
                             reunionIsLong = reunionIsLong,
                             isDeskMode = isDeskMode,
-                            sensoryEngine = sensoryEngine
+                            sensoryEngine = sensoryEngine,
+                            isListeningVoice = voiceListenState.isListening,
+                            voiceLevel = voiceListenState.voiceLevel
                         )
 
                         AnimatedVisibility(
@@ -420,7 +491,11 @@ fun SanctuaryScreen(
                                     onToggleNap = { viewModel.toggleNapMode() },
                                     onSenseMind = { viewModel.senseInnerMindNow() },
                                     onDismissMindError = { viewModel.dismissMindError() },
-                                    onEnterDeskMode = { viewModel.setDeskMode(true) }
+                                    onEnterDeskMode = { viewModel.setDeskMode(true) },
+                                    isListeningVoice = voiceListenState.isListening,
+                                    voicePartialText = voiceListenState.partialText,
+                                    voiceReactionWhisper = voiceReactionBanner,
+                                    onToggleVoiceTalk = onToggleVoiceTalk
                                 )
                                 FeedTreatTray(
                                     visible = activeMode == SanctuaryMode.FEED,
