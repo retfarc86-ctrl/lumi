@@ -1,0 +1,6 @@
+{
+  "name": "Lumi",
+  "description": "スマホの中に住む丸いデジタル生命体と、なでる・ごはん・遊びでゆるく癒やされるアプリ",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

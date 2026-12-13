@@ -1,0 +1,307 @@
+package com.example.data
+
+import android.content.Context
+import com.example.R
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+
+class CompanionRepository(
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth = Firebase.auth
+) {
+    constructor(context: Context) : this(
+        FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        )
+    )
+
+    private fun requireSignedInOwner(expectedUserId: String): String {
+        val uid = auth.currentUser?.uid
+            ?: throw IllegalStateException("Googleアカウントでのサインインが必要です。")
+        check(uid == expectedUserId) { "アカウントが切り替わったため操作を中断しました。" }
+        return uid
+    }
+
+    private fun companionDocRef(userId: String) =
+        db.collection("users").document(userId)
+            .collection("companions").document(MAIN_COMPANION_DOC_ID)
+
+    private fun memoriesCollection(userId: String) =
+        db.collection("users").document(userId)
+            .collection("memories")
+
+    fun observeCompanion(userId: String): Flow<CompanionProfile?> = flow {
+        val uid = requireSignedInOwner(userId)
+        val path = "users/$uid/companions/$MAIN_COMPANION_DOC_ID"
+        emitAll(
+            companionDocRef(uid)
+                .snapshots()
+                .map { snapshot ->
+                    if (!snapshot.exists()) null
+                    else snapshot.toObject(
+                        CompanionProfile::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.GET, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeMemories(userId: String): Flow<List<MemoryEntry>> = flow {
+        val uid = requireSignedInOwner(userId)
+        val path = "users/$uid/memories"
+        emitAll(
+            memoriesCollection(uid)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(40)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        MemoryEntry::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun ensureCompanionExists(userId: String): Result<Unit> {
+        val docPath = "users/$userId/companions/$MAIN_COMPANION_DOC_ID"
+        return try {
+            val uid = requireSignedInOwner(userId)
+            val docRef = companionDocRef(uid)
+            val existing = docRef.get().await()
+            if (!existing.exists()) {
+                val initialPayload = mapOf(
+                    "userId" to uid,
+                    "name" to DEFAULT_COMPANION_NAME,
+                    "auraColor" to AuraColor.MOONBEAM.name,
+                    "fullness" to 85L,
+                    "happiness" to 88L,
+                    "bondExp" to 10L,
+                    "bondLevel" to 1L,
+                    "petCount" to 0L,
+                    "feedCount" to 0L,
+                    "playCount" to 0L,
+                    "affectionTrait" to 20L,
+                    "curiosityTrait" to 20L,
+                    "calmTrait" to 20L,
+                    "favoriteTreat" to "",
+                    "equippedCharm" to LightCharm.NONE.name,
+                    "usualVisitPhase" to "",
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "lastInteractionAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.set(initialPayload).await()
+
+                val firstMemoryRef = memoriesCollection(uid).document()
+                val firstMemoryPayload = mapOf(
+                    "userId" to uid,
+                    "category" to MemoryCategory.MILESTONE.name,
+                    "message" to "スマホの中に${DEFAULT_COMPANION_NAME}が住みはじめたよ",
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+                firstMemoryRef.set(firstMemoryPayload).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun recordCareAction(
+        userId: String,
+        newFullness: Int,
+        newHappiness: Int,
+        newBondExp: Long,
+        newBondLevel: Long,
+        newPetCount: Long,
+        newFeedCount: Long,
+        newPlayCount: Long,
+        newAffectionTrait: Long? = null,
+        newCuriosityTrait: Long? = null,
+        newCalmTrait: Long? = null,
+        newFavoriteTreat: String? = null,
+        newUsualVisitPhase: String? = null
+    ): Result<Unit> {
+        val docPath = "users/$userId/companions/$MAIN_COMPANION_DOC_ID"
+        return try {
+            val uid = requireSignedInOwner(userId)
+            val safeFullness = newFullness.coerceIn(0, 100).toLong()
+            val safeHappiness = newHappiness.coerceIn(0, 100).toLong()
+            val safeExp = newBondExp.coerceIn(0L, 1_000_000L)
+            val safeLevel = newBondLevel.coerceIn(1L, 999L)
+            val safePet = newPetCount.coerceIn(0L, 1_000_000L)
+            val safeFeed = newFeedCount.coerceIn(0L, 1_000_000L)
+            val safePlay = newPlayCount.coerceIn(0L, 1_000_000L)
+
+            val payload = mutableMapOf<String, Any>(
+                "fullness" to safeFullness,
+                "happiness" to safeHappiness,
+                "bondExp" to safeExp,
+                "bondLevel" to safeLevel,
+                "petCount" to safePet,
+                "feedCount" to safeFeed,
+                "playCount" to safePlay,
+                "lastInteractionAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (newAffectionTrait != null) {
+                payload["affectionTrait"] = newAffectionTrait.coerceIn(0L, 100L)
+            }
+            if (newCuriosityTrait != null) {
+                payload["curiosityTrait"] = newCuriosityTrait.coerceIn(0L, 100L)
+            }
+            if (newCalmTrait != null) {
+                payload["calmTrait"] = newCalmTrait.coerceIn(0L, 100L)
+            }
+            if (newFavoriteTreat != null && (newFavoriteTreat.isEmpty() || TreatItem.entries.any { it.name == newFavoriteTreat })) {
+                payload["favoriteTreat"] = newFavoriteTreat
+            }
+            if (newUsualVisitPhase != null && (newUsualVisitPhase.isEmpty() || TimeOfDayPhase.entries.any { it.name == newUsualVisitPhase })) {
+                payload["usualVisitPhase"] = newUsualVisitPhase
+            }
+
+            companionDocRef(uid).update(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateProfile(
+        userId: String,
+        name: String,
+        auraColor: AuraColor
+    ): Result<Unit> {
+        val docPath = "users/$userId/companions/$MAIN_COMPANION_DOC_ID"
+        return try {
+            val uid = requireSignedInOwner(userId)
+            val trimmed = name.trim()
+            require(trimmed.length in 1..20) { "名前は1〜20文字にしてください。" }
+            companionDocRef(uid).update(
+                mapOf(
+                    "name" to trimmed,
+                    "auraColor" to auraColor.name,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateCharm(
+        userId: String,
+        charm: LightCharm
+    ): Result<Unit> {
+        val docPath = "users/$userId/companions/$MAIN_COMPANION_DOC_ID"
+        return try {
+            val uid = requireSignedInOwner(userId)
+            companionDocRef(uid).update(
+                mapOf(
+                    "equippedCharm" to charm.name,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addMemory(
+        userId: String,
+        category: MemoryCategory,
+        message: String
+    ): Result<Unit> {
+        val colPath = "users/$userId/memories"
+        return try {
+            val uid = requireSignedInOwner(userId)
+            val trimmed = message.trim()
+            require(trimmed.length in 1..140) { "思い出は1〜140文字にしてください。" }
+            val docRef = memoriesCollection(uid).document()
+            val payload = mapOf(
+                "userId" to uid,
+                "category" to category.name,
+                "message" to trimmed,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            docRef.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, colPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteMemory(userId: String, memoryId: String): Result<Unit> {
+        val docPath = "users/$userId/memories/$memoryId"
+        return try {
+            val uid = requireSignedInOwner(userId)
+            require(memoryId.isNotBlank()) { "削除対象のIDが不正です。" }
+            memoriesCollection(uid).document(memoryId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    companion object {
+        const val MAIN_COMPANION_DOC_ID = "main"
+        const val DEFAULT_COMPANION_NAME = "ルミ"
+    }
+}

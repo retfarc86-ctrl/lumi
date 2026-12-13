@@ -1,0 +1,154 @@
+{
+  "entities": {
+    "CompanionProfile": {
+      "title": "CompanionProfile",
+      "description": "State, customization, evolving personality traits, equipped light charm, learned visit habit, and bonding progress for a user's digital companion Lumi.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID matching request.auth.uid."
+        },
+        "name": {
+          "type": "string",
+          "description": "Custom display name for the companion (1 to 20 characters)."
+        },
+        "auraColor": {
+          "type": "string",
+          "enum": ["MOONBEAM", "SKY_CYAN", "PEACH_GLOW", "LAVENDER", "MINT_DEW"],
+          "description": "Selected luminous aura color theme for Lumi."
+        },
+        "equippedCharm": {
+          "type": "string",
+          "enum": ["NONE", "DEW_DROP", "STAR_CROWN", "CRESCENT_HALO", "FIREFLY_RING"],
+          "description": "Currently equipped minimalist light charm."
+        },
+        "usualVisitPhase": {
+          "type": "string",
+          "enum": ["", "MORNING", "DAY", "DUSK", "NIGHT"],
+          "description": "Learned usual time-of-day visit rhythm."
+        },
+        "fullness": {
+          "type": "integer",
+          "description": "Gentle fullness level from 0 to 100."
+        },
+        "happiness": {
+          "type": "integer",
+          "description": "Gentle mood/happiness level from 0 to 100."
+        },
+        "bondExp": {
+          "type": "integer",
+          "description": "Accumulated bonding experience points (0 to 1000000)."
+        },
+        "bondLevel": {
+          "type": "integer",
+          "description": "Bonding level derived from interactions (1 to 999)."
+        },
+        "petCount": {
+          "type": "integer",
+          "description": "Total petting sessions recorded (0 to 1000000)."
+        },
+        "feedCount": {
+          "type": "integer",
+          "description": "Total treats fed (0 to 1000000)."
+        },
+        "playCount": {
+          "type": "integer",
+          "description": "Total play sessions completed (0 to 1000000)."
+        },
+        "affectionTrait": {
+          "type": "integer",
+          "description": "Evolving affection/cuddly personality trait (0 to 100)."
+        },
+        "curiosityTrait": {
+          "type": "integer",
+          "description": "Evolving curiosity/playful personality trait (0 to 100)."
+        },
+        "calmTrait": {
+          "type": "integer",
+          "description": "Evolving serene/reflective personality trait (0 to 100)."
+        },
+        "favoriteTreat": {
+          "type": "string",
+          "enum": ["", "STAR_DROP", "MOON_JELLY", "PRISM_RAMUNE", "WARM_MILK"],
+          "description": "Remembered favorite treat based on feeding history."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() upon creation; immutable."
+        },
+        "lastInteractionAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on each care interaction."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on every create or update."
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "auraColor",
+        "fullness",
+        "happiness",
+        "bondExp",
+        "bondLevel",
+        "petCount",
+        "feedCount",
+        "playCount",
+        "createdAt",
+        "lastInteractionAt",
+        "updatedAt"
+      ]
+    },
+    "MemoryEntry": {
+      "title": "MemoryEntry",
+      "description": "A milestone moment or user-written short note recorded in the companion memory log.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID matching request.auth.uid."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["MILESTONE", "FEED", "PLAY", "PET", "NOTE"],
+          "description": "Memory entry category."
+        },
+        "message": {
+          "type": "string",
+          "description": "Short memory text (1 to 140 characters)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() upon creation; immutable."
+        }
+      },
+      "required": [
+        "userId",
+        "category",
+        "message",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/companions/{companionId}": {
+      "schema": {
+        "$ref": "#/entities/CompanionProfile"
+      },
+      "description": "Stores each user's digital companion profile (canonical doc ID: main)."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": {
+        "$ref": "#/entities/MemoryEntry"
+      },
+      "description": "Stores each user's chronological memory log entries for Lumi."
+    }
+  }
+}

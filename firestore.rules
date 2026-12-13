@@ -1,0 +1,186 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable hardened helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidAuraColor(color) {
+      return color is string &&
+             color.size() <= 24 &&
+             color in ['MOONBEAM', 'SKY_CYAN', 'PEACH_GLOW', 'LAVENDER', 'MINT_DEW'];
+    }
+
+    function isValidFavoriteTreat(treat) {
+      return treat is string &&
+             treat.size() <= 24 &&
+             treat in ['', 'STAR_DROP', 'MOON_JELLY', 'PRISM_RAMUNE', 'WARM_MILK'];
+    }
+
+    function isValidLightCharm(charm) {
+      return charm is string &&
+             charm.size() <= 24 &&
+             charm in ['NONE', 'DEW_DROP', 'STAR_CROWN', 'CRESCENT_HALO', 'FIREFLY_RING'];
+    }
+
+    function isValidVisitPhase(phase) {
+      return phase is string &&
+             phase.size() <= 16 &&
+             phase in ['', 'MORNING', 'DAY', 'DUSK', 'NIGHT'];
+    }
+
+    function isValidMemoryCategory(category) {
+      return category is string &&
+             category.size() <= 24 &&
+             category in ['MILESTONE', 'FEED', 'PLAY', 'PET', 'NOTE'];
+    }
+
+    function isValidCompanion(data, userId) {
+      return data.userId is string &&
+             data.userId.size() >= 1 &&
+             data.userId.size() <= 128 &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 20 &&
+             isValidAuraColor(data.auraColor) &&
+             (!('equippedCharm' in data) || isValidLightCharm(data.equippedCharm)) &&
+             (!('usualVisitPhase' in data) || isValidVisitPhase(data.usualVisitPhase)) &&
+             data.fullness is int &&
+             data.fullness >= 0 &&
+             data.fullness <= 100 &&
+             data.happiness is int &&
+             data.happiness >= 0 &&
+             data.happiness <= 100 &&
+             data.bondExp is int &&
+             data.bondExp >= 0 &&
+             data.bondExp <= 1000000 &&
+             data.bondLevel is int &&
+             data.bondLevel >= 1 &&
+             data.bondLevel <= 999 &&
+             data.petCount is int &&
+             data.petCount >= 0 &&
+             data.petCount <= 1000000 &&
+             data.feedCount is int &&
+             data.feedCount >= 0 &&
+             data.feedCount <= 1000000 &&
+             data.playCount is int &&
+             data.playCount >= 0 &&
+             data.playCount <= 1000000 &&
+             (!('affectionTrait' in data) || (data.affectionTrait is int && data.affectionTrait >= 0 && data.affectionTrait <= 100)) &&
+             (!('curiosityTrait' in data) || (data.curiosityTrait is int && data.curiosityTrait >= 0 && data.curiosityTrait <= 100)) &&
+             (!('calmTrait' in data) || (data.calmTrait is int && data.calmTrait >= 0 && data.calmTrait <= 100)) &&
+             (!('favoriteTreat' in data) || isValidFavoriteTreat(data.favoriteTreat)) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.lastInteractionAt is timestamp &&
+             data.lastInteractionAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidMemory(data, userId) {
+      return data.userId is string &&
+             data.userId.size() >= 1 &&
+             data.userId.size() <= 128 &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             isValidMemoryCategory(data.category) &&
+             data.message is string &&
+             data.message.size() >= 1 &&
+             data.message.size() <= 140 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time;
+    }
+
+    // Companion profile documents scoped strictly to authenticated owner
+    match /users/{userId}/companions/{companionId} {
+      allow get: if isOwner(userId) && isValidId(companionId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(companionId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'name', 'auraColor',
+                         'fullness', 'happiness', 'bondExp', 'bondLevel',
+                         'petCount', 'feedCount', 'playCount',
+                         'createdAt', 'lastInteractionAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'name', 'auraColor', 'equippedCharm', 'usualVisitPhase',
+                         'fullness', 'happiness', 'bondExp', 'bondLevel',
+                         'petCount', 'feedCount', 'playCount',
+                         'affectionTrait', 'curiosityTrait', 'calmTrait', 'favoriteTreat',
+                         'createdAt', 'lastInteractionAt', 'updatedAt'
+                       ]) &&
+                       isValidCompanion(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(companionId) &&
+                       isValidCompanion(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         // Action 1: Care interaction (petting, feeding, playing, personality & habit growth)
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'fullness', 'happiness', 'bondExp', 'bondLevel',
+                           'petCount', 'feedCount', 'playCount',
+                           'affectionTrait', 'curiosityTrait', 'calmTrait',
+                           'favoriteTreat', 'usualVisitPhase',
+                           'lastInteractionAt', 'updatedAt'
+                         ]) ||
+                         // Action 2: Profile customization (name, aura color, or light charm)
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'auraColor', 'equippedCharm', 'updatedAt'
+                         ])
+                       );
+
+      allow delete: if isOwner(userId) && isValidId(companionId);
+    }
+
+    // Memory log entries scoped strictly to authenticated owner
+    match /users/{userId}/memories/{memoryId} {
+      allow get: if isOwner(userId) && isValidId(memoryId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(memoryId) &&
+                       incoming().keys().hasAll(['userId', 'category', 'message', 'createdAt']) &&
+                       incoming().keys().hasOnly(['userId', 'category', 'message', 'createdAt']) &&
+                       isValidMemory(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(memoryId) &&
+                       isValidMemory(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['message']);
+
+      allow delete: if isOwner(userId) && isValidId(memoryId);
+    }
+  }
+}
