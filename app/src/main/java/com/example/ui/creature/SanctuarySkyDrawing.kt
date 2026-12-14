@@ -115,6 +115,7 @@ fun DrawScope.drawPoeticCircadianSky(
     lunarPhase: LunarPhaseInfo = computeLunarPhase(),
     showCreatureBloom: Boolean = true
 ) {
+    if (size.width <= 1f || size.height <= 1f) return
     val darkFactor = ambientDarkness.coerceIn(0f, 1f)
     val isNightSky = isNapping || timePhase == TimeOfDayPhase.NIGHT
     val bgColors = when {
@@ -529,27 +530,31 @@ private fun DrawScope.drawNightMoonAndStars(
         val tailFactor = (p - 0.24f).coerceAtLeast(0f)
         val tailX = (shootingStar.startX + shootingStar.dx * tailFactor) * size.width + parallaxOffset.x * 0.5f
         val tailY = (shootingStar.startY + shootingStar.dy * tailFactor) * size.height + parallaxOffset.y * 0.4f
+        val segDx = headX - tailX
+        val segDy = headY - tailY
 
-        drawLine(
-            brush = Brush.linearGradient(
-                colors = listOf(
-                    Color.Transparent,
-                    Color(0xFFCDE2FF).copy(alpha = 0.55f * fade),
-                    Color(0xFFFFFFFF).copy(alpha = 0.92f * fade)
+        if (p > 0.005f && (segDx * segDx + segDy * segDy) > 1f) {
+            drawLine(
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        Color(0xFFCDE2FF).copy(alpha = 0.55f * fade),
+                        Color(0xFFFFFFFF).copy(alpha = 0.92f * fade)
+                    ),
+                    start = Offset(tailX, tailY),
+                    end = Offset(headX, headY)
                 ),
                 start = Offset(tailX, tailY),
-                end = Offset(headX, headY)
-            ),
-            start = Offset(tailX, tailY),
-            end = Offset(headX, headY),
-            strokeWidth = 2.4f * density,
-            cap = StrokeCap.Round
-        )
-        drawCrispStarSpark(
-            center = Offset(headX, headY),
-            size = 5.5f * density * fade,
-            color = Color.White.copy(alpha = 0.95f * fade)
-        )
+                end = Offset(headX, headY),
+                strokeWidth = 2.4f * density,
+                cap = StrokeCap.Round
+            )
+            drawCrispStarSpark(
+                center = Offset(headX, headY),
+                size = 5.5f * density * fade,
+                color = Color.White.copy(alpha = 0.95f * fade)
+            )
+        }
     }
 }
 

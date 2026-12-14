@@ -1382,8 +1382,8 @@ fun LivingCreatureCanvas(
                     val anchor = stretchAnchor ?: Offset(baseAnchorX, baseAnchorY)
                     val dxAnchor = finger.x - anchor.x
                     val dyAnchor = finger.y - anchor.y
-                    targetX = (anchor.x + dxAnchor * 0.62f).coerceIn(radius * 0.82f, canvasSize.width - radius * 0.82f)
-                    targetY = (anchor.y + dyAnchor * 0.62f).coerceIn(canvasSize.height * 0.14f, canvasSize.height * 0.78f)
+                    targetX = (anchor.x + dxAnchor * 0.62f).safeCoerceIn(radius * 0.82f, canvasSize.width - radius * 0.82f)
+                    targetY = (anchor.y + dyAnchor * 0.62f).safeCoerceIn(canvasSize.height * 0.14f, canvasSize.height * 0.78f)
                     targetGazeX = ((finger.x - posX) / (radius * 1.35f)).coerceIn(-1f, 1f)
                     targetGazeY = ((finger.y - posY) / (radius * 1.35f)).coerceIn(-1f, 1f)
                 } else if (finger != null && dragStartedOnBody && latestMode != SanctuaryMode.PLAY) {
@@ -1416,8 +1416,8 @@ fun LivingCreatureCanvas(
                     targetGazeX = ((lightBall.x - posX) / (radius * 1.9f)).coerceIn(-1f, 1f)
                     targetGazeY = ((lightBall.y - posY) / (radius * 1.9f)).coerceIn(-1f, 1f)
                 } else if (latestMode == SanctuaryMode.PLAY && latestToy == PlayToy.FIREFLY_CHASE && firefly.active) {
-                    val fx = firefly.x.coerceIn(radius * 1.1f, canvasSize.width - radius * 1.1f)
-                    val fy = firefly.y.coerceIn(canvasSize.height * 0.20f, canvasSize.height * 0.70f)
+                    val fx = firefly.x.safeCoerceIn(radius * 1.1f, canvasSize.width - radius * 1.1f)
+                    val fy = firefly.y.safeCoerceIn(canvasSize.height * 0.20f, canvasSize.height * 0.70f)
                     targetX = fx
                     targetY = fy
                     targetGazeX = ((firefly.x - posX) / (radius * 1.5f)).coerceIn(-1f, 1f)
@@ -2136,8 +2136,8 @@ fun LivingCreatureCanvas(
                 if (latestMode == SanctuaryMode.PLAY && latestToy == PlayToy.FIREFLY_CHASE && firefly.active) {
                     val flutterX = sin(timeSec * 5.2f) * 18f
                     val flutterY = sin(timeSec * 6.8f + 1.2f) * 14f
-                    val desiredFx = (firefly.targetX + flutterX).coerceIn(40f, canvasSize.width - 40f)
-                    val desiredFy = (firefly.targetY + flutterY).coerceIn(canvasSize.height * 0.16f, canvasSize.height * 0.70f)
+                    val desiredFx = (firefly.targetX + flutterX).safeCoerceIn(40f, canvasSize.width - 40f)
+                    val desiredFy = (firefly.targetY + flutterY).safeCoerceIn(canvasSize.height * 0.16f, canvasSize.height * 0.70f)
                     firefly.x += (desiredFx - firefly.x) * (7.5f * dt).coerceAtMost(1f)
                     firefly.y += (desiredFy - firefly.y) * (7.5f * dt).coerceAtMost(1f)
                     firefly.trail.add(Offset(firefly.x, firefly.y))
@@ -2684,6 +2684,8 @@ fun LivingCreatureCanvas(
                 }
             }
     ) {
+        if (size.width <= 1f || size.height <= 1f) return@Canvas
+
         @Suppress("UNUSED_VARIABLE")
         val tick = frameTick
 

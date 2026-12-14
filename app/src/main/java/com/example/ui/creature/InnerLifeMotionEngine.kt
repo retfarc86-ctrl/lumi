@@ -444,8 +444,8 @@ class InnerLifeMotionEngine {
                     bidPhase = BidPhase.APPROACHING
                     bidPhaseTimer = if (chosen == InitiativeBidKind.INVITE_TRAIL_PLAY) 2.2f else 1.55f
                     bidTargetPos = Offset(
-                        (width * (0.44f + (Random.nextFloat() - 0.5f) * 0.18f)).coerceIn(radius * 1.2f, width - radius * 1.2f),
-                        (height * (0.44f + (Random.nextFloat() - 0.5f) * 0.10f)).coerceIn(height * 0.28f, floorY - radius * 0.45f)
+                        (width * (0.44f + (Random.nextFloat() - 0.5f) * 0.18f)).safeCoerceIn(radius * 1.2f, width - radius * 1.2f),
+                        (height * (0.44f + (Random.nextFloat() - 0.5f) * 0.10f)).safeCoerceIn(height * 0.28f, floorY - radius * 0.45f)
                     )
                     offeredBubblePos = null
                     nextBidWaitSec = 26f + Random.nextFloat() * 14f
@@ -483,13 +483,14 @@ class InnerLifeMotionEngine {
                             val side = if (bidTargetPos.x < width * 0.5f) 1f else -1f
                             // Floating mid-air anchor clearly above the floor (never confused with floor keepsake!)
                             offeredBubbleAnchor = Offset(
-                                (bidTargetPos.x + side * radius * 1.22f).coerceIn(radius * 0.9f, width - radius * 0.9f),
-                                (bidTargetPos.y - radius * 0.34f).coerceIn(height * 0.22f, floorY - radius * 0.78f)
+                                (bidTargetPos.x + side * radius * 1.22f).safeCoerceIn(radius * 0.9f, width - radius * 0.9f),
+                                (bidTargetPos.y - radius * 0.34f).safeCoerceIn(height * 0.22f, floorY - radius * 0.78f)
                             )
                             offeredBubbleAgeSec = 0f
                             if (bidPhaseTimer <= 0f) {
                                 bidPhase = BidPhase.OFFERING_WAITING
                                 bidPhaseTimer = 9.4f
+                                offeredBubbleAgeSec = 0.016f
                                 offeredBubblePos = offeredBubbleAnchor
                                 emitBubbleChime = true
                             }
@@ -501,8 +502,8 @@ class InnerLifeMotionEngine {
                             val loopX = bidTargetPos.x + sin(theta) * radius * 0.85f
                             val loopY = bidTargetPos.y + sin(theta * 2f) * radius * 0.36f
                             overrideTargetPos = Offset(
-                                loopX.coerceIn(radius * 1.1f, width - radius * 1.1f),
-                                loopY.coerceIn(height * 0.24f, floorY - radius * 0.35f)
+                                loopX.safeCoerceIn(radius * 1.1f, width - radius * 1.1f),
+                                loopY.safeCoerceIn(height * 0.24f, floorY - radius * 0.35f)
                             )
                             overrideStiffness = 22f
                             extraTiltDeg += cos(theta) * 11f
@@ -715,8 +716,8 @@ class InnerLifeMotionEngine {
                     val moonPos = Offset(width * 0.81f, height * 0.21f)
                     val theta = p * (2f * PI.toFloat())
                     overrideTargetPos = Offset(
-                        (width * 0.56f + cos(theta) * radius * 0.58f).coerceIn(radius * 1.15f, width - radius * 1.15f),
-                        (height * 0.36f + sin(theta) * radius * 0.34f).coerceIn(height * 0.24f, floorY - radius * 0.35f)
+                        (width * 0.56f + cos(theta) * radius * 0.58f).safeCoerceIn(radius * 1.15f, width - radius * 1.15f),
+                        (height * 0.36f + sin(theta) * radius * 0.34f).safeCoerceIn(height * 0.24f, floorY - radius * 0.35f)
                     )
                     overrideStiffness = 11.5f
                     gazeOverride = moonPos
@@ -731,8 +732,8 @@ class InnerLifeMotionEngine {
                 QuirkKind.LANTERN_KEEPER -> {
                     val lampSpot = Offset(width * 0.32f, height * 0.62f)
                     overrideTargetPos = Offset(
-                        (lampSpot.x + radius * 0.75f).coerceIn(radius * 1.15f, width - radius * 1.15f),
-                        (lampSpot.y).coerceIn(height * 0.40f, floorY - radius * 0.16f)
+                        (lampSpot.x + radius * 0.75f).safeCoerceIn(radius * 1.15f, width - radius * 1.15f),
+                        (lampSpot.y).safeCoerceIn(height * 0.40f, floorY - radius * 0.16f)
                     )
                     overrideStiffness = 10f
                     gazeOverride = lampSpot
@@ -817,6 +818,7 @@ fun DrawScope.drawOfferedLightBubble(
     ambientDarkness: Float,
     mannerCalmFactor: Float
 ) {
+    if (size.width <= 1f || size.height <= 1f) return
     val quietScale = (1f - mannerCalmFactor * 0.25f) * (1f - ambientDarkness * 0.16f)
 
     // 1. Nudge ripples (gentle beckoning ring during NUDGE_FOR_PET)
@@ -826,7 +828,7 @@ fun DrawScope.drawOfferedLightBubble(
         val alpha = (1f - p) * (1f - p) * 0.34f * quietScale
         drawCircle(
             color = auraColor.haloGlow.copy(alpha = alpha),
-            radius = r.maxRadiusPx * (0.35f + eased * 0.65f),
+            radius = (r.maxRadiusPx * (0.35f + eased * 0.65f)).coerceAtLeast(1f),
             center = r.center,
             style = Stroke(width = (2.0f * (1f - p * 0.5f)) * density)
         )
@@ -839,7 +841,7 @@ fun DrawScope.drawOfferedLightBubble(
         val alpha = (1f - p) * (1f - p) * 0.38f * quietScale
         drawCircle(
             color = Color.White.copy(alpha = alpha * 0.85f),
-            radius = r.maxRadiusPx * (0.14f + eased * 0.86f),
+            radius = (r.maxRadiusPx * (0.14f + eased * 0.86f)).coerceAtLeast(1f),
             center = r.center,
             style = Stroke(width = (1.6f * (1f - p * 0.45f)) * density)
         )
@@ -851,58 +853,63 @@ fun DrawScope.drawOfferedLightBubble(
         val fadeIn = (engine.offeredBubbleAgeSec / 0.45f).coerceIn(0f, 1f)
         val pulse = 0.92f + 0.08f * sin(timeSec * 3.4f)
         val baseR = 16.5f * density * pulse * fadeIn
-        val tint = lerp(auraColor.haloGlow, Color(0xFFFFF4D6), 0.35f)
+        if (fadeIn > 0.01f && baseR > 0.5f) {
+            val tint = lerp(auraColor.haloGlow, Color(0xFFFFF4D6), 0.35f)
+            val haloR = (baseR * 2.45f).coerceAtLeast(1f)
+            val sphereGradR = (baseR * 1.15f).coerceAtLeast(1f)
 
-        // Outer airy halo
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    tint.copy(alpha = 0.34f * fadeIn * quietScale),
-                    auraColor.bodyEdge.copy(alpha = 0.14f * fadeIn * quietScale),
-                    Color.Transparent
+            // Outer airy halo
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        tint.copy(alpha = 0.34f * fadeIn * quietScale),
+                        auraColor.bodyEdge.copy(alpha = 0.14f * fadeIn * quietScale),
+                        Color.Transparent
+                    ),
+                    center = bubble,
+                    radius = haloR
                 ),
+                radius = haloR,
+                center = bubble
+            )
+
+            // Translucent floating bubble sphere
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.92f * fadeIn * quietScale),
+                        tint.copy(alpha = 0.52f * fadeIn * quietScale),
+                        auraColor.bodyEdge.copy(alpha = 0.24f * fadeIn * quietScale)
+                    ),
+                    center = Offset(bubble.x - baseR * 0.26f, bubble.y - baseR * 0.26f),
+                    radius = sphereGradR
+                ),
+                radius = baseR,
+                center = bubble
+            )
+
+            // Delicate iridescent bubble rim
+            drawCircle(
+                color = Color.White.copy(alpha = 0.58f * fadeIn * quietScale),
+                radius = baseR * 0.96f,
                 center = bubble,
-                radius = baseR * 2.45f
-            ),
-            radius = baseR * 2.45f,
-            center = bubble
-        )
+                style = Stroke(width = 1.15f * density)
+            )
 
-        // Translucent floating bubble sphere
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    Color.White.copy(alpha = 0.92f * fadeIn * quietScale),
-                    tint.copy(alpha = 0.52f * fadeIn * quietScale),
-                    auraColor.bodyEdge.copy(alpha = 0.24f * fadeIn * quietScale)
-                ),
-                center = Offset(bubble.x - baseR * 0.26f, bubble.y - baseR * 0.26f),
-                radius = baseR * 1.15f
-            ),
-            radius = baseR,
-            center = bubble
-        )
-
-        // Delicate iridescent bubble rim
-        drawCircle(
-            color = Color.White.copy(alpha = 0.58f * fadeIn * quietScale),
-            radius = baseR * 0.96f,
-            center = bubble,
-            style = Stroke(width = 1.15f * density)
-        )
-
-        // Tiny crescent specular catchlight
-        drawCircle(
-            color = Color.White.copy(alpha = 0.85f * fadeIn * quietScale),
-            radius = baseR * 0.22f,
-            center = Offset(bubble.x - baseR * 0.32f, bubble.y - baseR * 0.32f)
-        )
+            // Tiny crescent specular catchlight
+            drawCircle(
+                color = Color.White.copy(alpha = 0.85f * fadeIn * quietScale),
+                radius = baseR * 0.22f,
+                center = Offset(bubble.x - baseR * 0.32f, bubble.y - baseR * 0.32f)
+            )
+        }
     }
 
     // 4. Pop sparkles when the user taps the offered bubble
     engine.bubblePopSparks.forEach { s ->
         val ratio = (s.life / s.maxLife).coerceIn(0f, 1f)
         val alpha = ratio * ratio * 0.92f * quietScale
+        val sparkR = (s.radius * density * 2.2f).coerceAtLeast(1f)
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
@@ -911,10 +918,13 @@ fun DrawScope.drawOfferedLightBubble(
                     Color.Transparent
                 ),
                 center = Offset(s.x, s.y),
-                radius = s.radius * density * 2.2f
+                radius = sparkR
             ),
-            radius = s.radius * density * 2.2f,
+            radius = sparkR,
             center = Offset(s.x, s.y)
         )
     }
 }
+
+internal fun Float.safeCoerceIn(minVal: Float, maxVal: Float): Float =
+    if (minVal <= maxVal) coerceIn(minVal, maxVal) else (minVal + maxVal) * 0.5f

@@ -503,7 +503,9 @@ internal fun isExternalAudioOutputDevice(type: Int): Boolean {
 }
 
 private fun readInitialDeviceState(context: Context): DeviceSensorState {
-    val sticky = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+    val sticky = runCatching {
+        context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+    }.getOrNull()
     val battery = if (sticky != null) extractBatterySnapshot(sticky) else BatterySnapshot(false, 85, 27.0f)
     val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     val isMusic = runCatching { audioManager?.isMusicActive == true }.getOrDefault(false)

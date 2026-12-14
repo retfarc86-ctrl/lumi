@@ -148,8 +148,8 @@ class TerrariumHabitatState {
 
     fun cornerRestPosition(width: Float, height: Float, radius: Float, floorY: Float): Offset {
         val normX = if (cornerSide < 0f) 0.27f else 0.70f
-        val x = (width * normX).coerceIn(radius * 1.15f, width - radius * 1.35f)
-        val y = (floorY - radius * 0.20f).coerceIn(height * 0.56f, height * 0.76f)
+        val x = (width * normX).safeCoerceIn(radius * 1.15f, width - radius * 1.35f)
+        val y = (floorY - radius * 0.20f).safeCoerceIn(height * 0.56f, height * 0.76f)
         return Offset(x, y)
     }
 
@@ -188,8 +188,8 @@ class TerrariumHabitatState {
 
         // Learned favorite nook arrival vignette: fading floor warmth trace + optional sleepy wake-up stretch
         if (safeNook.hasLearnedSpot() && Random.nextFloat() < 0.30f) {
-            val nookX = (width * safeNook.normX).coerceIn(radius * 1.15f, width - radius * 1.25f)
-            val nookY = (height * safeNook.normY).coerceIn(height * 0.30f, floorY - radius * 0.16f)
+            val nookX = (width * safeNook.normX).safeCoerceIn(radius * 1.15f, width - radius * 1.25f)
+            val nookY = (height * safeNook.normY).safeCoerceIn(height * 0.30f, floorY - radius * 0.16f)
             nookFloorTracePos = Offset(nookX, floorY)
             nookFloorTraceTimer = 4.6f
             if (absenceMinutes >= 8L && Random.nextFloat() < 0.62f) {
@@ -245,9 +245,9 @@ class TerrariumHabitatState {
                 freeMotePos = Offset(width * (0.24f + Random.nextFloat() * 0.52f), height * (0.26f + Random.nextFloat() * 0.28f))
                 freeMoteTarget = pickRandomMoteTarget(width, height)
                 val startX = (freeMotePos.x + (if (Random.nextBoolean()) -1f else 1f) * radius * 1.25f)
-                    .coerceIn(radius * 1.1f, width - radius * 1.1f)
+                    .safeCoerceIn(radius * 1.1f, width - radius * 1.1f)
                 val startY = (freeMotePos.y + radius * 0.45f)
-                    .coerceIn(height * 0.24f, floorY - radius * 0.2f)
+                    .safeCoerceIn(height * 0.24f, floorY - radius * 0.2f)
                 Offset(startX, startY)
             }
             else -> {
@@ -628,9 +628,9 @@ class TerrariumHabitatState {
         when (activity) {
             HabitatActivity.WANDER_DRIFT -> {
                 targetX = (width * roamTargetNorm.x + sin(timeSec * 0.42f) * radius * 0.34f)
-                    .coerceIn(radius * 1.05f, width - radius * 1.05f)
+                    .safeCoerceIn(radius * 1.05f, width - radius * 1.05f)
                 targetY = (height * roamTargetNorm.y + cos(timeSec * 0.55f) * radius * 0.22f)
-                    .coerceIn(height * 0.20f, floorY - radius * 0.18f)
+                    .safeCoerceIn(height * 0.20f, floorY - radius * 0.18f)
                 // Occasionally glance gently toward an uncollected floor fragment
                 if (groundKeepsakePos != null && !userTouching && sin(timeSec * 0.32f) > 0.70f) {
                     gazeTarget = groundKeepsakePos
@@ -640,8 +640,8 @@ class TerrariumHabitatState {
             }
 
             HabitatActivity.CHASE_MOTE -> {
-                targetX = freeMotePos.x.coerceIn(radius * 1.05f, width - radius * 1.05f)
-                targetY = freeMotePos.y.coerceIn(height * 0.20f, floorY - radius * 0.12f)
+                targetX = freeMotePos.x.safeCoerceIn(radius * 1.05f, width - radius * 1.05f)
+                targetY = freeMotePos.y.safeCoerceIn(height * 0.20f, floorY - radius * 0.12f)
                 gazeTarget = freeMotePos
                 stiffness = 21f
             }
@@ -669,9 +669,9 @@ class TerrariumHabitatState {
                         val side = if (creaturePos.x <= activeT.x) -1f else 1f
                         val inspectDist = radius * (1.55f * livingHabits.approachProximityScale).coerceIn(1.08f, 1.85f)
                         targetX = (activeT.x + side * inspectDist)
-                            .coerceIn(radius * 1.05f, width - radius * 1.05f)
+                            .safeCoerceIn(radius * 1.05f, width - radius * 1.05f)
                         targetY = (activeT.y - radius * 0.48f)
-                            .coerceIn(height * 0.26f, floorY - radius * 0.20f)
+                            .safeCoerceIn(height * 0.26f, floorY - radius * 0.20f)
                         gazeTarget = Offset(activeT.x, activeT.y)
                         extraTiltDeg = -side * 12.5f
                         stiffness = 14f
@@ -697,8 +697,8 @@ class TerrariumHabitatState {
 
             HabitatActivity.LAMP_COMPANION -> {
                 val lamp = lampAnchorPosition(width, height)
-                targetX = (lamp.x + radius * 1.48f).coerceIn(radius * 1.15f, width - radius * 1.25f)
-                targetY = (lamp.y + radius * 0.10f).coerceIn(height * 0.44f, floorY)
+                targetX = (lamp.x + radius * 1.48f).safeCoerceIn(radius * 1.15f, width - radius * 1.25f)
+                targetY = (lamp.y + radius * 0.10f).safeCoerceIn(height * 0.44f, floorY)
                 gazeTarget = lamp
                 cozyCurl = true
                 sleepyEyes = true
@@ -714,9 +714,9 @@ class TerrariumHabitatState {
                 val bob2 = if (p in 0.56f..0.78f) sin(((p - 0.56f) / 0.22f) * PI.toFloat()) else 0f
                 val bobLift = (bob1 + bob2) * radius * 0.22f
                 targetX = (width * roamTargetNorm.x + sin(p * PI.toFloat() * 2f) * radius * 0.14f)
-                    .coerceIn(radius * 1.15f, width - radius * 1.15f)
+                    .safeCoerceIn(radius * 1.15f, width - radius * 1.15f)
                 targetY = (floorY - radius * 0.62f - bobLift)
-                    .coerceIn(height * 0.34f, floorY - radius * 0.30f)
+                    .safeCoerceIn(height * 0.34f, floorY - radius * 0.30f)
                 gazeTarget = Offset(targetX, floorY + radius * 0.35f)
                 extraTiltDeg = sin(p * PI.toFloat() * 2f) * 8.5f
                 stiffness = 15.5f
@@ -732,9 +732,9 @@ class TerrariumHabitatState {
                     else -> cos(((p - 0.68f) / 0.32f) * (PI.toFloat() * 0.5f))
                 }.coerceIn(0f, 1f)
                 glassScaleBoost = 1f + closeness * 0.115f
-                targetX = (width * roamTargetNorm.x).coerceIn(radius * 1.15f, width - radius * 1.15f)
+                targetX = (width * roamTargetNorm.x).safeCoerceIn(radius * 1.15f, width - radius * 1.15f)
                 targetY = (height * roamTargetNorm.y - closeness * radius * 0.08f)
-                    .coerceIn(height * 0.26f, floorY - radius * 0.25f)
+                    .safeCoerceIn(height * 0.26f, floorY - radius * 0.25f)
                 gazeTarget = Offset(targetX, targetY) // Direct curious eye contact through front glass
                 extraTiltDeg = sin(p * PI.toFloat()) * (if (roamTargetNorm.x < 0.5f) 8.5f else -8.5f)
                 stiffness = 12.5f
@@ -752,8 +752,8 @@ class TerrariumHabitatState {
         val knockPt = beckonTargetPos
         if (knockPt != null && beckonTimer > 0f && !userTouching && !lampActive) {
             val sideOffset = if (creaturePos.x < knockPt.x) -radius * 0.18f else radius * 0.18f
-            targetX = (knockPt.x + sideOffset).coerceIn(radius * 1.05f, width - radius * 1.05f)
-            targetY = knockPt.y.coerceIn(height * 0.20f, floorY - radius * 0.14f)
+            targetX = (knockPt.x + sideOffset).safeCoerceIn(radius * 1.05f, width - radius * 1.05f)
+            targetY = knockPt.y.safeCoerceIn(height * 0.20f, floorY - radius * 0.14f)
             gazeTarget = knockPt
             extraTiltDeg = if (knockPt.x >= creaturePos.x) 9.5f else -9.5f
             cozyCurl = false
@@ -765,8 +765,8 @@ class TerrariumHabitatState {
             val wipeNorm = wipePeekTargetNorm
             if (wipeNorm != null && wipePeekTimer > 0f && !userTouching && !lampActive && !isCharging) {
                 val peekPt = Offset(width * wipeNorm.x, height * wipeNorm.y)
-                targetX = peekPt.x.coerceIn(radius * 1.10f, width - radius * 1.10f)
-                targetY = peekPt.y.coerceIn(height * 0.24f, floorY - radius * 0.18f)
+                targetX = peekPt.x.safeCoerceIn(radius * 1.10f, width - radius * 1.10f)
+                targetY = peekPt.y.safeCoerceIn(height * 0.24f, floorY - radius * 0.18f)
                 gazeTarget = peekPt
                 extraTiltDeg = if (wipeNorm.x < 0.5f) 10.5f else -10.5f
                 cozyCurl = false
@@ -781,8 +781,8 @@ class TerrariumHabitatState {
             activity != HabitatActivity.LAMP_COMPANION &&
             activity != HabitatActivity.CORNER_REST
         ) {
-            val clampedX = fingerPos.x.coerceIn(radius * 1.0f, width - radius * 1.0f)
-            val clampedY = fingerPos.y.coerceIn(height * 0.16f, floorY + radius * 0.18f)
+            val clampedX = fingerPos.x.safeCoerceIn(radius * 1.0f, width - radius * 1.0f)
+            val clampedY = fingerPos.y.safeCoerceIn(height * 0.16f, floorY + radius * 0.18f)
             // Gentle living pull: Lumi glides toward the trailing light rather than rigidly teleporting
             targetX = creaturePos.x + (clampedX - creaturePos.x) * 0.86f
             targetY = creaturePos.y + (clampedY - creaturePos.y) * 0.86f

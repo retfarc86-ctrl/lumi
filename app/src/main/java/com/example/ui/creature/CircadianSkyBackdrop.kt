@@ -64,6 +64,7 @@ fun CircadianSkyBackdrop(
     }
 
     Canvas(modifier = modifier.fillMaxSize()) {
+        if (size.width <= 1f || size.height <= 1f) return@Canvas
         drawPoeticCircadianSky(
             aura = auraColor,
             timePhase = timePhase,

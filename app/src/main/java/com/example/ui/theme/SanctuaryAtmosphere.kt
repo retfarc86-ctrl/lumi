@@ -27,7 +27,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -240,10 +239,11 @@ fun SystemBarAppearanceSync(
     val view = LocalView.current
     if (view.isInEditMode) return
 
-    val applyBars: () -> Unit = {
-        val activity = view.context as? Activity
-        val window = activity?.window
-        if (window != null) {
+    LaunchedEffect(view, isLightBackground, reapplyNonce) {
+        runCatching {
+            val activity = view.context as? Activity ?: return@runCatching
+            if (activity.isFinishing || activity.isDestroyed) return@runCatching
+            val window = activity.window ?: return@runCatching
             val componentActivity = activity as? ComponentActivity
             if (componentActivity != null) {
                 val style = if (isLightBackground) {
@@ -260,13 +260,6 @@ fun SystemBarAppearanceSync(
             controller.isAppearanceLightStatusBars = isLightBackground
             controller.isAppearanceLightNavigationBars = isLightBackground
         }
-    }
-
-    SideEffect {
-        applyBars()
-    }
-    LaunchedEffect(isLightBackground, reapplyNonce) {
-        applyBars()
     }
 }
 

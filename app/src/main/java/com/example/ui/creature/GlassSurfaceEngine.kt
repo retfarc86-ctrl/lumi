@@ -416,6 +416,7 @@ fun DrawScope.drawRealWeatherSkyModifiers(
     stormFlashAlpha: Float,
     timeSec: Float
 ) {
+    if (size.width <= 1f || size.height <= 1f) return
     val fresh = liveWeather?.takeIf { it.isFresh() } ?: return
     val isNight = isNapping || timePhase == TimeOfDayPhase.NIGHT
 
@@ -483,6 +484,7 @@ fun DrawScope.drawFrontGlassPhysics(
     isNapping: Boolean,
     ambientDarkness: Float
 ) {
+    if (size.width <= 1f || size.height <= 1f) return
     val isNight = isNapping || timePhase == TimeOfDayPhase.NIGHT
     val darkScale = 1f - (if (isNight) 0.32f else ambientDarkness.coerceIn(0f, 1f) * 0.25f)
 
@@ -540,7 +542,7 @@ fun DrawScope.drawFrontGlassPhysics(
             }
         }
         val puffCenter = Offset(puff.normX * size.width, puff.normY * size.height)
-        val puffRadius = size.minDimension * puff.radiusRatio * (0.78f + p * 0.34f)
+        val puffRadius = (size.minDimension * puff.radiusRatio * (0.78f + p * 0.34f)).coerceAtLeast(1f)
         val puffTint = if (isNight) Color(0xFFA9C3EB) else Color(0xFFF2F7FF)
         val peakAlpha = if (isNight) 0.24f else 0.34f
         drawCircle(
