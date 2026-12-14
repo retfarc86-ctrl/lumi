@@ -112,7 +112,8 @@ fun DrawScope.drawPoeticCircadianSky(
     shootingStar: ShootingStarState? = null,
     ambientDarkness: Float = 0f,
     mannerCalmFactor: Float = 0f,
-    lunarPhase: LunarPhaseInfo = computeLunarPhase()
+    lunarPhase: LunarPhaseInfo = computeLunarPhase(),
+    showCreatureBloom: Boolean = true
 ) {
     val darkFactor = ambientDarkness.coerceIn(0f, 1f)
     val isNightSky = isNapping || timePhase == TimeOfDayPhase.NIGHT
@@ -236,46 +237,49 @@ fun DrawScope.drawPoeticCircadianSky(
         )
     }
 
-    // Luminous atmospheric bloom trailing behind Lumi (subtle non-glaring lift in dark rooms)
-    val bloomRadius = size.minDimension * ((if (isNightSky) 0.74f else 0.62f) + darkFactor * 0.07f)
-    val bloomCoreAlpha = ((if (isNightSky) 0.32f else 0.14f) + darkFactor * 0.08f).coerceAtMost(0.40f)
-    val bloomMidAlpha = ((if (isNightSky) 0.12f else 0.05f) + darkFactor * 0.04f).coerceAtMost(0.17f)
-    drawCircle(
-        brush = Brush.radialGradient(
-            colors = listOf(
-                aura.haloGlow.copy(alpha = bloomCoreAlpha),
-                aura.bodyEdge.copy(alpha = bloomMidAlpha),
-                Color.Transparent
-            ),
-            center = creatureCenter,
-            radius = bloomRadius
-        ),
-        radius = bloomRadius,
-        center = creatureCenter
-    )
-
-    // Subtle luminous floor reflection pool mirroring Lumi's aura (tracks smoothly & fades near USB port)
-    val bottomEdgeFade = (1f - ((floorY - size.height * 0.84f) / (size.height * 0.14f)).coerceIn(0f, 1f))
-    val mannerQuietScale = 1f - mannerCalmFactor.coerceIn(0f, 1f) * 0.34f
-    val poolWidth = size.minDimension * 0.56f
-    val poolHeight = size.minDimension * 0.11f
-    val poolAlpha = (((if (isNightSky) 0.22f else 0.11f) + darkFactor * 0.06f).coerceAtMost(0.28f)) *
-        bottomEdgeFade * mannerQuietScale
-    if (poolAlpha > 0.008f) {
-        drawOval(
+    if (showCreatureBloom) {
+        // Luminous atmospheric bloom trailing behind Lumi (subtle non-glaring lift in dark rooms)
+        val bloomRadius = size.minDimension * ((if (isNightSky) 0.74f else 0.62f) + darkFactor * 0.07f)
+        val bloomCoreAlpha = ((if (isNightSky) 0.32f else 0.14f) + darkFactor * 0.08f).coerceAtMost(0.40f)
+        val bloomMidAlpha = ((if (isNightSky) 0.12f else 0.05f) + darkFactor * 0.04f).coerceAtMost(0.17f)
+        drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    aura.haloGlow.copy(alpha = poolAlpha),
-                    aura.bodyEdge.copy(alpha = ((if (isNightSky) 0.08f else 0.04f) + darkFactor * 0.025f) * bottomEdgeFade * mannerQuietScale),
+                    aura.haloGlow.copy(alpha = bloomCoreAlpha),
+                    aura.bodyEdge.copy(alpha = bloomMidAlpha),
                     Color.Transparent
                 ),
-                center = Offset(creatureCenter.x, floorY + poolHeight * 0.18f),
-                radius = poolWidth * 0.55f
+                center = creatureCenter,
+                radius = bloomRadius
             ),
-            topLeft = Offset(creatureCenter.x - poolWidth / 2f, floorY - poolHeight * 0.32f),
-            size = Size(poolWidth, poolHeight)
+            radius = bloomRadius,
+            center = creatureCenter
         )
+
+        // Subtle luminous floor reflection pool mirroring Lumi's aura (tracks smoothly & fades near USB port)
+        val bottomEdgeFade = (1f - ((floorY - size.height * 0.84f) / (size.height * 0.14f)).coerceIn(0f, 1f))
+        val poolWidth = size.minDimension * 0.56f
+        val poolHeight = size.minDimension * 0.11f
+        val poolAlpha = (((if (isNightSky) 0.22f else 0.11f) + darkFactor * 0.06f).coerceAtMost(0.28f)) *
+            bottomEdgeFade * (1f - mannerCalmFactor.coerceIn(0f, 1f) * 0.34f)
+        if (poolAlpha > 0.008f) {
+            drawOval(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        aura.haloGlow.copy(alpha = poolAlpha),
+                        aura.bodyEdge.copy(alpha = ((if (isNightSky) 0.08f else 0.04f) + darkFactor * 0.025f) * bottomEdgeFade * (1f - mannerCalmFactor.coerceIn(0f, 1f) * 0.34f)),
+                        Color.Transparent
+                    ),
+                    center = Offset(creatureCenter.x, floorY + poolHeight * 0.18f),
+                    radius = poolWidth * 0.55f
+                ),
+                topLeft = Offset(creatureCenter.x - poolWidth / 2f, floorY - poolHeight * 0.32f),
+                size = Size(poolWidth, poolHeight)
+            )
+        }
     }
+
+    val mannerQuietScale = 1f - mannerCalmFactor.coerceIn(0f, 1f) * 0.34f
 
     // Drifting ambient motes & crisp 4-point starlight twinkles at night
     val moteColor = when {

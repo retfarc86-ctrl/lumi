@@ -12,14 +12,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -29,10 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
@@ -46,10 +38,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -84,8 +72,9 @@ import com.example.sensory.SoundCue
 import com.example.sensory.VoiceListenerController
 import com.example.sensory.computeLunarPhase
 import com.example.sensory.rememberDeviceEnvironmentState
+import com.example.ui.creature.CircadianSkyBackdrop
 import com.example.ui.creature.LivingCreatureCanvas
-import com.example.ui.theme.OrbBluePrimary
+import com.example.ui.theme.LocalSanctuaryAtmosphere
 import com.example.ui.theme.ProvideSanctuaryAtmosphere
 import com.example.viewmodel.SanctuaryViewModel
 import com.google.firebase.firestore.FirebaseFirestore
@@ -97,7 +86,9 @@ fun SanctuaryScreen(
     currentUserId: String,
     @Suppress("UNUSED_PARAMETER") userEmail: String?,
     onSignedOut: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    splashSettledNonce: Int = 0,
+    onContentReadyChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -328,92 +319,35 @@ fun SanctuaryScreen(
     }
 
     val activeAura = (companionState as? UiState.Success)?.data?.resolvedAura() ?: AuraColor.MOONBEAM
+    val isReady = companionState !is UiState.Loading
+
+    LaunchedEffect(isReady) {
+        onContentReadyChanged(isReady)
+    }
 
     ProvideSanctuaryAtmosphere(
         timePhase = resolvedPhase,
         isNapping = false,
-        auraColor = activeAura
+        auraColor = activeAura,
+        splashSettledNonce = splashSettledNonce,
+        syncSystemBars = isReady
     ) {
+        val atmo = LocalSanctuaryAtmosphere.current
         Box(modifier = modifier.fillMaxSize()) {
             when (val state = companionState) {
                 is UiState.Loading -> {
-                    // Pure quiet pulsing orb with zero loading copy
-                    val pulse = rememberInfiniteTransition(label = "terrariumLoadingOrb")
-                    val orbScale by pulse.animateFloat(
-                        initialValue = 0.90f,
-                        targetValue = 1.10f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(1600),
-                            repeatMode = RepeatMode.Reverse
-                        ),
-                        label = "orbScale"
-                    )
-                    val haloAlpha by pulse.animateFloat(
-                        initialValue = 0.14f,
-                        targetValue = 0.36f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(1600),
-                            repeatMode = RepeatMode.Reverse
-                        ),
-                        label = "haloAlpha"
-                    )
-                    Surface(
-                        modifier = Modifier.fillMaxSize(),
-                        color = MaterialTheme.colorScheme.background
-                    ) {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Box(
-                                modifier = Modifier.size(92.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(88.dp)
-                                        .graphicsLayer {
-                                            scaleX = orbScale * 1.15f
-                                            scaleY = orbScale * 1.15f
-                                        }
-                                        .clip(CircleShape)
-                                        .background(
-                                            Brush.radialGradient(
-                                                colors = listOf(
-                                                    OrbBluePrimary.copy(alpha = haloAlpha),
-                                                    Color.Transparent
-                                                )
-                                            )
-                                        )
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .graphicsLayer {
-                                            scaleX = orbScale
-                                            scaleY = orbScale
-                                        }
-                                        .clip(CircleShape)
-                                        .background(
-                                            Brush.radialGradient(
-                                                colors = listOf(
-                                                    Color.White,
-                                                    Color(0xFF7EC2FF),
-                                                    OrbBluePrimary
-                                                )
-                                            )
-                                        )
-                                )
-                            }
-                        }
-                    }
+                    // Transparent pass-through: shared CircadianSkyBackdrop stays uninterrupted underneath
+                    Box(modifier = Modifier.fillMaxSize())
                 }
 
                 is UiState.Error -> {
-                    Surface(
-                        modifier = Modifier.fillMaxSize(),
-                        color = MaterialTheme.colorScheme.background
-                    ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        CircadianSkyBackdrop(
+                            timePhase = resolvedPhase,
+                            auraColor = activeAura,
+                            lunarPhase = lunarPhase,
+                            modifier = Modifier.fillMaxSize()
+                        )
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -424,7 +358,7 @@ fun SanctuaryScreen(
                             Text(
                                 text = stringResource(R.string.terrarium_error_load),
                                 style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onBackground
+                                color = atmo.textPrimary
                             )
                             Spacer(Modifier.height(20.dp))
                             Box(
@@ -433,7 +367,11 @@ fun SanctuaryScreen(
                                     .testTag("terrarium_retry_button")
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
-                                        indication = ripple(bounded = false, radius = 36.dp),
+                                        indication = ripple(
+                                            bounded = false,
+                                            radius = 36.dp,
+                                            color = atmo.textPrimary.copy(alpha = 0.18f)
+                                        ),
                                         role = Role.Button,
                                         onClick = { viewModel.retryInitialSetup() }
                                     )
@@ -443,7 +381,7 @@ fun SanctuaryScreen(
                                 Text(
                                     text = stringResource(R.string.terrarium_retry),
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = OrbBluePrimary
+                                    color = atmo.accent
                                 )
                             }
                         }

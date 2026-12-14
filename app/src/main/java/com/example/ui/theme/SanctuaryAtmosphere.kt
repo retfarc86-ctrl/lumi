@@ -1,6 +1,10 @@
 package com.example.ui.theme
 
 import android.app.Activity
+import android.graphics.Color as AndroidColor
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -22,6 +26,7 @@ import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -86,6 +91,8 @@ fun ProvideSanctuaryAtmosphere(
     timePhase: TimeOfDayPhase,
     isNapping: Boolean,
     auraColor: AuraColor,
+    splashSettledNonce: Int = 0,
+    syncSystemBars: Boolean = true,
     content: @Composable () -> Unit
 ) {
     val isDark = isNapping || timePhase == TimeOfDayPhase.NIGHT
@@ -190,16 +197,11 @@ fun ProvideSanctuaryAtmosphere(
     val onAccent by animateColorAsState(target.onAccent, spec, label = "atmoOnAccent")
     val divider by animateColorAsState(target.divider, spec, label = "atmoDivider")
 
-    val view = LocalView.current
-    if (!view.isInEditMode) {
-        SideEffect {
-            val window = (view.context as? Activity)?.window
-            if (window != null) {
-                val controller = WindowCompat.getInsetsController(window, view)
-                controller.isAppearanceLightStatusBars = !isDark
-                controller.isAppearanceLightNavigationBars = !isDark
-            }
-        }
+    if (syncSystemBars) {
+        SystemBarAppearanceSync(
+            isLightBackground = !isDark,
+            reapplyNonce = splashSettledNonce
+        )
     }
 
     val animatedAtmosphere = SanctuaryAtmosphere(
@@ -222,6 +224,49 @@ fun ProvideSanctuaryAtmosphere(
 
     CompositionLocalProvider(LocalSanctuaryAtmosphere provides animatedAtmosphere) {
         content()
+    }
+}
+
+/**
+ * Synchronizes Android status bar and navigation bar icon contrast with the active background
+ * luminance. Re-applies on both SideEffect and LaunchedEffect (including after SplashScreen exit)
+ * so system dark mode or splash teardown can never leave white icons on bright daytime skies.
+ */
+@Composable
+fun SystemBarAppearanceSync(
+    isLightBackground: Boolean,
+    reapplyNonce: Int = 0
+) {
+    val view = LocalView.current
+    if (view.isInEditMode) return
+
+    val applyBars: () -> Unit = {
+        val activity = view.context as? Activity
+        val window = activity?.window
+        if (window != null) {
+            val componentActivity = activity as? ComponentActivity
+            if (componentActivity != null) {
+                val style = if (isLightBackground) {
+                    SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                } else {
+                    SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                }
+                componentActivity.enableEdgeToEdge(
+                    statusBarStyle = style,
+                    navigationBarStyle = style
+                )
+            }
+            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            controller.isAppearanceLightStatusBars = isLightBackground
+            controller.isAppearanceLightNavigationBars = isLightBackground
+        }
+    }
+
+    SideEffect {
+        applyBars()
+    }
+    LaunchedEffect(isLightBackground, reapplyNonce) {
+        applyBars()
     }
 }
 
