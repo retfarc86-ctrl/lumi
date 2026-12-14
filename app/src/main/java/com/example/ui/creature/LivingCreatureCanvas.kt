@@ -37,31 +37,41 @@ import com.example.data.BreathingGuideUiState
 import com.example.data.BreathingPhase
 import com.example.data.CompanionMood
 import com.example.data.CompanionRhythmTab
+import com.example.data.FavoriteNookProfile
 import com.example.data.FocusTimerUiState
 import com.example.data.GestureTriggerEvent
 import com.example.data.GroundKeepsakeDrop
 import com.example.data.GrowthStage
 import com.example.data.HabitatActivity
+import com.example.data.InitiativeBidKind
 import com.example.data.InkDissolvePulse
+import com.example.data.InnerLifeRuntimeState
 import com.example.data.LightCharm
 import com.example.data.LivingHabitProfile
 import com.example.data.LivingTintProfile
 import com.example.data.LumiGesture
 import com.example.data.LumiMindUiState
 import com.example.data.LumiThought
+import com.example.data.MemoryEchoCue
 import com.example.data.MindGazeTarget
 import com.example.data.MindIntent
 import com.example.data.PersonalityArchetype
 import com.example.data.PlayToy
+import com.example.data.QuirkKind
 import com.example.data.SanctuaryMode
+import com.example.data.TactileHabitKind
 import com.example.data.TimeOfDayPhase
 import com.example.data.TreatItem
 import com.example.data.VoiceEmotion
 import com.example.data.WeatherAmbience
 import com.example.sensory.DeviceSensorState
 import com.example.sensory.HapticCue
+import com.example.sensory.LiveWeatherCondition
+import com.example.sensory.LiveWeatherSnapshot
+import com.example.sensory.LunarPhaseInfo
 import com.example.sensory.SensoryFeedbackEngine
 import com.example.sensory.SoundCue
+import com.example.sensory.computeLunarPhase
 import com.example.viewmodel.PendingTreatEvent
 import kotlin.math.PI
 import kotlin.math.abs
@@ -131,16 +141,30 @@ fun LivingCreatureCanvas(
     groundKeepsake: GroundKeepsakeDrop? = null,
     onCollectKeepsake: (GroundKeepsakeDrop) -> Unit = {},
     livingTint: LivingTintProfile? = null,
-    livingHabits: LivingHabitProfile = LivingHabitProfile()
+    livingHabits: LivingHabitProfile = LivingHabitProfile(),
+    liveWeather: LiveWeatherSnapshot? = null,
+    lunarPhase: LunarPhaseInfo = computeLunarPhase(),
+    favoriteNook: FavoriteNookProfile = FavoriteNookProfile(),
+    onRecordTactileNook: (Float, Float, TactileHabitKind) -> Unit = { _, _, _ -> },
+    innerLifeState: InnerLifeRuntimeState = InnerLifeRuntimeState(),
+    onNotifyUserTouchPulse: () -> Unit = {},
+    onNotifyGlassKnock: () -> Unit = {},
+    onInitiativeBidTriggered: (InitiativeBidKind) -> Unit = {},
+    onInitiativeBidResolved: (InitiativeBidKind, Boolean) -> Unit = { _, _ -> },
+    onAmbientQuirkSignal: (QuirkKind, Float) -> Unit = { _, _ -> },
+    onConsumeMemoryEcho: () -> Unit = {}
 ) {
     val haptic = LocalHapticFeedback.current
     val densityObj = LocalDensity.current
     val holdChargeSlopPx = with(densityObj) { 24.dp.toPx() }
     val bodyTapSlopPx = with(densityObj) { 14.dp.toPx() }
     val keepsakeHitRadiusPx = with(densityObj) { 48.dp.toPx() }
+    val bubbleHitRadiusPx = with(densityObj) { 46.dp.toPx() }
     val keepsakeFloorOffsetPx = with(densityObj) { 14.dp.toPx() }
     val keepsakeTapSlopPx = with(densityObj) { 36.dp.toPx() }
     val dotTargetInsetPx = with(densityObj) { 38.dp.toPx() }
+    val bottomRightKnockExcludePx = with(densityObj) { 92.dp.toPx() }
+    val doubleKnockDistSlopPx = with(densityObj) { 64.dp.toPx() }
     val canvasCd = stringResource(R.string.cd_lumi_canvas)
 
     val latestMode by rememberUpdatedState(activeMode)
@@ -179,6 +203,16 @@ fun LivingCreatureCanvas(
     val latestOnCollectKeepsake by rememberUpdatedState(onCollectKeepsake)
     val latestLivingTint by rememberUpdatedState(livingTint)
     val latestLivingHabits by rememberUpdatedState(livingHabits)
+    val latestLiveWeather by rememberUpdatedState(liveWeather)
+    val latestFavoriteNook by rememberUpdatedState(favoriteNook)
+    val latestOnRecordTactileNook by rememberUpdatedState(onRecordTactileNook)
+    val latestInnerLife by rememberUpdatedState(innerLifeState)
+    val latestOnNotifyUserTouchPulse by rememberUpdatedState(onNotifyUserTouchPulse)
+    val latestOnNotifyGlassKnock by rememberUpdatedState(onNotifyGlassKnock)
+    val latestOnInitiativeBidTriggered by rememberUpdatedState(onInitiativeBidTriggered)
+    val latestOnInitiativeBidResolved by rememberUpdatedState(onInitiativeBidResolved)
+    val latestOnAmbientQuirkSignal by rememberUpdatedState(onAmbientQuirkSignal)
+    val latestOnConsumeMemoryEcho by rememberUpdatedState(onConsumeMemoryEcho)
 
     fun triggerHaptic(cue: HapticCue, fallback: HapticFeedbackType = HapticFeedbackType.TextHandleMove) {
         val engine = latestSensory
@@ -294,6 +328,16 @@ fun LivingCreatureCanvas(
     var musicGrooveFactor by remember { mutableFloatStateOf(0f) }
     var musicMoteTimer by remember { mutableFloatStateOf(1.4f) }
     var mannerCalmFactor by remember { mutableFloatStateOf(0f) }
+
+    // Step 5: Front-glass physics, double-knock beckon tracking, fog wipe curiosity & calm-stay nook learning
+    val glassState = remember { GlassSurfaceState() }
+    // Step 6: Inner-life controller (mood inertia, knock hesitation, immediate shy tuck, bids, emergent quirks)
+    val innerLifeEngine = remember { InnerLifeMotionEngine() }
+    var lastEmptyTapMs by remember { mutableLongStateOf(0L) }
+    var lastEmptyTapPos by remember { mutableStateOf<Offset?>(null) }
+    var lastWipeNoticeMass by remember { mutableFloatStateOf(0f) }
+    var glassScaleFactor by remember { mutableFloatStateOf(1f) }
+    var calmStayAccumSec by remember { mutableFloatStateOf(0f) }
 
     // Living gesture choreography & voice-emotion glow timers
     var activeGesture by remember { mutableStateOf<LumiGesture?>(null) }
@@ -769,7 +813,8 @@ fun LivingCreatureCanvas(
                             width = canvasSize.width.toFloat(),
                             height = canvasSize.height.toFloat(),
                             radius = radius,
-                            floorY = currentFloorY
+                            floorY = currentFloorY,
+                            favoriteNook = latestFavoriteNook
                         )
                     }
                     posX = startPt.x
@@ -801,7 +846,14 @@ fun LivingCreatureCanvas(
                         spawnSymbols(Offset(posX, posY), 10, latestAura.cheekBlush, ParticleShape.HEART, upwardDrift = 55f)
                         triggerHaptic(HapticCue.HEARTBEAT, HapticFeedbackType.LongPress)
                         latestSensory?.playSound(SoundCue.WARM_CHORD)
-                        if (!previewOnly) latestOnPet(true)
+                        if (!previewOnly) {
+                            latestOnPet(true)
+                            latestOnRecordTactileNook(
+                                posX / canvasSize.width.toFloat().coerceAtLeast(1f),
+                                posY / canvasSize.height.toFloat().coerceAtLeast(1f),
+                                TactileHabitKind.HUG
+                            )
+                        }
                     }
                 } else if (dragStartedOnBody && !bodyHoldMoved && bodyHugTriggered) {
                     hugBlissTimer = maxOf(hugBlissTimer, 0.8f)
@@ -860,6 +912,21 @@ fun LivingCreatureCanvas(
                     creatureRadius = radius,
                     floorY = currentFloorY
                 )
+                if (!previewOnly) {
+                    glassState.update(
+                        dt = dt,
+                        timePhase = latestTimePhase,
+                        isNapping = latestIsNapping,
+                        ambientDarkness = smoothedDarkness,
+                        weatherAmbience = latestWeather,
+                        liveWeather = latestLiveWeather,
+                        tiltX = latestDeviceState.tiltX
+                    )
+                    if (glassState.stormBlinkTrigger && !latestIsNapping) {
+                        blinkTimer = 0.02f
+                        doubleBlinkPending = true
+                    }
+                }
                 if (clockCuriosityTimer > 0f) {
                     clockCuriosityTimer = (clockCuriosityTimer - dt).coerceAtLeast(0f)
                 }
@@ -882,7 +949,7 @@ fun LivingCreatureCanvas(
                     )
                 }
 
-                // Update autonomous 6-state terrarium habitat
+                // Update autonomous terrarium habitat
                 val habitatPose = if (!previewOnly) {
                     habitat.update(
                         dt = dt,
@@ -902,14 +969,114 @@ fun LivingCreatureCanvas(
                         fingerPos = activeFinger,
                         isDraggingLightTrail = isDraggingLightTrail,
                         livingHabits = latestLivingHabits,
-                        groundKeepsakePos = currentGroundDropPos
+                        groundKeepsakePos = currentGroundDropPos,
+                        favoriteNook = latestFavoriteNook
                     )
                 } else {
                     null
                 }
 
-                habitatCozyCurl = habitatPose?.cozyCurl == true
+                val isRainOrMistNow = latestWeather == WeatherAmbience.GENTLE_RAIN ||
+                    latestLiveWeather?.condition == LiveWeatherCondition.RAIN ||
+                    latestLiveWeather?.condition == LiveWeatherCondition.STORM ||
+                    glassState.weatherFog.hasActiveFog
+                val innerEffect = if (!previewOnly) {
+                    innerLifeEngine.update(
+                        dt = dt,
+                        timeSec = timeSec,
+                        width = canvasSize.width.toFloat(),
+                        height = canvasSize.height.toFloat(),
+                        radius = radius,
+                        floorY = currentFloorY,
+                        creaturePos = Offset(posX, posY),
+                        timePhase = latestTimePhase,
+                        isCharging = latestDeviceState.isCharging,
+                        lampActive = latestLampActive,
+                        isMusicActive = latestDeviceState.isMusicActive,
+                        isRainOrMistActive = isRainOrMistNow,
+                        startupAbsenceMinutes = latestStartupAbsence,
+                        currentActivity = habitat.activity,
+                        hasPlacedTreat = habitat.placedTreat != null,
+                        userTouching = activeFinger != null || holdCharge.active,
+                        isPettingOrHugging = (petHappyTimer > 0f || hugBlissTimer > 0f || petStrokeAccum > 30f),
+                        favoriteNook = latestFavoriteNook,
+                        innerLife = latestInnerLife
+                    )
+                } else {
+                    null
+                }
+
+                innerEffect?.readyKnockBeckonPos?.let { readyPos ->
+                    habitat.triggerKnockBeckon(
+                        pos = readyPos,
+                        width = canvasSize.width.toFloat().coerceAtLeast(1f),
+                        height = canvasSize.height.toFloat().coerceAtLeast(1f),
+                        radius = radius,
+                        floorY = currentFloorY
+                    )
+                    velY -= 95f
+                    squashX = 0.93f
+                    squashY = 1.10f
+                    triggerHaptic(HapticCue.PURR_TICK)
+                }
+                if (innerEffect?.emitSoftTapHaptic == true) {
+                    triggerHaptic(HapticCue.PURR_TICK)
+                }
+                if (innerEffect?.emitBubbleChime == true) {
+                    latestSensory?.playSound(SoundCue.CURIOUS_NOTE)
+                }
+                if (innerEffect?.forceDoubleBlink == true && !latestIsNapping) {
+                    blinkTimer = minOf(blinkTimer, 0.04f)
+                    doubleBlinkPending = true
+                }
+                innerEffect?.triggeredBid?.let { latestOnInitiativeBidTriggered(it) }
+                innerEffect?.resolvedBid?.let { (kind, accepted) -> latestOnInitiativeBidResolved(kind, accepted) }
+                innerEffect?.ambientQuirkSignal?.let { (kind, gain) -> latestOnAmbientQuirkSignal(kind, gain) }
+                if (innerLifeEngine.activeMemoryEcho != MemoryEchoCue.NONE &&
+                    latestInnerLife.memoryEchoCue != MemoryEchoCue.NONE
+                ) {
+                    latestOnConsumeMemoryEcho()
+                }
+
+                habitatCozyCurl = (habitatPose?.cozyCurl == true) || (innerEffect?.cozyCurlOverride == true)
                 habitatSleepyEyes = habitatPose?.sleepyEyes == true
+
+                habitatPose?.emitGlassPeekBreathNorm?.let { breathNorm ->
+                    glassState.emitGlassPeekBreath(breathNorm.x, breathNorm.y)
+                }
+                val targetGlassScale = maxOf(
+                    habitatPose?.glassScaleBoost ?: 1f,
+                    innerEffect?.glassScaleBoost ?: 1f
+                )
+                glassScaleFactor += (targetGlassScale - glassScaleFactor) * (3.6f * dt).coerceAtMost(1f)
+
+                // Quietly remember where Lumi calmly spends peaceful time (clamped to safe center zone)
+                if (!previewOnly && activeFinger == null && !latestDeviceState.isCharging &&
+                    (habitat.activity == HabitatActivity.WANDER_DRIFT || habitat.activity == HabitatActivity.CORNER_REST)
+                ) {
+                    calmStayAccumSec += dt
+                    if (calmStayAccumSec >= 24f) {
+                        calmStayAccumSec = 0f
+                        val wF = canvasSize.width.toFloat().coerceAtLeast(1f)
+                        val hF = canvasSize.height.toFloat().coerceAtLeast(1f)
+                        latestOnRecordTactileNook(posX / wF, posY / hF, TactileHabitKind.CALM_STAY)
+                    }
+                } else {
+                    calmStayAccumSec = 0f
+                }
+
+                if (habitat.offscreenReturnJustArrived) {
+                    squashX = 1.08f
+                    squashY = 0.93f
+                } else if (habitat.offscreenReturnTimer in 0.25f..0.95f && Random.nextFloat() < dt * 3.8f) {
+                    spawnSymbols(
+                        Offset(posX + habitat.offscreenReturnEdge * radius * 0.55f, posY + (Random.nextFloat() - 0.5f) * radius * 0.5f),
+                        1,
+                        latestLivingTint?.haloGlow ?: latestAura.haloGlow,
+                        ParticleShape.SPARKLE,
+                        upwardDrift = 28f
+                    )
+                }
 
                 habitatPose?.moteCaughtEvent?.let { caughtPt ->
                     velY -= 190f
@@ -1010,6 +1177,7 @@ fun LivingCreatureCanvas(
                                 latestTimePhase == TimeOfDayPhase.DUSK ||
                                 latestTimePhase == TimeOfDayPhase.NIGHT
                             val meltChance = when {
+                                latestDeviceState.isMusicActive -> 0f
                                 isWarmDevice -> 0.44f + calmBias * 0.4f
                                 isQuietIdle && isCalmPhase -> 0.24f + calmBias * 0.55f
                                 else -> 0f
@@ -1153,8 +1321,8 @@ fun LivingCreatureCanvas(
                 val targetMuteCurl = if (!previewOnly && dev.isVolumeMuted && !busyWithInteraction && !latestIsListeningVoice) 1f else 0f
                 quietMuteCurlFactor += (targetMuteCurl - quietMuteCurlFactor) * (2.6f * dt).coerceAtMost(1f)
 
-                val targetMusic = if (!previewOnly && dev.isMusicActive && !latestIsNapping && !habitatSleepyEyes) 1f else 0f
-                musicGrooveFactor += (targetMusic - musicGrooveFactor) * (2.5f * dt).coerceAtMost(1f)
+                val targetMusic = if (!previewOnly && dev.isMusicActive && !latestIsNapping && !latestLampActive) 1f else 0f
+                musicGrooveFactor += (targetMusic - musicGrooveFactor) * (3.2f * dt).coerceAtMost(1f)
 
                 val targetManner = if (!previewOnly && dev.isMannerMode) 1f else 0f
                 mannerCalmFactor += (targetManner - mannerCalmFactor) * (2.2f * dt).coerceAtMost(1f)
@@ -1163,34 +1331,50 @@ fun LivingCreatureCanvas(
                     volumeGlanceTimer = (volumeGlanceTimer - dt).coerceAtLeast(0f)
                 }
 
-                // Gentle floating musical notes/sparkles while device music is playing
-                if (musicGrooveFactor > 0.45f && !busyWithInteraction && !previewOnly) {
+                // Luminous floating musical notes & sparkles while device music is playing
+                if (musicGrooveFactor > 0.35f && !busyWithInteraction && !previewOnly) {
                     musicMoteTimer -= dt
                     if (musicMoteTimer <= 0f) {
-                        musicMoteTimer = 1.9f + Random.nextFloat() * 1.4f
-                        val shape = if (Random.nextFloat() < 0.55f) ParticleShape.NOTE else ParticleShape.SPARKLE
+                        musicMoteTimer = 0.85f + Random.nextFloat() * 0.62f
+                        val shape = if (Random.nextFloat() < 0.68f) ParticleShape.NOTE else ParticleShape.SPARKLE
+                        val sideSign = if (sin(timeSec * 3.8f) >= 0f) 1f else -1f
                         spawnSymbols(
                             Offset(
-                                posX + (Random.nextFloat() - 0.5f) * radius * 1.2f,
-                                posY - radius * 0.72f
+                                posX + sideSign * radius * (0.45f + Random.nextFloat() * 0.45f),
+                                posY - radius * (0.68f + Random.nextFloat() * 0.22f)
                             ),
                             1,
-                            latestLivingTint?.haloGlow ?: latestAura.haloGlow,
+                            if (shape == ParticleShape.NOTE) {
+                                latestLivingTint?.haloGlow ?: latestAura.haloGlow
+                            } else {
+                                Color(0xFFFFE599)
+                            },
                             shape,
-                            upwardDrift = 44f
+                            upwardDrift = 58f
                         )
                     }
                 }
 
                 val baseAnchorX = habitatPose?.targetX ?: home.x
                 val baseAnchorY = habitatPose?.targetY ?: home.y
-                val musicSwayX = sin(timeSec * 3.6f) * radius * 0.085f * musicGrooveFactor * (1f - meltAmount * 0.75f)
+                val grooveDamp = (1f - meltAmount * 0.65f) * (if (habitat.offscreenReturnTimer > 0f) 0f else 1f)
+                val musicBeatWave = sin(timeSec * 3.8f)
+                val musicSwayX = musicBeatWave * radius * 0.19f * musicGrooveFactor * grooveDamp
+                val musicHopY = -abs(musicBeatWave) * radius * 0.145f * musicGrooveFactor * grooveDamp
                 val meltDropY = (currentFloorY - radius * 0.54f - baseAnchorY).coerceAtLeast(0f) * meltAmount
                 val mannerFloatDamp = 1f - mannerCalmFactor * 0.25f
                 var targetX = baseAnchorX + gravityDriftX * (if (habitatCozyCurl || meltAmount > 0.3f) 0.24f else 0.72f) + musicSwayX
-                var targetY = baseAnchorY + meltDropY +
+                var targetY = baseAnchorY + meltDropY + musicHopY +
                     gravityDriftY * (if (habitatCozyCurl || meltAmount > 0.3f) 0.20f else 0.65f) +
                     sin(timeSec * floatSpeed) * (if (habitatCozyCurl || meltAmount > 0.3f) floatAmp * 0.34f else floatAmp) * mannerFloatDamp
+
+                if (innerEffect?.overrideTargetPos != null && activeFinger == null) {
+                    targetX = innerEffect.overrideTargetPos.x
+                    targetY = innerEffect.overrideTargetPos.y + sin(timeSec * floatSpeed) * (floatAmp * 0.45f)
+                }
+                if (innerEffect != null && activeFinger == null) {
+                    targetY += innerEffect.extraOffsetY
+                }
 
                 val finger = activeFinger
                 if (carryingBody && finger != null) {
@@ -1211,6 +1395,15 @@ fun LivingCreatureCanvas(
                     targetY = anchor.y + dy.coerceIn(-radius * 0.75f, radius * 0.75f)
                     targetGazeX = ((finger.x - posX) / (radius * 1.4f)).coerceIn(-1f, 1f)
                     targetGazeY = ((finger.y - posY) / (radius * 1.4f)).coerceIn(-1f, 1f)
+                } else if (innerEffect?.gazeOverride != null && !latestIsListeningVoice) {
+                    val gPt = innerEffect.gazeOverride
+                    if (hypot(gPt.x - posX, gPt.y - posY) < 4f) {
+                        targetGazeX = 0f
+                        targetGazeY = -0.04f
+                    } else {
+                        targetGazeX = ((gPt.x - posX) / (radius * 1.65f)).coerceIn(-0.92f, 0.92f)
+                        targetGazeY = ((gPt.y - posY) / (radius * 1.50f)).coerceIn(-0.85f, 0.75f)
+                    }
                 } else if (habitatPose?.gazeTarget != null && !latestIsListeningVoice) {
                     val gPt = habitatPose.gazeTarget
                     targetGazeX = ((gPt.x - posX) / (radius * 1.75f)).coerceIn(-0.92f, 0.92f)
@@ -1354,7 +1547,17 @@ fun LivingCreatureCanvas(
                         )
                     } else null
 
-                    if (latestWeather == WeatherAmbience.GENTLE_RAIN && weatherState.rainShieldGlow > 0.45f && !latestIsNapping) {
+                    val glassDropPt = if (!latestIsNapping && !previewOnly) {
+                        glassState.featuredRaindropOffset(
+                            width = canvasSize.width.toFloat(),
+                            height = canvasSize.height.toFloat()
+                        )
+                    } else null
+
+                    if (glassDropPt != null && sin(timeSec * 0.48f) > 0.35f) {
+                        targetGazeX = ((glassDropPt.x - posX) / (radius * 2.2f)).coerceIn(-0.74f, 0.74f)
+                        targetGazeY = ((glassDropPt.y - posY) / (radius * 2.2f)).coerceIn(-0.66f, 0.56f)
+                    } else if (latestWeather == WeatherAmbience.GENTLE_RAIN && weatherState.rainShieldGlow > 0.45f && !latestIsNapping) {
                         targetGazeX = sin(timeSec * 1.4f) * 0.16f
                         targetGazeY = -0.42f
                     } else if (curiousWeatherPt != null && sin(timeSec * 0.55f) > 0.25f) {
@@ -1468,6 +1671,7 @@ fun LivingCreatureCanvas(
                 val stiffness = when {
                     carryingBody -> 48f
                     latestMode == SanctuaryMode.PLAY && latestToy == PlayToy.FIREFLY_CHASE -> 28f
+                    innerEffect?.overrideStiffness != null && activeFinger == null -> innerEffect.overrideStiffness
                     habitatPose != null -> habitatPose.followSpeedStiffness
                     else -> 22f
                 }
@@ -1595,17 +1799,22 @@ fun LivingCreatureCanvas(
                         }
                     }
                     else -> {
-                        // Subtle musical bounce when music is playing + quiet/chilly huddle shrink
-                        val musicBounce = sin(timeSec * 7.2f) * 0.028f * musicGrooveFactor
+                        // Distinct elastic jelly bounce on each beat while music is playing
+                        val musicBounce = cos(timeSec * 7.6f) * 0.068f * musicGrooveFactor
                         desiredSX += musicBounce
                         desiredSY -= musicBounce
                     }
                 }
 
-                // Cold temperature or muted-to-0 volume gently curls Lumi slightly smaller & rounder
+                // Cold temperature or muted-to-0 volume gently curls Lumi slightly smaller & rounder;
+                // GLASS_PEEK gently scales Lumi closer to the front glass.
                 val huddleShrink = 1f - (tempColdHuddleFactor * 0.065f + quietMuteCurlFactor * 0.075f).coerceAtMost(0.11f)
-                desiredSX *= huddleShrink
-                desiredSY *= huddleShrink
+                desiredSX *= huddleShrink * glassScaleFactor * (innerEffect?.extraScaleX ?: 1f)
+                desiredSY *= huddleShrink * glassScaleFactor * (innerEffect?.extraScaleY ?: 1f)
+                if (innerEffect != null && innerEffect.warmMeltBonus > 0f && !carryingBody) {
+                    desiredSX += innerEffect.warmMeltBonus * 0.32f
+                    desiredSY -= innerEffect.warmMeltBonus * 0.24f
+                }
 
                 // 2nd-order damped harmonic spring for organic jelly squash & bounce
                 squashVelX += ((desiredSX - squashX) * 115f - squashVelX * 13.5f) * dt
@@ -1720,17 +1929,22 @@ fun LivingCreatureCanvas(
                         9.5f
                     latestIsDeskMode && clockCuriosityTimer > 0f && !latestIsNapping ->
                         (if (clockCuriosityX >= 0.5f) 1f else -1f) * (6.5f + 5.5f * clockPeekBoost)
-                    musicGrooveFactor > 0.3f && meltAmount < 0.35f -> sin(timeSec * 3.6f) * 6.5f * musicGrooveFactor
+                    musicGrooveFactor > 0.2f && meltAmount < 0.45f && habitat.offscreenReturnTimer <= 0f ->
+                        sin(timeSec * 3.8f) * 13.5f * musicGrooveFactor
                     habitatPose != null && habitatPose.extraTiltDeg != 0f -> habitatPose.extraTiltDeg
                     else -> 0f
                 }
                 // Lead & Follow: eyes dart swiftly first, body tilt gently follows gaze
+                val shyGlance = innerEffect?.shyGlanceOffsetX ?: 0f
+                if (shyGlance != 0f) {
+                    targetGazeX = (targetGazeX + shyGlance).coerceIn(-1f, 1f)
+                }
                 gazeX += (targetGazeX - gazeX) * (15.5f * dt).coerceAtMost(1f)
                 gazeY += (targetGazeY - gazeY) * (15.5f * dt).coerceAtMost(1f)
 
                 val gazeLeadTilt = gazeX * 6.5f
                 val sensorLean = dev.tiltX * 11f * tiltScale
-                val targetTilt = (velX * 0.015f).coerceIn(-12f, 12f) + extraTilt + gazeLeadTilt + sensorLean
+                val targetTilt = (velX * 0.015f).coerceIn(-12f, 12f) + extraTilt + (innerEffect?.extraTiltDeg ?: 0f) + gazeLeadTilt + sensorLean
                 tiltDeg += (targetTilt - tiltDeg) * (7.2f * dt).coerceAtMost(1f)
 
                 // Expressive blink, double-blink, playful wink & drowsy half-lid droop
@@ -1738,10 +1952,13 @@ fun LivingCreatureCanvas(
                     // Step 3 polish: when resting/sleeping beside lamp & voice listening starts, crack eyes halfway open!
                     latestIsListeningVoice && (habitatSleepyEyes || latestIsNapping || autoBehavior == AutonomousBehavior.DOZING) -> 0.34f
                     latestIsListeningVoice -> 0f
-                    latestIsNapping || autoBehavior == AutonomousBehavior.DOZING || habitatSleepyEyes -> 0.55f
+                    latestIsNapping || latestLampActive -> 0.55f
+                    habitat.sleepyWakeUpTimer > 0f -> 0.40f
+                    autoBehavior == AutonomousBehavior.DOZING || habitatSleepyEyes ->
+                        (0.55f - musicGrooveFactor * 0.48f).coerceAtLeast(0.04f)
                     meltAmount > 0.45f -> 0.36f * meltAmount
                     autoBehavior == AutonomousBehavior.DROWSY_BOB -> 0.48f
-                    latestTimePhase == TimeOfDayPhase.NIGHT && !busyWithInteraction -> 0.16f
+                    latestTimePhase == TimeOfDayPhase.NIGHT && !busyWithInteraction && musicGrooveFactor < 0.25f -> 0.16f
                     else -> 0f
                 }
                 drowsyLidAmount += (targetDrowsy - drowsyLidAmount) * (4.2f * dt).coerceAtMost(1f)
@@ -2053,6 +2270,38 @@ fun LivingCreatureCanvas(
 
                     val r = creatureRadius()
                     val dropFloorY = canvasSize.height * (if (previewOnly) 0.78f else 0.73f)
+
+                    // Priority 0: Mid-air floating luminous bubble offered during OFFER_LIGHT_SPECK
+                    val floatingBubblePos = if (!previewOnly) innerLifeEngine.offeredBubblePos else null
+                    val startedOnBubble = floatingBubblePos != null &&
+                        hypot(downPos.x - floatingBubblePos.x, downPos.y - floatingBubblePos.y) <= bubbleHitRadiusPx
+                    if (startedOnBubble) {
+                        var tappedBubble = true
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                                ?: event.changes.firstOrNull()
+                                ?: break
+                            if (hypot(change.position.x - downPos.x, change.position.y - downPos.y) > keepsakeTapSlopPx) {
+                                tappedBubble = false
+                            }
+                            if (change.changedToUpIgnoreConsumed() || !change.pressed) {
+                                if (tappedBubble && innerLifeEngine.tryTapOfferedBubble(change.position, bubbleHitRadiusPx * 1.25f)) {
+                                    change.consume()
+                                    velY -= 140f
+                                    squashX = 1.18f
+                                    squashY = 0.85f
+                                    excitedTimer = maxOf(excitedTimer, 1.15f)
+                                    triggerHaptic(HapticCue.SURPRISE_POP)
+                                    latestSensory?.playSound(SoundCue.BUBBLE_POP)
+                                    latestOnNotifyUserTouchPulse()
+                                }
+                                break
+                            }
+                        }
+                        return@awaitEachGesture
+                    }
+
                     val pendingDrop = if (!previewOnly) latestGroundKeepsake else null
                     val pendingDropPos = pendingDrop?.let { drop ->
                         Offset(
@@ -2113,6 +2362,20 @@ fun LivingCreatureCanvas(
                     if (startedOnBody) {
                         habitat.wakeFromRest()
                         idleSinceLastInteractionSec = 0f
+                        if (!previewOnly) {
+                            // Immediate 0.42s shy tuck + sideways glance when shy/sulking — NEVER delays 360° jelly physics!
+                            innerLifeEngine.onDirectTouchStarted(
+                                posture = latestInnerLife.mood.posture,
+                                touchPos = downPos,
+                                creaturePos = Offset(posX, posY)
+                            )
+                            latestOnNotifyUserTouchPulse()
+                            if (innerLifeEngine.tryAcceptPetBid()) {
+                                petHappyTimer = maxOf(petHappyTimer, 1.4f)
+                                triggerHaptic(HapticCue.WARM_AFFECTION_PULSE)
+                                latestSensory?.playSound(SoundCue.WARM_CHORD)
+                            }
+                        }
                         // Elastic mochi pop-back if poked or lifted while melted flat!
                         if (meltAmount > 0.25f || autoBehavior == AutonomousBehavior.MELT) {
                             autoBehavior = AutonomousBehavior.NONE
@@ -2195,6 +2458,11 @@ fun LivingCreatureCanvas(
                                         }
                                     } else if (!previewOnly && petStrokeAccum > 140f) {
                                         latestOnPet(false)
+                                        latestOnRecordTactileNook(
+                                            posX / canvasSize.width.toFloat().coerceAtLeast(1f),
+                                            posY / canvasSize.height.toFloat().coerceAtLeast(1f),
+                                            TactileHabitKind.HEAD_PAT
+                                        )
                                     }
                                 } else if (!previewOnly) {
                                     if (holdCharge.active && holdCharge.latched) {
@@ -2214,18 +2482,71 @@ fun LivingCreatureCanvas(
                                         triggerHaptic(HapticCue.PURR_TICK)
                                         latestSensory?.playSound(SoundCue.WATER_DROP)
                                     } else if (!draggingLightTrail && distFromDown <= holdChargeSlopPx) {
-                                        // Quick tap on open glass -> soft ripple & Lumi glances curiously
-                                        targetGazeX = ((pt.x - posX) / (r * 1.6f)).coerceIn(-1f, 1f)
-                                        targetGazeY = ((pt.y - posY) / (r * 1.6f)).coerceIn(-1f, 1f)
-                                        if (habitat.activity != HabitatActivity.CORNER_REST &&
-                                            habitat.activity != HabitatActivity.LAMP_COMPANION
-                                        ) {
-                                            velX += ((pt.x - posX) * 0.55f).coerceIn(-180f, 180f)
-                                            velY += ((pt.y - posY) * 0.42f).coerceIn(-130f, 130f)
+                                        val nowMs = System.currentTimeMillis()
+                                        val inBottomRightZone = pt.x >= canvasSize.width - bottomRightKnockExcludePx &&
+                                            pt.y >= canvasSize.height - bottomRightKnockExcludePx
+                                        val prevTap = lastEmptyTapPos
+                                        val isDoubleKnock = !inBottomRightZone &&
+                                            prevTap != null &&
+                                            (nowMs - lastEmptyTapMs) in 20L..280L &&
+                                            hypot(pt.x - prevTap.x, pt.y - prevTap.y) <= doubleKnockDistSlopPx
+
+                                        if (isDoubleKnock) {
+                                            // Double-knock on empty front glass -> crisp ripple + mood-modulated beckon!
+                                            lastEmptyTapMs = 0L
+                                            lastEmptyTapPos = null
+                                            idleSinceLastInteractionSec = 0f
+                                            latestOnNotifyGlassKnock()
+                                            if (autoBehavior == AutonomousBehavior.MELT || autoBehavior == AutonomousBehavior.DOZING) {
+                                                autoBehavior = AutonomousBehavior.NONE
+                                                autoBehaviorTimer = 0f
+                                            }
+                                            glassState.emitKnockRipple(pt)
+                                            targetGazeX = ((pt.x - posX) / (r * 1.4f)).coerceIn(-1f, 1f)
+                                            targetGazeY = ((pt.y - posY) / (r * 1.4f)).coerceIn(-1f, 1f)
+                                            triggerHaptic(HapticCue.GLASS_KNOCK)
+                                            latestSensory?.playSound(SoundCue.GLASS_KNOCK)
+                                            val glideImmediately = innerLifeEngine.handleGlassKnock(
+                                                knockPos = pt,
+                                                creaturePos = Offset(posX, posY),
+                                                innerLife = latestInnerLife,
+                                                currentActivity = habitat.activity
+                                            )
+                                            if (glideImmediately) {
+                                                habitat.triggerKnockBeckon(
+                                                    pos = pt,
+                                                    width = canvasSize.width.toFloat().coerceAtLeast(1f),
+                                                    height = canvasSize.height.toFloat().coerceAtLeast(1f),
+                                                    radius = r,
+                                                    floorY = dropFloorY
+                                                )
+                                                squashX = 0.90f
+                                                squashY = 1.14f
+                                                velY -= 125f
+                                                excitedTimer = maxOf(excitedTimer, 0.95f)
+                                            } else {
+                                                // Thoughtful 0.8–1.6s pause: immediate attentive tilt & micro-perk before gliding over
+                                                squashX = 0.96f
+                                                squashY = 1.05f
+                                            }
+                                        } else {
+                                            if (!inBottomRightZone) {
+                                                lastEmptyTapMs = nowMs
+                                                lastEmptyTapPos = pt
+                                            }
+                                            // Quick tap on open glass -> soft ripple & Lumi glances curiously
+                                            targetGazeX = ((pt.x - posX) / (r * 1.6f)).coerceIn(-1f, 1f)
+                                            targetGazeY = ((pt.y - posY) / (r * 1.6f)).coerceIn(-1f, 1f)
+                                            if (habitat.activity != HabitatActivity.CORNER_REST &&
+                                                habitat.activity != HabitatActivity.LAMP_COMPANION
+                                            ) {
+                                                velX += ((pt.x - posX) * 0.55f).coerceIn(-180f, 180f)
+                                                velY += ((pt.y - posY) * 0.42f).coerceIn(-130f, 130f)
+                                            }
+                                            spawnRipple(pt, 58f, latestAura.haloGlow, 0.36f)
+                                            spawnSymbols(pt, 3, latestAura.haloGlow, ParticleShape.SPARKLE)
+                                            latestSensory?.playSound(SoundCue.CURIOUS_NOTE)
                                         }
-                                        spawnRipple(pt, 58f, latestAura.haloGlow, 0.36f)
-                                        spawnSymbols(pt, 3, latestAura.haloGlow, ParticleShape.SPARKLE)
-                                        latestSensory?.playSound(SoundCue.CURIOUS_NOTE)
                                     }
                                 }
                                 break
@@ -2282,7 +2603,14 @@ fun LivingCreatureCanvas(
                                         if (petStrokeAccum > 240f) {
                                             latestSensory?.playSound(SoundCue.WATER_DROP)
                                             spawnRipple(Offset(posX, posY), r * 1.95f, latestAura.cheekBlush, 0.45f)
-                                            if (!previewOnly) latestOnPet(false)
+                                            if (!previewOnly) {
+                                                latestOnPet(false)
+                                                latestOnRecordTactileNook(
+                                                    posX / canvasSize.width.toFloat().coerceAtLeast(1f),
+                                                    posY / canvasSize.height.toFloat().coerceAtLeast(1f),
+                                                    TactileHabitKind.HEAD_PAT
+                                                )
+                                            }
                                             petStrokeAccum = 0f
                                         }
                                     }
@@ -2290,13 +2618,25 @@ fun LivingCreatureCanvas(
                             } else if (!previewOnly) {
                                 if (holdCharge.active && !holdCharge.latched) {
                                     holdCharge.currentPos = pt
-                                    // Forgiving 24dp touch slop: small jitter keeps charging; intentional drag becomes light trail!
+                                    // Forgiving 24dp touch slop: small jitter keeps charging; intentional drag becomes light trail / fog wipe!
                                     if (distFromDown > holdChargeSlopPx) {
                                         holdCharge.reset()
                                         draggingLightTrail = true
                                         isDraggingLightTrail = true
                                         activeFinger = pt
                                         habitat.addFingerTrailDot(pt, latestAura.haloGlow)
+                                        if (innerLifeEngine.tryAcceptTrailBid()) {
+                                            excitedTimer = maxOf(excitedTimer, 1.0f)
+                                            triggerHaptic(HapticCue.PURR_TICK)
+                                            latestSensory?.playSound(SoundCue.HAPPY_CHIME)
+                                            latestOnNotifyUserTouchPulse()
+                                        }
+                                        if (glassState.weatherFog.hasActiveFog) {
+                                            val wF = canvasSize.width.toFloat().coerceAtLeast(1f)
+                                            val hF = canvasSize.height.toFloat().coerceAtLeast(1f)
+                                            val wiped = glassState.weatherFog.wipeAt(pt.x / wF, pt.y / hF)
+                                            if (wiped > 0.15f) triggerHaptic(HapticCue.FOG_WIPE_TICK)
+                                        }
                                     }
                                 } else if (holdCharge.active && holdCharge.latched) {
                                     // Latched after 0.65s: stays ready until finger is lifted
@@ -2307,6 +2647,21 @@ fun LivingCreatureCanvas(
                                     isDraggingLightTrail = true
                                     if (hypot(delta.x, delta.y) > 3.5f) {
                                         habitat.addFingerTrailDot(pt, latestAura.haloGlow)
+                                        if (glassState.weatherFog.hasActiveFog) {
+                                            val wF = canvasSize.width.toFloat().coerceAtLeast(1f)
+                                            val hF = canvasSize.height.toFloat().coerceAtLeast(1f)
+                                            val wiped = glassState.weatherFog.wipeAt(pt.x / wF, pt.y / hF)
+                                            if (wiped > 0.15f) {
+                                                triggerHaptic(HapticCue.FOG_WIPE_TICK)
+                                                val totalWiped = glassState.weatherFog.wipedAmountCumulative
+                                                if (totalWiped - lastWipeNoticeMass >= 14f) {
+                                                    lastWipeNoticeMass = totalWiped
+                                                    glassState.weatherFog.lastWipedNormPos?.let { peepNorm ->
+                                                        habitat.triggerWipePeephole(peepNorm)
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -2324,6 +2679,7 @@ fun LivingCreatureCanvas(
                         lastStretchHapticLevel = 0
                         petStrokeAccum = 0f
                         holdCharge.reset()
+                        innerLifeEngine.onDirectTouchEnded()
                     }
                 }
             }
@@ -2353,8 +2709,19 @@ fun LivingCreatureCanvas(
             parallaxOffset = Offset(parallaxX, parallaxY),
             shootingStar = shootingStar,
             ambientDarkness = smoothedDarkness,
-            mannerCalmFactor = mannerCalmFactor
+            mannerCalmFactor = mannerCalmFactor,
+            lunarPhase = lunarPhase
         )
+
+        if (!previewOnly) {
+            drawRealWeatherSkyModifiers(
+                liveWeather = liveWeather,
+                timePhase = timePhase,
+                isNapping = isNapping,
+                stormFlashAlpha = glassState.stormFlashAlpha,
+                timeSec = timeSec
+            )
+        }
 
         drawAccumulatingWatercolorWash(
             washState = watercolorWash,
@@ -2378,6 +2745,12 @@ fun LivingCreatureCanvas(
         )
 
         if (!previewOnly) {
+            drawNookFloorTrace(
+                pos = habitat.nookFloorTracePos,
+                remainingSec = habitat.nookFloorTraceTimer,
+                auraColor = auraColor,
+                timeSec = timeSec
+            )
             drawChargingPortStream(
                 sparks = habitat.chargingSparks,
                 auraColor = auraColor,
@@ -2555,6 +2928,24 @@ fun LivingCreatureCanvas(
                 creatureRadius = radius,
                 timeSec = timeSec
             )
+
+            drawOfferedLightBubble(
+                engine = innerLifeEngine,
+                auraColor = auraColor,
+                timeSec = timeSec,
+                ambientDarkness = smoothedDarkness,
+                mannerCalmFactor = mannerCalmFactor
+            )
+
+            // Front glass wall: raindrops, dirty-updated bilinear condensation mist,
+            // independent GLASS_PEEK breath halo, and double-knock ripples
+            drawFrontGlassPhysics(
+                glass = glassState,
+                timePhase = timePhase,
+                isNapping = isNapping,
+                ambientDarkness = smoothedDarkness
+            )
+
             drawHoldChargeRing(
                 charge = holdCharge,
                 auraColor = auraColor,

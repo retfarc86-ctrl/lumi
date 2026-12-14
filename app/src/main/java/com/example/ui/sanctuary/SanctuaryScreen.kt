@@ -69,7 +69,9 @@ import com.example.R
 import com.example.ambient.LumiLiveWallpaperService
 import com.example.data.AuraColor
 import com.example.data.CompanionRepository
+import com.example.data.EpisodicEventKind
 import com.example.data.PlayToy
+import com.example.data.QuirkKind
 import com.example.data.SanctuaryMode
 import com.example.data.TerrariumSheet
 import com.example.data.TimeOfDayPhase
@@ -80,6 +82,7 @@ import com.example.sensory.HapticCue
 import com.example.sensory.SensoryFeedbackEngine
 import com.example.sensory.SoundCue
 import com.example.sensory.VoiceListenerController
+import com.example.sensory.computeLunarPhase
 import com.example.sensory.rememberDeviceEnvironmentState
 import com.example.ui.creature.LivingCreatureCanvas
 import com.example.ui.theme.OrbBluePrimary
@@ -127,6 +130,9 @@ fun SanctuaryScreen(
     val livingHabits by viewModel.livingHabits.collectAsStateWithLifecycle()
     val soundEnabled by viewModel.soundEnabled.collectAsStateWithLifecycle()
     val hapticsEnabled by viewModel.hapticsEnabled.collectAsStateWithLifecycle()
+    val realWeatherEnabled by viewModel.realWeatherEnabled.collectAsStateWithLifecycle()
+    val liveWeather by viewModel.liveWeather.collectAsStateWithLifecycle()
+    val favoriteNook by viewModel.favoriteNook.collectAsStateWithLifecycle()
     val notificationPeekEnabled by viewModel.notificationPeekEnabled.collectAsStateWithLifecycle()
     val allowedPeekPackages by viewModel.allowedPeekPackages.collectAsStateWithLifecycle()
     val lampActive by viewModel.lampActive.collectAsStateWithLifecycle()
@@ -134,23 +140,29 @@ fun SanctuaryScreen(
     val startupAbsenceMinutes by viewModel.startupAbsenceMinutes.collectAsStateWithLifecycle()
     val activeVoiceEmotion by viewModel.activeVoiceEmotion.collectAsStateWithLifecycle()
     val gestureEvent by viewModel.gestureEvent.collectAsStateWithLifecycle()
+    val innerLifeState by viewModel.innerLifeState.collectAsStateWithLifecycle()
 
     var dockExpanded by remember { mutableStateOf(false) }
 
-    // Sync real-world hour & season automatically
+    // Sync real-world hour, season, and astronomical lunar phase automatically
     var currentHour by remember { mutableIntStateOf(Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) }
     var currentMonth by remember { mutableIntStateOf(Calendar.getInstance().get(Calendar.MONTH)) }
+    var lunarPhase by remember { mutableStateOf(computeLunarPhase()) }
     LaunchedEffect(Unit) {
         while (true) {
             delay(60_000L)
             val cal = Calendar.getInstance()
             currentHour = cal.get(Calendar.HOUR_OF_DAY)
             currentMonth = cal.get(Calendar.MONTH)
+            lunarPhase = computeLunarPhase()
         }
     }
 
     val resolvedPhase = remember(currentHour) { TimeOfDayPhase.fromHour(currentHour) }
-    val resolvedWeather = remember(currentMonth) { WeatherAmbience.fromMonth(currentMonth) }
+    val activeLiveWeather = if (realWeatherEnabled) liveWeather?.takeIf { it.isFresh() } else null
+    val resolvedWeather = remember(currentMonth, activeLiveWeather) {
+        activeLiveWeather?.condition?.toWeatherAmbience() ?: WeatherAmbience.fromMonth(currentMonth)
+    }
 
     val deviceState by rememberDeviceEnvironmentState()
     val sensoryEngine = remember(context) { SensoryFeedbackEngine(context.applicationContext) }
@@ -176,11 +188,22 @@ fun SanctuaryScreen(
         onDispose { voiceController.release() }
     }
 
-    // Record exact background/exit timestamp for autonomous absence continuity
+    // Record exact background/exit timestamp & refresh foreground weather/lunar state on resume
     DisposableEffect(lifecycleOwner, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
-                viewModel.onSessionBackgrounded()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    lunarPhase = computeLunarPhase()
+                    viewModel.refreshRealWeatherIfNeeded(force = false)
+                    viewModel.requestSubconsciousReflectionIfEligible(
+                        reason = "resume_check",
+                        isStartup = false
+                    )
+                }
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    viewModel.onSessionBackgrounded()
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -204,6 +227,32 @@ fun SanctuaryScreen(
             sensoryEngine.playHaptic(HapticCue.PURR_TICK)
             sensoryEngine.playSound(SoundCue.CURIOUS_NOTE)
             voiceController.startListening()
+        }
+    }
+
+    val coarseLocationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.setRealWeatherEnabled(true)
+        } else {
+            viewModel.setRealWeatherEnabled(false)
+        }
+    }
+
+    val onToggleRealWeather: () -> Unit = {
+        if (realWeatherEnabled) {
+            viewModel.setRealWeatherEnabled(false)
+        } else {
+            val hasCoarse = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.ACCESS_COARSE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasCoarse) {
+                viewModel.setRealWeatherEnabled(true)
+            } else {
+                coarseLocationPermissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+            }
         }
     }
 
@@ -447,7 +496,29 @@ fun SanctuaryScreen(
                         groundKeepsake = groundKeepsake,
                         onCollectKeepsake = { drop -> viewModel.collectGroundKeepsake(drop) },
                         livingTint = livingTint,
-                        livingHabits = livingHabits
+                        livingHabits = livingHabits,
+                        liveWeather = activeLiveWeather,
+                        lunarPhase = lunarPhase,
+                        favoriteNook = favoriteNook,
+                        onRecordTactileNook = { nx, ny, kind -> viewModel.recordTactileNook(nx, ny, kind) },
+                        innerLifeState = innerLifeState,
+                        onNotifyUserTouchPulse = { viewModel.onUserInteractionPulse() },
+                        onNotifyGlassKnock = {
+                            viewModel.onUserInteractionPulse(
+                                eventKind = EpisodicEventKind.GLASS_KNOCK_RESPONDED,
+                                summary = "ガラスをノックして呼んでくれた",
+                                dClinginess = 0.04f,
+                                dPlayfulness = 0.04f,
+                                dAbsorption = -0.06f,
+                                dReserve = -0.05f,
+                                quirkHint = QuirkKind.EDGE_TAPPER,
+                                quirkGain = 0.03f
+                            )
+                        },
+                        onInitiativeBidTriggered = { kind -> viewModel.onInitiativeBidTriggered(kind) },
+                        onInitiativeBidResolved = { kind, accepted -> viewModel.onInitiativeBidResolved(kind, accepted) },
+                        onAmbientQuirkSignal = { kind, gain -> viewModel.onAmbientQuirkSignal(kind, gain) },
+                        onConsumeMemoryEcho = { viewModel.consumeMemoryEcho() }
                     )
 
                     // Minimal bottom-right luminous dot trigger & floating line-art icons
@@ -503,8 +574,10 @@ fun SanctuaryScreen(
                             companionName = profile.name,
                             soundEnabled = soundEnabled,
                             hapticsEnabled = hapticsEnabled,
+                            realWeatherEnabled = realWeatherEnabled,
                             onToggleSound = { viewModel.toggleSound() },
                             onToggleHaptics = { viewModel.toggleHaptics() },
+                            onToggleRealWeather = onToggleRealWeather,
                             onOpenLiveWallpaperSetup = openLiveWallpaperSetup,
                             onOpenPeekSettings = { viewModel.openSheet(TerrariumSheet.PEEK_SETTINGS) },
                             onRenameCompanion = { newName ->

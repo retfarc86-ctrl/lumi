@@ -485,8 +485,10 @@ fun QuietSettingsOverlay(
     companionName: String,
     soundEnabled: Boolean,
     hapticsEnabled: Boolean,
+    realWeatherEnabled: Boolean = false,
     onToggleSound: () -> Unit,
     onToggleHaptics: () -> Unit,
+    onToggleRealWeather: () -> Unit = {},
     onOpenLiveWallpaperSetup: () -> Unit,
     onOpenPeekSettings: () -> Unit,
     onRenameCompanion: (String) -> Unit,
@@ -552,6 +554,18 @@ fun QuietSettingsOverlay(
                 ringColor = lineColor,
                 testTag = "setting_toggle_haptics",
                 onClick = onToggleHaptics
+            )
+            HairlineRule(hairline)
+
+            // 3. Real-World Weather Sync (opt-in, default OFF)
+            QuietToggleRow(
+                label = stringResource(R.string.terrarium_setting_real_weather),
+                checked = realWeatherEnabled,
+                accentColor = atmo.accent,
+                textColor = atmo.textPrimary,
+                ringColor = lineColor,
+                testTag = "setting_toggle_real_weather",
+                onClick = onToggleRealWeather
             )
             HairlineRule(hairline)
 

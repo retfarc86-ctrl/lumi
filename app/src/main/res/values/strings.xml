@@ -264,6 +264,7 @@
     <string name="terrarium_setting_haptics">振動</string>
     <string name="terrarium_setting_wallpaper">ライブ壁紙</string>
     <string name="terrarium_setting_peek">画面の外でひょっこり</string>
+    <string name="terrarium_setting_real_weather">現実の天気と連動</string>
     <string name="terrarium_setting_name">なまえ</string>
     <string name="terrarium_setting_sign_out">サインアウト</string>
     <string name="terrarium_setting_save">保存</string>

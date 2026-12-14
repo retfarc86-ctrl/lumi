@@ -321,7 +321,9 @@ enum class HabitatActivity {
     CORNER_REST,
     CURIOUS_INSPECT,
     CHARGING_SIP,
-    LAMP_COMPANION
+    LAMP_COMPANION,
+    SHADOW_PLAY,
+    GLASS_PEEK
 }
 
 enum class TerrariumSheet {
@@ -766,6 +768,44 @@ data class LivingHabitProfile(
     val cornerRestBias: Float = 1f,
     val affectionateBias: Float = 1f
 )
+
+enum class TactileHabitKind {
+    HEAD_PAT,
+    HUG,
+    TRAIL,
+    CALM_STAY
+}
+
+/**
+ * Quietly remembers where Lumi feels most comfortable resting or being petted,
+ * strictly clamped inside the safe central habitat zone (away from edges, bottom-right dot,
+ * and bottom-center charging port).
+ */
+data class FavoriteNookProfile(
+    val normX: Float = 0.48f,
+    val normY: Float = 0.48f,
+    val sampleCount: Int = 0,
+    val headPatAffinity: Float = 0.34f,
+    val hugAffinity: Float = 0.33f,
+    val trailAffinity: Float = 0.33f
+) {
+    fun hasLearnedSpot(): Boolean = sampleCount >= 3
+
+    fun clamped(): FavoriteNookProfile = copy(
+        normX = normX.coerceIn(SAFE_MIN_X, SAFE_MAX_X),
+        normY = normY.coerceIn(SAFE_MIN_Y, SAFE_MAX_Y),
+        headPatAffinity = headPatAffinity.coerceIn(0f, 1f),
+        hugAffinity = hugAffinity.coerceIn(0f, 1f),
+        trailAffinity = trailAffinity.coerceIn(0f, 1f)
+    )
+
+    companion object {
+        const val SAFE_MIN_X = 0.22f
+        const val SAFE_MAX_X = 0.72f
+        const val SAFE_MIN_Y = 0.34f
+        const val SAFE_MAX_Y = 0.64f
+    }
+}
 
 private fun blendTintColor(base: Color, target: Color, fraction: Float): Color {
     val t = fraction.coerceIn(0f, 1f)

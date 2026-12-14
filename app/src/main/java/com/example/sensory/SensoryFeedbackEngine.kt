@@ -37,7 +37,9 @@ enum class HapticCue {
     EVOLUTION_CRESCENDO,
     BREATH_PHASE_CUE,
     FOCUS_COMPLETE_WAVE,
-    CHEER_BOUNCE
+    CHEER_BOUNCE,
+    GLASS_KNOCK,
+    FOG_WIPE_TICK
 }
 
 enum class SoundCue {
@@ -60,7 +62,8 @@ enum class SoundCue {
     BREATH_HOLD_TICK,
     BREATH_EXHALE_TONE,
     INK_DROP_RIPPLE,
-    VOICE_CHEER_CHIME
+    VOICE_CHEER_CHIME,
+    GLASS_KNOCK
 }
 
 /**
@@ -79,6 +82,7 @@ class SensoryFeedbackEngine(context: Context) {
 
     private var lastSoundMs: Long = 0L
     private var lastPurrHapticMs: Long = 0L
+    private var lastFogWipeHapticMs: Long = 0L
     private var lastKeepsakeToneMs: Long = 0L
 
     private val vibrator: Vibrator? by lazy {
@@ -175,6 +179,9 @@ class SensoryFeedbackEngine(context: Context) {
         if (cue == HapticCue.PURR_TICK) {
             if (now - lastPurrHapticMs < 115L) return
             lastPurrHapticMs = now
+        } else if (cue == HapticCue.FOG_WIPE_TICK) {
+            if (now - lastFogWipeHapticMs < 145L) return
+            lastFogWipeHapticMs = now
         }
 
         runCatching {
@@ -253,6 +260,12 @@ class SensoryFeedbackEngine(context: Context) {
                         intArrayOf(0, 76, 0, 96, 0, 112, 0, 88),
                         -1
                     )
+                    HapticCue.GLASS_KNOCK -> VibrationEffect.createWaveform(
+                        longArrayOf(0, 12, 68, 14),
+                        intArrayOf(0, 76, 0, 94),
+                        -1
+                    )
+                    HapticCue.FOG_WIPE_TICK -> VibrationEffect.createOneShot(11L, 26)
                 }
                 vib.vibrate(effect)
             } else {
@@ -488,6 +501,16 @@ class SensoryFeedbackEngine(context: Context) {
             ),
             totalMs = 600,
             decayRate = 8.8
+        )
+        SoundCue.GLASS_KNOCK -> renderSequence(
+            notes = listOf(
+                ToneNote(1180.0, 0, 48, 0.15),
+                ToneNote(2360.0, 0, 32, 0.06),
+                ToneNote(1320.0, 92, 54, 0.17),
+                ToneNote(2640.0, 92, 36, 0.07)
+            ),
+            totalMs = 175,
+            decayRate = 34.0
         )
     }
 

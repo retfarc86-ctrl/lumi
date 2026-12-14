@@ -11,6 +11,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import com.example.data.AuraColor
 import com.example.data.TimeOfDayPhase
+import com.example.sensory.LunarPhaseInfo
+import com.example.sensory.computeLunarPhase
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -109,7 +111,8 @@ fun DrawScope.drawPoeticCircadianSky(
     parallaxOffset: Offset = Offset.Zero,
     shootingStar: ShootingStarState? = null,
     ambientDarkness: Float = 0f,
-    mannerCalmFactor: Float = 0f
+    mannerCalmFactor: Float = 0f,
+    lunarPhase: LunarPhaseInfo = computeLunarPhase()
 ) {
     val darkFactor = ambientDarkness.coerceIn(0f, 1f)
     val isNightSky = isNapping || timePhase == TimeOfDayPhase.NIGHT
@@ -165,7 +168,8 @@ fun DrawScope.drawPoeticCircadianSky(
                 timeSec = timeSec,
                 isNapping = isNapping,
                 parallaxOffset = parallaxOffset,
-                shootingStar = shootingStar
+                shootingStar = shootingStar,
+                lunarPhase = lunarPhase
             )
         }
 
@@ -279,7 +283,8 @@ fun DrawScope.drawPoeticCircadianSky(
         timePhase == TimeOfDayPhase.DUSK -> Color(0xFFFFAC8E)
         else -> aura.haloGlow
     }
-    val moteBoost = (if (isNightSky) 0.78f else 0.36f) * mannerQuietScale
+    val nightStarLunarBoost = if (isNightSky) 1f + (1f - lunarPhase.illumination) * 0.24f else 1f
+    val moteBoost = (if (isNightSky) 0.78f * nightStarLunarBoost else 0.36f) * mannerQuietScale
     val shimmerRateScale = 1f - mannerCalmFactor.coerceIn(0f, 1f) * 0.35f
     motes.forEachIndexed { idx, mote ->
         val mx = ((mote.normX + sin(timeSec * mote.speed * 0.38f * shimmerRateScale + mote.phase) * 0.025f)
@@ -292,7 +297,7 @@ fun DrawScope.drawPoeticCircadianSky(
             drawCrispStarSpark(
                 center = Offset(mx, my),
                 size = radiusPx * 2.2f,
-                color = moteColor.copy(alpha = twinkle * 0.85f)
+                color = moteColor.copy(alpha = (twinkle * 0.85f * nightStarLunarBoost).coerceAtMost(0.98f))
             )
         } else {
             drawCircle(
@@ -404,7 +409,8 @@ private fun DrawScope.drawNightMoonAndStars(
     timeSec: Float,
     isNapping: Boolean,
     parallaxOffset: Offset,
-    shootingStar: ShootingStarState?
+    shootingStar: ShootingStarState?,
+    lunarPhase: LunarPhaseInfo
 ) {
     // Deep horizon indigo mist
     drawCircle(
@@ -417,7 +423,7 @@ private fun DrawScope.drawNightMoonAndStars(
         center = Offset(size.width * 0.16f - parallaxOffset.x * 0.3f, size.height * 0.88f)
     )
 
-    // Quiet glowing crescent moon (positioned gracefully below top HUD right edge)
+    // Quiet astronomical moon synchronized with the real synodic lunar cycle
     val moonCenter = Offset(
         size.width * 0.81f + parallaxOffset.x * 0.62f,
         size.height * 0.21f + parallaxOffset.y * 0.45f
@@ -425,53 +431,89 @@ private fun DrawScope.drawNightMoonAndStars(
     val moonRadius = (size.minDimension * 0.056f).coerceIn(18f, 34f)
     val moonPulse = 0.90f + 0.10f * sin(timeSec * 0.85f)
     val moonAlpha = if (isNapping) 0.78f else 0.92f
+    val illum = lunarPhase.illumination.coerceIn(0f, 1f)
+    val haloScale = 0.28f + illum * 0.92f
 
-    // Moon halo
+    // Moon halo (expands warmly toward full moon, whispers softly near new moon)
     drawCircle(
         brush = Brush.radialGradient(
             colors = listOf(
-                Color(0xFFFFF4D2).copy(alpha = 0.26f * moonPulse * moonAlpha),
-                Color(0xFFA8C6FF).copy(alpha = 0.10f * moonPulse * moonAlpha),
+                Color(0xFFFFF4D2).copy(alpha = (0.28f * haloScale) * moonPulse * moonAlpha),
+                Color(0xFFA8C6FF).copy(alpha = (0.11f * haloScale) * moonPulse * moonAlpha),
                 Color.Transparent
             ),
             center = moonCenter,
-            radius = moonRadius * 3.8f
+            radius = moonRadius * (3.2f + illum * 1.1f)
         ),
-        radius = moonRadius * 3.8f,
+        radius = moonRadius * (3.2f + illum * 1.1f),
         center = moonCenter
     )
 
-    // Razor-sharp bezier crescent moon (no offscreen layer needed)
+    // Subtle earthshine shadow disc behind crescent/half phases
+    drawCircle(
+        color = Color(0xFF1A2847).copy(alpha = 0.24f * moonAlpha),
+        radius = moonRadius * 0.98f,
+        center = moonCenter
+    )
+
+    val moonTiltDeg = if (lunarPhase.isWaxing) 12f else -14f
     withTransform({
         translate(left = moonCenter.x, top = moonCenter.y)
-        rotate(degrees = -18f, pivot = Offset.Zero)
+        rotate(degrees = moonTiltDeg, pivot = Offset.Zero)
     }) {
         val r = moonRadius
-        val crescent = Path().apply {
-            moveTo(0f, -r)
-            cubicTo(
-                -r * 0.88f, -r * 0.92f,
-                -r * 0.88f, r * 0.92f,
-                0f, r
-            )
-            cubicTo(
-                -r * 0.38f, r * 0.62f,
-                -r * 0.38f, -r * 0.62f,
-                0f, -r
-            )
-            close()
+        when {
+            illum < 0.04f -> {
+                // New moon: delicate backlit silver rim with quiet dark core
+                drawCircle(
+                    color = Color(0xFFDDEAFF).copy(alpha = 0.18f * moonAlpha),
+                    radius = r * 0.98f,
+                    center = Offset.Zero,
+                    style = Stroke(width = 1.25f * density)
+                )
+            }
+            illum > 0.96f -> {
+                // Full moon: soft luminous pearl disc
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xFFFFFDF5).copy(alpha = moonAlpha),
+                            Color(0xFFFFEFC4).copy(alpha = moonAlpha * 0.94f),
+                            Color(0xFFFFE29E).copy(alpha = moonAlpha * 0.88f)
+                        ),
+                        center = Offset(-r * 0.18f, -r * 0.18f),
+                        radius = r * 1.25f
+                    ),
+                    radius = r,
+                    center = Offset.Zero
+                )
+            }
+            else -> {
+                // Exact geometric terminator curve (waxing lit right, waning lit left)
+                val c = 0.5522848f
+                val dir = if (lunarPhase.isWaxing) 1f else -1f
+                val tx = dir * (1f - 2f * illum) * r
+                val phasePath = Path().apply {
+                    moveTo(0f, -r)
+                    cubicTo(dir * c * r, -r, dir * r, -c * r, dir * r, 0f)
+                    cubicTo(dir * r, c * r, dir * c * r, r, 0f, r)
+                    cubicTo(tx * c, r, tx, c * r, tx, 0f)
+                    cubicTo(tx, -c * r, tx * c, -r, 0f, -r)
+                    close()
+                }
+                drawPath(
+                    path = phasePath,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color(0xFFFFFBF0).copy(alpha = moonAlpha),
+                            Color(0xFFFFEAB8).copy(alpha = moonAlpha * 0.92f)
+                        ),
+                        startY = -r,
+                        endY = r
+                    )
+                )
+            }
         }
-        drawPath(
-            path = crescent,
-            brush = Brush.verticalGradient(
-                colors = listOf(
-                    Color(0xFFFFFBF0).copy(alpha = moonAlpha),
-                    Color(0xFFFFEAB8).copy(alpha = moonAlpha * 0.92f)
-                ),
-                startY = -r,
-                endY = r
-            )
-        )
     }
 
     // Quiet shooting star gliding across the upper sky

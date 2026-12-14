@@ -18,6 +18,7 @@ import com.example.data.CompanionProfile
 import com.example.data.CompanionRepository
 import com.example.data.CompanionRhythmTab
 import com.example.data.DailyRhythmStats
+import com.example.data.FavoriteNookProfile
 import com.example.data.FocusPreset
 import com.example.data.FocusTimerUiState
 import com.example.data.GestureTriggerEvent
@@ -37,8 +38,10 @@ import com.example.data.MemoryCategory
 import com.example.data.MemoryEntry
 import com.example.data.MindContextSnapshot
 import com.example.data.PlayToy
+import com.example.data.RealWeatherCache
 import com.example.data.RhythmExposureProfile
 import com.example.data.SanctuaryMode
+import com.example.data.TactileHabitKind
 import com.example.data.TimeOfDayPhase
 import com.example.data.TimeOfDayPreference
 import com.example.data.TreatItem
@@ -48,6 +51,20 @@ import com.example.data.WeatherAmbience
 import com.example.data.WeatherAmbiencePreference
 import com.example.data.computeLivingHabits
 import com.example.data.computeLivingTint
+import com.example.data.EmergentQuirkProfile
+import com.example.data.EpisodicEventKind
+import com.example.data.EpisodicTrace
+import com.example.data.InitiativeBidKind
+import com.example.data.InnerLifeRuntimeState
+import com.example.data.InnerMoodState
+import com.example.data.MemoryEchoCue
+import com.example.data.PersistedInnerLife
+import com.example.data.QuirkKind
+import com.example.data.SocialPosture
+import com.example.data.SubconsciousContextSnapshot
+import com.example.sensory.LiveWeatherSnapshot
+import com.example.sensory.RealWorldWeatherFetcher
+import com.example.sensory.computeLunarPhase
 import com.google.firebase.firestore.FirebaseFirestoreException
 import java.util.Calendar
 import kotlin.random.Random
@@ -102,6 +119,14 @@ class SanctuaryViewModel(
     private var lastDoubleTapGesture: LumiGesture? = null
     private var hasEvaluatedSessionDrop = false
     private var hasEvaluatedSessionCharm = false
+    private var weatherFetchJob: Job? = null
+    private var lastNookRecordMillis: Long = 0L
+    private var subconsciousJob: Job? = null
+    private var interactionEpoch: Long = 0L
+    private var subconsciousCallsThisSession: Int = 0
+    private var lastSubconsciousCallMillis: Long = 0L
+    private var hasRunStartupSubconsciousCheck: Boolean = false
+    private var lastAmbientQuirkSignalMillis: MutableMap<QuirkKind, Long> = mutableMapOf()
 
     private val _activeMode = MutableStateFlow(SanctuaryMode.HOME)
     val activeMode: StateFlow<SanctuaryMode> = _activeMode.asStateFlow()
@@ -212,6 +237,26 @@ class SanctuaryViewModel(
         started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
         initialValue = WeatherAmbiencePreference.AUTO
     )
+
+    val realWeatherEnabled: StateFlow<Boolean> = localPrefs.realWeatherEnabled.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = RealWeatherCache.isEnabled(appContext)
+    )
+
+    private val _liveWeather = MutableStateFlow<LiveWeatherSnapshot?>(
+        RealWeatherCache.readFreshSnapshot(appContext)
+    )
+    val liveWeather: StateFlow<LiveWeatherSnapshot?> = _liveWeather.asStateFlow()
+
+    val favoriteNook: StateFlow<FavoriteNookProfile> = localPrefs.favoriteNook.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = FavoriteNookProfile()
+    )
+
+    private val _innerLifeState = MutableStateFlow(InnerLifeRuntimeState())
+    val innerLifeState: StateFlow<InnerLifeRuntimeState> = _innerLifeState.asStateFlow()
 
     val dailyRhythmStats: StateFlow<DailyRhythmStats> = localPrefs.dailyRhythmStats.stateIn(
         scope = viewModelScope,
@@ -353,6 +398,18 @@ class SanctuaryViewModel(
                 )
             }
         }
+        viewModelScope.launch {
+            localPrefs.realWeatherEnabled.collect { enabled ->
+                if (!enabled) {
+                    _liveWeather.value = null
+                } else {
+                    refreshRealWeatherIfNeeded(force = false)
+                }
+            }
+        }
+        viewModelScope.launch {
+            loadInitialInnerLife()
+        }
         triggerInitialSetupIfNeeded()
     }
 
@@ -461,6 +518,11 @@ class SanctuaryViewModel(
         lampExposureJob?.cancel()
         lampExposureJob = null
         if (active) {
+            interactionEpoch++
+            _innerLifeState.value = _innerLifeState.value.copy(
+                suggestedBid = InitiativeBidKind.QUIET_PRESENCE,
+                bidsPausedUntilUserAction = false
+            )
             _activeSheet.value = com.example.data.TerrariumSheet.NONE
             lampExposureJob = viewModelScope.launch {
                 var elapsedSec = 0
@@ -469,9 +531,19 @@ class SanctuaryViewModel(
                     elapsedSec += 15
                     if (elapsedSec % 30 == 0) {
                         localPrefs.recordLampMinutes(0.5f)
+                        onAmbientQuirkSignal(QuirkKind.LANTERN_KEEPER, 0.055f)
                     }
                     if (elapsedSec == 45) {
                         evaluateKeepsakeDropIfEligible(isLampMoment = true)
+                        recordEpisodicEvent(
+                            kind = EpisodicEventKind.RAINY_LAMP_NIGHT,
+                            summary = "静かな灯りのそばでゆっくり過ごした",
+                            weight = 0.78f,
+                            dSerenity = 0.09f,
+                            dReserve = -0.05f,
+                            quirkHint = QuirkKind.LANTERN_KEEPER,
+                            quirkGain = 0.07f
+                        )
                     }
                     if (elapsedSec == 90) {
                         (companionState.value as? UiState.Success)?.data?.let { profile ->
@@ -574,6 +646,59 @@ class SanctuaryViewModel(
         }
     }
 
+    fun setRealWeatherEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            localPrefs.setRealWeatherEnabled(enabled)
+            if (!enabled) {
+                weatherFetchJob?.cancel()
+                _liveWeather.value = null
+            } else {
+                refreshRealWeatherIfNeeded(force = true)
+            }
+        }
+    }
+
+    fun refreshRealWeatherIfNeeded(force: Boolean = false) {
+        val nowMs = System.currentTimeMillis()
+        if (!RealWeatherCache.isEnabled(appContext)) {
+            _liveWeather.value = null
+            return
+        }
+
+        // Enforce 3.5h hard cache TTL immediately so stale weather never lingers
+        val cached = RealWeatherCache.readRawSnapshot(appContext)
+        _liveWeather.value = cached?.takeIf { it.isFresh(nowMs) }
+
+        if (!RealWorldWeatherFetcher.hasCoarseLocationPermission(appContext)) {
+            return
+        }
+        if (!force && cached != null && !cached.needsRefresh(nowMs)) {
+            return
+        }
+        if (weatherFetchJob?.isActive == true) return
+
+        weatherFetchJob = viewModelScope.launch {
+            val fetched = RealWorldWeatherFetcher.fetchCurrentWeather(appContext)
+            if (fetched != null && RealWeatherCache.isEnabled(appContext)) {
+                RealWeatherCache.writeSnapshot(appContext, fetched)
+                _liveWeather.value = fetched
+            } else {
+                // Silent fallback: keep fresh cache if valid, else fall back to seasonal ambience
+                _liveWeather.value = RealWeatherCache.readFreshSnapshot(appContext)
+            }
+        }
+    }
+
+    fun recordTactileNook(normX: Float, normY: Float, kind: TactileHabitKind) {
+        val nowMs = System.currentTimeMillis()
+        val minGap = if (kind == TactileHabitKind.CALM_STAY) 20_000L else 2_400L
+        if (nowMs - lastNookRecordMillis < minGap) return
+        lastNookRecordMillis = nowMs
+        viewModelScope.launch {
+            localPrefs.recordFavoriteNookSample(normX = normX, normY = normY, kind = kind)
+        }
+    }
+
     fun setDeskMode(enabled: Boolean) {
         if (enabled) {
             _activeMode.value = SanctuaryMode.HOME
@@ -620,6 +745,10 @@ class SanctuaryViewModel(
     }
 
     fun currentWeatherAmbience(pref: WeatherAmbiencePreference = weatherPreference.value): WeatherAmbience {
+        val live = _liveWeather.value
+        if (realWeatherEnabled.value && live != null && live.isFresh()) {
+            return live.condition.toWeatherAmbience()
+        }
         val month = Calendar.getInstance().get(Calendar.MONTH)
         return pref.resolve(month)
     }
@@ -1065,6 +1194,7 @@ class SanctuaryViewModel(
             profile.deriveMood(_activeMode.value)
         }
         val tint = tintOverride ?: livingTint.value ?: computeLivingTint(profile, rhythmExposure.value)
+        val inner = _innerLifeState.value
         localPrefs.saveAmbientSnapshot(
             AmbientSnapshot(
                 name = profile.name,
@@ -1078,7 +1208,9 @@ class SanctuaryViewModel(
                 dyedBodyCoreArgb = tint.bodyCore.toArgb(),
                 dyedBodyEdgeArgb = tint.bodyEdge.toArgb(),
                 dyedHaloGlowArgb = tint.haloGlow.toArgb(),
-                dyedCheekBlushArgb = tint.cheekBlush.toArgb()
+                dyedCheekBlushArgb = tint.cheekBlush.toArgb(),
+                socialPosture = inner.mood.posture,
+                activeQuirks = inner.quirks.activeQuirks
             )
         )
         LumiQuickSettingsTileService.requestUpdate(appContext)
@@ -1396,6 +1528,18 @@ class SanctuaryViewModel(
         val newAffection = (current.affectionTrait + if (isHug) 4L else 2L).coerceAtMost(100L)
         val newCalm = (current.calmTrait + if (isHug) 2L else 1L).coerceAtMost(100L)
 
+        onUserInteractionPulse(
+            eventKind = EpisodicEventKind.LONG_PET_COMFORT,
+            summary = if (isHug) "ゆっくり抱きしめられて安心した" else "やさしく撫でられて心がほぐれた",
+            dClinginess = if (isHug) 0.08f else 0.05f,
+            dSerenity = if (isHug) 0.07f else 0.04f,
+            dReserve = if (isHug) -0.14f else -0.10f,
+            dAbsorption = -0.06f,
+            quirkHint = null,
+            quirkGain = 0f,
+            eligibleForReflection = isHug
+        )
+
         viewModelScope.launch {
             val result = repository.recordCareAction(
                 userId = currentUserId,
@@ -1542,6 +1686,455 @@ class SanctuaryViewModel(
         }
     }
 
+    // =========================================================================
+    // Step 6: Inner Life (Mood Inertia, Episodic Traces, Emergent Quirks & Silent AI)
+    // =========================================================================
+
+    private suspend fun loadInitialInnerLife() {
+        val now = System.currentTimeMillis()
+        val persisted = localPrefs.readInnerLife()
+        val decayedMood = persisted.mood.decayed(now)
+        val decayedQuirks = persisted.quirks.withTimeDecay(now)
+        val absence = _startupAbsenceMinutes.value
+
+        // Subtle local continuity before any async AI reflection arrives
+        var bootMood = decayedMood
+        var bootEcho = deriveLocalMemoryEcho(persisted.recentTraces, now)
+        var bootQuirks = decayedQuirks
+        if (absence >= 90L) {
+            bootMood = bootMood.applyDeltas(
+                dReserve = 0.08f,
+                dClinginess = 0.05f,
+                nowMillis = now
+            )
+            bootQuirks = bootQuirks.reinforce(QuirkKind.SHY_THRESHOLD, 0.05f, now)
+            if (bootEcho == MemoryEchoCue.NONE) {
+                bootEcho = MemoryEchoCue.LINGER_BEFORE_APPROACH
+            }
+        }
+
+        val initialBid = deriveLocalSuggestedBid(
+            mood = bootMood,
+            timePhase = currentTimePhase(),
+            isCharging = latestIsCharging,
+            lampActive = _lampActive.value
+        )
+        _innerLifeState.value = InnerLifeRuntimeState(
+            mood = bootMood,
+            recentTraces = persisted.recentTraces,
+            quirks = bootQuirks,
+            suggestedBid = initialBid,
+            memoryEchoCue = bootEcho,
+            memoryEchoNonce = if (bootEcho != MemoryEchoCue.NONE) System.nanoTime() else 0L,
+            knockHesitationScale = computeLocalKnockHesitation(bootMood),
+            lastAiInferenceMillis = persisted.lastAiInferenceMillis
+        )
+        persistInnerLifeSnapshot()
+        requestSubconsciousReflectionIfEligible(reason = "session_reunion", isStartup = true)
+    }
+
+    private fun deriveLocalMemoryEcho(traces: List<EpisodicTrace>, nowMs: Long): MemoryEchoCue {
+        val recent = traces.lastOrNull { (nowMs - it.timestampMillis) <= 20L * 3_600_000L } ?: return MemoryEchoCue.NONE
+        return when (recent.kind) {
+            EpisodicEventKind.RAINY_LAMP_NIGHT -> MemoryEchoCue.GLANCE_LAMP_SPOT
+            EpisodicEventKind.NOOK_REST -> MemoryEchoCue.DRIFT_TO_NOOK
+            EpisodicEventKind.BID_MISSED -> MemoryEchoCue.LINGER_BEFORE_APPROACH
+            else -> if (recent.weatherLabel.contains("RAIN", ignoreCase = true)) {
+                MemoryEchoCue.LOOK_AT_SKY_RAIN
+            } else {
+                MemoryEchoCue.NONE
+            }
+        }
+    }
+
+    private fun deriveLocalSuggestedBid(
+        mood: InnerMoodState,
+        timePhase: TimeOfDayPhase,
+        isCharging: Boolean,
+        lampActive: Boolean
+    ): InitiativeBidKind {
+        if (lampActive || isCharging || timePhase == TimeOfDayPhase.NIGHT) {
+            return InitiativeBidKind.QUIET_PRESENCE
+        }
+        return when {
+            mood.posture == SocialPosture.SEEKING_ATTENTION || mood.clinginess >= 0.64f ->
+                InitiativeBidKind.NUDGE_FOR_PET
+            mood.playfulness >= 0.62f && mood.reserve < 0.42f ->
+                if (Random.nextBoolean()) InitiativeBidKind.INVITE_TRAIL_PLAY else InitiativeBidKind.OFFER_LIGHT_SPECK
+            mood.serenity >= 0.68f && mood.playfulness < 0.50f ->
+                InitiativeBidKind.QUIET_PRESENCE
+            Random.nextFloat() < 0.45f ->
+                InitiativeBidKind.OFFER_LIGHT_SPECK
+            else -> InitiativeBidKind.NONE
+        }
+    }
+
+    private fun computeLocalKnockHesitation(mood: InnerMoodState): Float = when (mood.posture) {
+        SocialPosture.SELF_ABSORBED -> 1.28f
+        SocialPosture.SHY_WAIT -> 1.20f
+        SocialPosture.SOFT_SULK -> 1.35f
+        SocialPosture.SEEKING_ATTENTION -> 0.72f
+        SocialPosture.OPEN_WARM -> 0.92f
+    }
+
+    fun consumeMemoryEcho() {
+        val cur = _innerLifeState.value
+        if (cur.memoryEchoCue != MemoryEchoCue.NONE) {
+            _innerLifeState.value = cur.copy(memoryEchoCue = MemoryEchoCue.NONE)
+        }
+    }
+
+    /**
+     * Advances interactionEpoch (guarding against stale late-arriving AI posture overwrites),
+     * clears idle bid pause, gently updates mood inertia + episodic traces + quirk seeds.
+     */
+    fun onUserInteractionPulse(
+        eventKind: EpisodicEventKind? = null,
+        summary: String = "",
+        dClinginess: Float = 0f,
+        dPlayfulness: Float = 0f,
+        dAbsorption: Float = 0f,
+        dSerenity: Float = 0f,
+        dReserve: Float = 0f,
+        quirkHint: QuirkKind? = null,
+        quirkGain: Float = 0f,
+        eligibleForReflection: Boolean = false
+    ) {
+        interactionEpoch++
+        val now = System.currentTimeMillis()
+        val cur = _innerLifeState.value
+        val nextMood = if (dClinginess != 0f || dPlayfulness != 0f || dAbsorption != 0f || dSerenity != 0f || dReserve != 0f) {
+            cur.mood.applyDeltas(
+                dClinginess = dClinginess,
+                dPlayfulness = dPlayfulness,
+                dAbsorption = dAbsorption,
+                dSerenity = dSerenity,
+                dReserve = dReserve,
+                nowMillis = now
+            )
+        } else {
+            cur.mood.decayed(now)
+        }
+        val nextQuirks = if (quirkHint != null && quirkGain > 0f) {
+            cur.quirks.reinforce(quirkHint, quirkGain, now)
+        } else {
+            cur.quirks.withTimeDecay(now)
+        }
+        val nextTraces = if (eventKind != null && summary.isNotBlank()) {
+            appendTrace(
+                existing = cur.recentTraces,
+                trace = EpisodicTrace(
+                    kind = eventKind,
+                    timestampMillis = now,
+                    timePhase = currentTimePhase(),
+                    weatherLabel = currentWeatherLabel(),
+                    weight = 0.68f,
+                    summary = summary
+                )
+            )
+        } else {
+            cur.recentTraces
+        }
+        _innerLifeState.value = cur.copy(
+            mood = nextMood,
+            recentTraces = nextTraces,
+            quirks = nextQuirks,
+            knockHesitationScale = computeLocalKnockHesitation(nextMood),
+            bidsPausedUntilUserAction = false
+        )
+        persistInnerLifeSnapshot()
+        if (eligibleForReflection) {
+            requestSubconsciousReflectionIfEligible(reason = eventKind?.name ?: "user_care", isStartup = false)
+        }
+    }
+
+    fun onInitiativeBidTriggered(kind: InitiativeBidKind) {
+        val cur = _innerLifeState.value
+        if (kind.isActiveBid()) {
+            _innerLifeState.value = cur.copy(
+                sessionActiveBidsIssued = cur.sessionActiveBidsIssued + 1,
+                suggestedBid = InitiativeBidKind.NONE
+            )
+        }
+    }
+
+    fun onInitiativeBidResolved(kind: InitiativeBidKind, accepted: Boolean) {
+        val now = System.currentTimeMillis()
+        val cur = _innerLifeState.value
+        if (accepted) {
+            interactionEpoch++
+            val nextMood = cur.mood.applyDeltas(
+                dClinginess = 0.11f,
+                dPlayfulness = if (kind == InitiativeBidKind.INVITE_TRAIL_PLAY || kind == InitiativeBidKind.OFFER_LIGHT_SPECK) 0.10f else 0.04f,
+                dSerenity = 0.05f,
+                dReserve = -0.14f,
+                dAbsorption = -0.06f,
+                nowMillis = now
+            )
+            val label = when (kind) {
+                InitiativeBidKind.NUDGE_FOR_PET -> "甘えの合図にやさしく撫でて応えてもらえた"
+                InitiativeBidKind.OFFER_LIGHT_SPECK -> "差し出した光の泡を見つけて遊んでくれた"
+                InitiativeBidKind.INVITE_TRAIL_PLAY -> "光の軌跡あそびの誘いに一緒に乗ってくれた"
+                else -> "静かな時間を一緒に過ごせた"
+            }
+            val nextTraces = appendTrace(
+                cur.recentTraces,
+                EpisodicTrace(
+                    kind = EpisodicEventKind.BID_ACCEPTED,
+                    timestampMillis = now,
+                    timePhase = currentTimePhase(),
+                    weatherLabel = currentWeatherLabel(),
+                    weight = 0.88f,
+                    summary = label
+                )
+            )
+            _innerLifeState.value = cur.copy(
+                mood = nextMood,
+                recentTraces = nextTraces,
+                knockHesitationScale = computeLocalKnockHesitation(nextMood),
+                bidsPausedUntilUserAction = false
+            )
+            persistInnerLifeSnapshot()
+            requestSubconsciousReflectionIfEligible(reason = "bid_accepted", isStartup = false)
+        } else {
+            // Strict idle guard: at most 1 mild reserve raise per session & pause active bids while unattended
+            val canRaiseReserve = cur.sessionMissedReserveRaises < InnerLifeRuntimeState.MAX_MISSED_RESERVE_RAISES_PER_SESSION
+            val nextMood = if (canRaiseReserve) {
+                cur.mood.applyDeltas(
+                    dReserve = 0.10f,
+                    dAbsorption = 0.06f,
+                    dClinginess = -0.04f,
+                    nowMillis = now
+                )
+            } else {
+                cur.mood.decayed(now)
+            }
+            val nextTraces = if (canRaiseReserve) {
+                appendTrace(
+                    cur.recentTraces,
+                    EpisodicTrace(
+                        kind = EpisodicEventKind.BID_MISSED,
+                        timestampMillis = now,
+                        timePhase = currentTimePhase(),
+                        weatherLabel = currentWeatherLabel(),
+                        weight = 0.52f,
+                        summary = "小さな誘いに気づかれず、そっと隅へ戻った"
+                    )
+                )
+            } else {
+                cur.recentTraces
+            }
+            _innerLifeState.value = cur.copy(
+                mood = nextMood,
+                recentTraces = nextTraces,
+                knockHesitationScale = computeLocalKnockHesitation(nextMood),
+                sessionMissedReserveRaises = if (canRaiseReserve) cur.sessionMissedReserveRaises + 1 else cur.sessionMissedReserveRaises,
+                bidsPausedUntilUserAction = true
+            )
+            persistInnerLifeSnapshot()
+        }
+    }
+
+    fun onAmbientQuirkSignal(kind: QuirkKind, amount: Float = 0.045f) {
+        val now = System.currentTimeMillis()
+        val last = lastAmbientQuirkSignalMillis[kind] ?: 0L
+        if (now - last < 45_000L) return
+        lastAmbientQuirkSignalMillis[kind] = now
+
+        val cur = _innerLifeState.value
+        val nextQuirks = cur.quirks.reinforce(kind, amount.coerceIn(0.01f, 0.09f), now)
+        if (nextQuirks != cur.quirks) {
+            _innerLifeState.value = cur.copy(quirks = nextQuirks)
+            persistInnerLifeSnapshot()
+        }
+    }
+
+    private fun recordEpisodicEvent(
+        kind: EpisodicEventKind,
+        summary: String,
+        weight: Float,
+        dClinginess: Float = 0f,
+        dPlayfulness: Float = 0f,
+        dAbsorption: Float = 0f,
+        dSerenity: Float = 0f,
+        dReserve: Float = 0f,
+        quirkHint: QuirkKind? = null,
+        quirkGain: Float = 0f
+    ) {
+        val now = System.currentTimeMillis()
+        val cur = _innerLifeState.value
+        val nextMood = cur.mood.applyDeltas(
+            dClinginess = dClinginess,
+            dPlayfulness = dPlayfulness,
+            dAbsorption = dAbsorption,
+            dSerenity = dSerenity,
+            dReserve = dReserve,
+            nowMillis = now
+        )
+        val nextQuirks = if (quirkHint != null && quirkGain > 0f) {
+            cur.quirks.reinforce(quirkHint, quirkGain, now)
+        } else {
+            cur.quirks
+        }
+        val nextTraces = appendTrace(
+            cur.recentTraces,
+            EpisodicTrace(
+                kind = kind,
+                timestampMillis = now,
+                timePhase = currentTimePhase(),
+                weatherLabel = currentWeatherLabel(),
+                weight = weight,
+                summary = summary
+            )
+        )
+        _innerLifeState.value = cur.copy(
+            mood = nextMood,
+            recentTraces = nextTraces,
+            quirks = nextQuirks,
+            knockHesitationScale = computeLocalKnockHesitation(nextMood)
+        )
+        persistInnerLifeSnapshot()
+    }
+
+    /**
+     * Quietly runs the non-verbal backend Gemini interpreter at natural turning points.
+     * - Rate-limited: >= 10 min on startup, >= 4 min cooldown in-session, max 3 calls/session.
+     * - Stale-directive guard: compares interactionEpoch before & after inference so late results
+     *   never overwrite a user's active warm interaction with an outdated posture/bid.
+     * - Completely silent on offline/errors (zero UI errors, zero spinners).
+     */
+    fun requestSubconsciousReflectionIfEligible(
+        reason: String,
+        isStartup: Boolean = false
+    ) {
+        val now = System.currentTimeMillis()
+        if (subconsciousCallsThisSession >= MAX_SUBCONSCIOUS_CALLS_PER_SESSION) return
+        if (subconsciousJob?.isActive == true) return
+
+        val cur = _innerLifeState.value
+        if (isStartup) {
+            if (hasRunStartupSubconsciousCheck) return
+            hasRunStartupSubconsciousCheck = true
+            if (cur.lastAiInferenceMillis > 0L && (now - cur.lastAiInferenceMillis) < STARTUP_SUBCONSCIOUS_MIN_GAP_MS) {
+                return
+            }
+        } else {
+            if (lastSubconsciousCallMillis > 0L && (now - lastSubconsciousCallMillis) < IN_SESSION_SUBCONSCIOUS_COOLDOWN_MS) {
+                return
+            }
+        }
+
+        val startEpoch = interactionEpoch
+        val profile = (companionState.value as? UiState.Success)?.data
+        val lunar = computeLunarPhase(now)
+        val phase = currentTimePhase()
+        val snapshot = SubconsciousContextSnapshot(
+            companionName = profile?.name ?: CompanionRepository.DEFAULT_COMPANION_NAME,
+            daysTogether = profile?.daysTogether(now) ?: 1,
+            timePhase = phase,
+            weatherLabel = currentWeatherLabel(),
+            lunarIllumination = lunar.illumination,
+            absenceMinutes = _startupAbsenceMinutes.value,
+            isCharging = latestIsCharging,
+            lampActive = _lampActive.value,
+            currentMood = cur.mood.decayed(now),
+            recentTraces = cur.recentTraces,
+            activeQuirks = cur.quirks.activeQuirks,
+            reason = reason
+        )
+
+        subconsciousCallsThisSession++
+        lastSubconsciousCallMillis = now
+
+        subconsciousJob = viewModelScope.launch {
+            try {
+                val directive = mindEngine.interpretSubconscious(snapshot)
+                val arrivalNow = System.currentTimeMillis()
+                val latest = _innerLifeState.value
+                val userActedInMeantime = (interactionEpoch != startEpoch)
+
+                // Always allow gentle mood bias & subtle quirk reinforcement
+                val biasScale = if (userActedInMeantime) 0.45f else 1.0f
+                val postureToApply = if (userActedInMeantime) null else directive.socialPosture
+                val updatedMood = latest.mood.applyDeltas(
+                    dClinginess = directive.clinginessDelta * biasScale,
+                    dPlayfulness = directive.playfulnessDelta * biasScale,
+                    dAbsorption = directive.absorptionDelta * biasScale,
+                    dSerenity = directive.serenityDelta * biasScale,
+                    dReserve = directive.reserveDelta * biasScale,
+                    postureOverride = postureToApply,
+                    nowMillis = arrivalNow
+                )
+                val updatedQuirks = directive.quirkSeedHint?.let { hint ->
+                    latest.quirks.reinforce(hint, 0.045f, arrivalNow)
+                } ?: latest.quirks
+
+                val quietModeNow = _lampActive.value || latestIsCharging || realWorldVisitPhase() == TimeOfDayPhase.NIGHT.name
+                val resolvedBid = when {
+                    userActedInMeantime -> latest.suggestedBid
+                    quietModeNow && directive.suggestedBid.isActiveBid() -> InitiativeBidKind.QUIET_PRESENCE
+                    else -> directive.suggestedBid
+                }
+                val resolvedEcho = if (userActedInMeantime || directive.memoryEchoCue == MemoryEchoCue.NONE) {
+                    latest.memoryEchoCue
+                } else {
+                    directive.memoryEchoCue
+                }
+                val resolvedEchoNonce = if (!userActedInMeantime && directive.memoryEchoCue != MemoryEchoCue.NONE) {
+                    System.nanoTime()
+                } else {
+                    latest.memoryEchoNonce
+                }
+
+                _innerLifeState.value = latest.copy(
+                    mood = updatedMood,
+                    quirks = updatedQuirks,
+                    suggestedBid = resolvedBid,
+                    memoryEchoCue = resolvedEcho,
+                    memoryEchoNonce = resolvedEchoNonce,
+                    knockHesitationScale = if (userActedInMeantime) {
+                        latest.knockHesitationScale
+                    } else {
+                        directive.knockHesitationScale
+                    },
+                    lastAiInferenceMillis = arrivalNow
+                )
+                persistInnerLifeSnapshot()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Silent resilience: never show an error banner in the quiet terrarium
+                Log.w(TAG, "Silent subconscious reflection skipped (${e.javaClass.simpleName}): ${e.message}")
+            }
+        }
+    }
+
+    private fun appendTrace(
+        existing: List<EpisodicTrace>,
+        trace: EpisodicTrace
+    ): List<EpisodicTrace> = (existing + trace).takeLast(PersistedInnerLife.MAX_TRACES)
+
+    private fun currentWeatherLabel(): String {
+        val live = _liveWeather.value?.takeIf { it.isFresh() }
+        return live?.condition?.name ?: currentWeatherAmbience().name
+    }
+
+    private fun persistInnerLifeSnapshot() {
+        val cur = _innerLifeState.value
+        val persisted = PersistedInnerLife(
+            mood = cur.mood,
+            recentTraces = cur.recentTraces,
+            quirks = cur.quirks,
+            lastAiInferenceMillis = cur.lastAiInferenceMillis
+        )
+        viewModelScope.launch {
+            localPrefs.saveInnerLife(persisted)
+        }
+        (companionState.value as? UiState.Success)?.data?.let { profile ->
+            syncAmbientSnapshot(profile)
+        }
+    }
+
     companion object {
         private const val TAG = "SanctuaryVM"
         private const val STOP_TIMEOUT_MILLIS = 5000L
@@ -1553,6 +2146,9 @@ class SanctuaryViewModel(
         private const val AUTO_CHARM_COOLDOWN_MS = 3L * 3_600_000L
         private const val AUTO_CHARM_ABSENCE_COOLDOWN_MS = 45L * 60_000L
         private const val AUTO_CHARM_LAMP_COOLDOWN_MS = 60L * 60_000L
+        private const val STARTUP_SUBCONSCIOUS_MIN_GAP_MS = 10L * 60_000L
+        private const val IN_SESSION_SUBCONSCIOUS_COOLDOWN_MS = 4L * 60_000L
+        private const val MAX_SUBCONSCIOUS_CALLS_PER_SESSION = 3
 
         const val CUE_FOCUS_COMPLETE = "focus_complete"
         const val CUE_BREATH_INHALE = "breath_inhale"

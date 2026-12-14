@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import com.example.data.AuraColor
+import com.example.data.FavoriteNookProfile
 import com.example.data.HabitatActivity
 import com.example.data.LivingHabitProfile
 import com.example.data.TimeOfDayPhase
@@ -21,6 +22,10 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 const val HOLD_CHARGE_DURATION_SEC = 0.65f
+const val HOLD_CHARGE_VISUAL_DELAY_SEC = 0.19f
+const val OFFSCREEN_RETURN_PAUSE_SEC = 0.24f
+const val OFFSCREEN_RETURN_GLIDE_SEC = 1.00f
+const val OFFSCREEN_RETURN_TOTAL_SEC = OFFSCREEN_RETURN_PAUSE_SEC + OFFSCREEN_RETURN_GLIDE_SEC
 
 data class HoldChargeState(
     var active: Boolean = false,
@@ -85,7 +90,9 @@ data class HabitatTargetPose(
     val followSpeedStiffness: Float,
     val moteCaughtEvent: Offset? = null,
     val treatConsumedEvent: PlacedTerrariumTreat? = null,
-    val emitLampWatercolor: Boolean = false
+    val emitLampWatercolor: Boolean = false,
+    val glassScaleBoost: Float = 1f,
+    val emitGlassPeekBreathNorm: Offset? = null
 )
 
 /**
@@ -107,6 +114,25 @@ class TerrariumHabitatState {
     var lampActiveIntensity: Float = 0f
     var wakeStretchTimer: Float = 0f
     var startupObserveTimer: Float = 0f
+    var offscreenReturnTimer: Float = 0f
+    var offscreenReturnEdge: Float = -1f // -1f = left glass edge, 1f = right glass edge
+    var offscreenReturnOrigin: Offset = Offset.Zero
+    var offscreenReturnDestination: Offset = Offset.Zero
+    var offscreenReturnJustArrived: Boolean = false
+
+    // Step 5: Living traces, favorite nook ring, sleepy wake-up, knock beckon, wipe peephole & glass peek
+    var nookFloorTracePos: Offset? = null
+    var nookFloorTraceTimer: Float = 0f
+    var sleepyWakeUpTimer: Float = 0f
+    var beckonTargetPos: Offset? = null
+    var beckonTimer: Float = 0f
+    var wipePeekTargetNorm: Offset? = null
+    var wipePeekTimer: Float = 0f
+    private var glassPeekElapsed: Float = 0f
+    private var glassPeekDuration: Float = 4.8f
+    private var glassPeekBreathEmitted: Boolean = false
+    private var shadowPlayElapsed: Float = 0f
+    private var shadowPlayDuration: Float = 4.2f
 
     var placedTreat: PlacedTerrariumTreat? = null
     val chargingSparks = mutableListOf<ChargingPortSpark>()
@@ -135,27 +161,78 @@ class TerrariumHabitatState {
         width: Float,
         height: Float,
         radius: Float,
-        floorY: Float
+        floorY: Float,
+        favoriteNook: FavoriteNookProfile = FavoriteNookProfile()
     ): Offset {
         initialized = true
         cornerSide = if (Random.nextFloat() < 0.62f) -1f else 1f
+        offscreenReturnTimer = 0f
+        offscreenReturnJustArrived = false
+        nookFloorTracePos = null
+        nookFloorTraceTimer = 0f
+        sleepyWakeUpTimer = 0f
         val isLowBattery = !isCharging && batteryPercent < 20
+        val safeNook = favoriteNook.clamped()
+
+        // Priority 1 & 2: Charging sip & night/low-battery/long-absence corner rest always stay intact
+        if (isCharging) {
+            activity = HabitatActivity.CHARGING_SIP
+            activityTimer = 14f
+            return chargingSipPosition(width, height, radius)
+        }
+        if (timePhase == TimeOfDayPhase.NIGHT || isLowBattery || absenceMinutes >= 45L) {
+            activity = HabitatActivity.CORNER_REST
+            activityTimer = 20f + Random.nextFloat() * 14f
+            return cornerRestPosition(width, height, radius, floorY)
+        }
+
+        // Learned favorite nook arrival vignette: fading floor warmth trace + optional sleepy wake-up stretch
+        if (safeNook.hasLearnedSpot() && Random.nextFloat() < 0.30f) {
+            val nookX = (width * safeNook.normX).coerceIn(radius * 1.15f, width - radius * 1.25f)
+            val nookY = (height * safeNook.normY).coerceIn(height * 0.30f, floorY - radius * 0.16f)
+            nookFloorTracePos = Offset(nookX, floorY)
+            nookFloorTraceTimer = 4.6f
+            if (absenceMinutes >= 8L && Random.nextFloat() < 0.62f) {
+                sleepyWakeUpTimer = 2.0f
+                wakeStretchTimer = 1.35f
+            }
+            activity = HabitatActivity.WANDER_DRIFT
+            activityTimer = 7.5f + Random.nextFloat() * 5.0f
+            roamTargetNorm = Offset(safeNook.normX, safeNook.normY)
+            return Offset(nookX, nookY)
+        }
+
+        // Rare "off-screen room continuity" entrance (~1 in 5 opens, slightly higher after brief absence)
+        val returnChance = if (absenceMinutes >= 3L) 0.24f else 0.18f
+        if (Random.nextFloat() < returnChance) {
+            offscreenReturnEdge = if (Random.nextBoolean()) -1f else 1f
+            val startY = height * (0.34f + Random.nextFloat() * 0.22f)
+            val startX = if (offscreenReturnEdge < 0f) -radius * 0.54f else width + radius * 0.54f
+            val destNormX = if (offscreenReturnEdge < 0f) {
+                0.35f + Random.nextFloat() * 0.13f
+            } else {
+                0.52f + Random.nextFloat() * 0.13f
+            }
+            val destNormY = (startY / height.coerceAtLeast(1f) + (0.47f - startY / height.coerceAtLeast(1f)) * 0.45f)
+                .coerceIn(0.36f, 0.55f)
+            offscreenReturnOrigin = Offset(startX, startY)
+            offscreenReturnDestination = Offset(width * destNormX, height * destNormY)
+            offscreenReturnTimer = OFFSCREEN_RETURN_TOTAL_SEC
+            activity = HabitatActivity.WANDER_DRIFT
+            activityTimer = 7.5f + Random.nextFloat() * 5.0f
+            roamTargetNorm = Offset(destNormX, destNormY)
+            return offscreenReturnOrigin
+        }
 
         return when {
-            isCharging -> {
-                activity = HabitatActivity.CHARGING_SIP
-                activityTimer = 14f
-                chargingSipPosition(width, height, radius)
-            }
-            timePhase == TimeOfDayPhase.NIGHT || isLowBattery || absenceMinutes >= 45L -> {
-                activity = HabitatActivity.CORNER_REST
-                activityTimer = 20f + Random.nextFloat() * 14f
-                cornerRestPosition(width, height, radius, floorY)
-            }
             absenceMinutes >= 10L -> {
                 activity = HabitatActivity.CURIOUS_INSPECT
                 startupObserveTimer = 2.6f
                 activityTimer = 3.2f
+                if (Random.nextFloat() < 0.45f) {
+                    sleepyWakeUpTimer = 1.85f
+                    wakeStretchTimer = 1.35f
+                }
                 val nx = if (Random.nextBoolean()) 0.36f else 0.64f
                 val ny = 0.42f + Random.nextFloat() * 0.14f
                 roamTargetNorm = Offset(nx, ny)
@@ -176,7 +253,7 @@ class TerrariumHabitatState {
             else -> {
                 activity = HabitatActivity.WANDER_DRIFT
                 activityTimer = 7f + Random.nextFloat() * 6f
-                roamTargetNorm = pickRandomWanderTarget()
+                roamTargetNorm = pickRandomWanderTarget(safeNook)
                 val startX = width * (0.26f + Random.nextFloat() * 0.48f)
                 val startY = height * (0.30f + Random.nextFloat() * 0.30f)
                 Offset(startX, startY)
@@ -185,11 +262,50 @@ class TerrariumHabitatState {
     }
 
     fun wakeFromRest() {
-        if (activity == HabitatActivity.CORNER_REST) {
+        if (activity == HabitatActivity.CORNER_REST ||
+            activity == HabitatActivity.SHADOW_PLAY ||
+            activity == HabitatActivity.GLASS_PEEK
+        ) {
             activity = HabitatActivity.WANDER_DRIFT
             activityTimer = 9f + Random.nextFloat() * 5f
             wakeStretchTimer = 1.35f
             roamTargetNorm = Offset(0.50f + (Random.nextFloat() - 0.5f) * 0.24f, 0.46f + (Random.nextFloat() - 0.5f) * 0.12f)
+        }
+    }
+
+    fun triggerKnockBeckon(
+        pos: Offset,
+        width: Float,
+        height: Float,
+        radius: Float,
+        floorY: Float
+    ) {
+        if (activity == HabitatActivity.LAMP_COMPANION) return
+        val safeX = pos.x.coerceIn(radius * 1.05f, (width - radius * 1.05f).coerceAtLeast(radius * 1.05f))
+        val safeY = pos.y.coerceIn(height * 0.22f, (floorY - radius * 0.14f).coerceAtLeast(height * 0.24f))
+        beckonTargetPos = Offset(safeX, safeY)
+        beckonTimer = 4.2f
+        wipePeekTimer = 0f
+        offscreenReturnTimer = 0f
+        freeMoteActive = false
+        activity = HabitatActivity.WANDER_DRIFT
+        activityTimer = 7.5f
+        roamTargetNorm = Offset(
+            (safeX / width.coerceAtLeast(1f)).coerceIn(0.20f, 0.80f),
+            (safeY / height.coerceAtLeast(1f)).coerceIn(0.26f, 0.66f)
+        )
+    }
+
+    fun triggerWipePeephole(normPos: Offset) {
+        if (activity == HabitatActivity.LAMP_COMPANION || activity == HabitatActivity.CHARGING_SIP) return
+        wipePeekTargetNorm = Offset(
+            normPos.x.coerceIn(0.22f, 0.78f),
+            normPos.y.coerceIn(0.26f, 0.64f)
+        )
+        wipePeekTimer = 3.8f
+        if (activity == HabitatActivity.CORNER_REST) {
+            activity = HabitatActivity.WANDER_DRIFT
+            activityTimer = 8f
         }
     }
 
@@ -266,12 +382,15 @@ class TerrariumHabitatState {
         fingerPos: Offset?,
         isDraggingLightTrail: Boolean,
         livingHabits: LivingHabitProfile = LivingHabitProfile(),
-        groundKeepsakePos: Offset? = null
+        groundKeepsakePos: Offset? = null,
+        favoriteNook: FavoriteNookProfile = FavoriteNookProfile()
     ): HabitatTargetPose {
         val isLowBattery = !isCharging && batteryPercent < 20
         var moteCaught: Offset? = null
         var treatConsumed: PlacedTerrariumTreat? = null
         var emitLampWatercolor = false
+        var glassScaleBoost = 1f
+        var emitGlassPeekBreathNorm: Offset? = null
 
         // Update finger trail dots
         val ftIter = fingerTrail.iterator()
@@ -308,8 +427,34 @@ class TerrariumHabitatState {
         if (wakeStretchTimer > 0f) {
             wakeStretchTimer = (wakeStretchTimer - dt).coerceAtLeast(0f)
         }
+        if (sleepyWakeUpTimer > 0f) {
+            sleepyWakeUpTimer = (sleepyWakeUpTimer - dt).coerceAtLeast(0f)
+        }
+        if (nookFloorTraceTimer > 0f) {
+            nookFloorTraceTimer = (nookFloorTraceTimer - dt).coerceAtLeast(0f)
+            if (nookFloorTraceTimer == 0f) nookFloorTracePos = null
+        }
+        if (beckonTimer > 0f) {
+            beckonTimer = (beckonTimer - dt).coerceAtLeast(0f)
+            if (beckonTimer == 0f) beckonTargetPos = null
+        }
+        if (wipePeekTimer > 0f) {
+            wipePeekTimer = (wipePeekTimer - dt).coerceAtLeast(0f)
+            if (wipePeekTimer == 0f) wipePeekTargetNorm = null
+        }
         if (startupObserveTimer > 0f) {
             startupObserveTimer = (startupObserveTimer - dt).coerceAtLeast(0f)
+        }
+        offscreenReturnJustArrived = false
+        if (offscreenReturnTimer > 0f) {
+            if (userTouching || isCharging || lampActive) {
+                offscreenReturnTimer = 0f
+            } else {
+                offscreenReturnTimer = (offscreenReturnTimer - dt).coerceAtLeast(0f)
+                if (offscreenReturnTimer == 0f) {
+                    offscreenReturnJustArrived = true
+                }
+            }
         }
 
         // Charging port rising micro-particles from bottom-center USB edge
@@ -430,6 +575,7 @@ class TerrariumHabitatState {
                             calmTrait = calmTrait,
                             curiosityTrait = curiosityTrait,
                             livingHabits = livingHabits,
+                            favoriteNook = favoriteNook,
                             width = width,
                             height = height
                         )
@@ -559,6 +705,75 @@ class TerrariumHabitatState {
                 extraTiltDeg = -5.5f
                 stiffness = 10.5f
             }
+
+            HabitatActivity.SHADOW_PLAY -> {
+                shadowPlayElapsed += dt
+                val p = (shadowPlayElapsed / shadowPlayDuration.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                // Peer down at own shadow on the floor and do two playful little bobs
+                val bob1 = if (p in 0.24f..0.46f) sin(((p - 0.24f) / 0.22f) * PI.toFloat()) else 0f
+                val bob2 = if (p in 0.56f..0.78f) sin(((p - 0.56f) / 0.22f) * PI.toFloat()) else 0f
+                val bobLift = (bob1 + bob2) * radius * 0.22f
+                targetX = (width * roamTargetNorm.x + sin(p * PI.toFloat() * 2f) * radius * 0.14f)
+                    .coerceIn(radius * 1.15f, width - radius * 1.15f)
+                targetY = (floorY - radius * 0.62f - bobLift)
+                    .coerceIn(height * 0.34f, floorY - radius * 0.30f)
+                gazeTarget = Offset(targetX, floorY + radius * 0.35f)
+                extraTiltDeg = sin(p * PI.toFloat() * 2f) * 8.5f
+                stiffness = 15.5f
+            }
+
+            HabitatActivity.GLASS_PEEK -> {
+                glassPeekElapsed += dt
+                val p = (glassPeekElapsed / glassPeekDuration.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                // Smoothly drift closer to the front glass, hold briefly with a delicate breath puff, then drift back
+                val closeness = when {
+                    p < 0.30f -> sin((p / 0.30f) * (PI.toFloat() * 0.5f))
+                    p < 0.68f -> 1f
+                    else -> cos(((p - 0.68f) / 0.32f) * (PI.toFloat() * 0.5f))
+                }.coerceIn(0f, 1f)
+                glassScaleBoost = 1f + closeness * 0.115f
+                targetX = (width * roamTargetNorm.x).coerceIn(radius * 1.15f, width - radius * 1.15f)
+                targetY = (height * roamTargetNorm.y - closeness * radius * 0.08f)
+                    .coerceIn(height * 0.26f, floorY - radius * 0.25f)
+                gazeTarget = Offset(targetX, targetY) // Direct curious eye contact through front glass
+                extraTiltDeg = sin(p * PI.toFloat()) * (if (roamTargetNorm.x < 0.5f) 8.5f else -8.5f)
+                stiffness = 12.5f
+                if (!glassPeekBreathEmitted && p >= 0.34f) {
+                    glassPeekBreathEmitted = true
+                    emitGlassPeekBreathNorm = Offset(
+                        (creaturePos.x / width.coerceAtLeast(1f)).coerceIn(0.20f, 0.80f),
+                        ((creaturePos.y + radius * 0.12f) / height.coerceAtLeast(1f)).coerceIn(0.24f, 0.72f)
+                    )
+                }
+            }
+        }
+
+        // Priority curiosity: beckoned by empty-glass double-knock
+        val knockPt = beckonTargetPos
+        if (knockPt != null && beckonTimer > 0f && !userTouching && !lampActive) {
+            val sideOffset = if (creaturePos.x < knockPt.x) -radius * 0.18f else radius * 0.18f
+            targetX = (knockPt.x + sideOffset).coerceIn(radius * 1.05f, width - radius * 1.05f)
+            targetY = knockPt.y.coerceIn(height * 0.20f, floorY - radius * 0.14f)
+            gazeTarget = knockPt
+            extraTiltDeg = if (knockPt.x >= creaturePos.x) 9.5f else -9.5f
+            cozyCurl = false
+            sleepyEyes = false
+            glassScaleBoost = maxOf(glassScaleBoost, 1.05f)
+            stiffness = 19.5f
+        } else {
+            // Secondary curiosity: peek curiously through a user-wiped condensation peephole
+            val wipeNorm = wipePeekTargetNorm
+            if (wipeNorm != null && wipePeekTimer > 0f && !userTouching && !lampActive && !isCharging) {
+                val peekPt = Offset(width * wipeNorm.x, height * wipeNorm.y)
+                targetX = peekPt.x.coerceIn(radius * 1.10f, width - radius * 1.10f)
+                targetY = peekPt.y.coerceIn(height * 0.24f, floorY - radius * 0.18f)
+                gazeTarget = peekPt
+                extraTiltDeg = if (wipeNorm.x < 0.5f) 10.5f else -10.5f
+                cozyCurl = false
+                sleepyEyes = false
+                glassScaleBoost = maxOf(glassScaleBoost, 1.06f)
+                stiffness = 15.5f
+            }
         }
 
         // Always-on finger light trail attraction when awake & curious
@@ -575,6 +790,22 @@ class TerrariumHabitatState {
             stiffness = 22f
         }
 
+        // Smooth off-screen return glide: brief quiet peek at the edge, then ~1s suuu~tto glide in
+        if (offscreenReturnTimer > 0f && !userTouching && !isCharging && !lampActive) {
+            val elapsed = (OFFSCREEN_RETURN_TOTAL_SEC - offscreenReturnTimer).coerceAtLeast(0f)
+            val glideT = ((elapsed - OFFSCREEN_RETURN_PAUSE_SEC) / OFFSCREEN_RETURN_GLIDE_SEC)
+                .coerceIn(0f, 1f)
+            val inv = 1f - glideT
+            val eased = 1f - inv * inv * inv
+            targetX = offscreenReturnOrigin.x + (offscreenReturnDestination.x - offscreenReturnOrigin.x) * eased
+            targetY = offscreenReturnOrigin.y + (offscreenReturnDestination.y - offscreenReturnOrigin.y) * eased
+            gazeTarget = offscreenReturnDestination
+            extraTiltDeg = -offscreenReturnEdge * (9.5f * (1f - glideT * 0.72f))
+            cozyCurl = false
+            sleepyEyes = false
+            stiffness = if (glideT <= 0f) 24f else 17f
+        }
+
         return HabitatTargetPose(
             targetX = targetX,
             targetY = targetY,
@@ -585,7 +816,9 @@ class TerrariumHabitatState {
             followSpeedStiffness = stiffness,
             moteCaughtEvent = moteCaught,
             treatConsumedEvent = treatConsumed,
-            emitLampWatercolor = emitLampWatercolor
+            emitLampWatercolor = emitLampWatercolor,
+            glassScaleBoost = glassScaleBoost,
+            emitGlassPeekBreathNorm = emitGlassPeekBreathNorm
         )
     }
 
@@ -595,14 +828,18 @@ class TerrariumHabitatState {
         calmTrait: Long,
         curiosityTrait: Long,
         livingHabits: LivingHabitProfile,
+        favoriteNook: FavoriteNookProfile,
         width: Float,
         height: Float
     ) {
         val calmBias = ((calmTrait - 20L).coerceAtLeast(0L) / 260f).coerceIn(0f, 0.22f)
         val curiosityBias = ((curiosityTrait - 20L).coerceAtLeast(0L) / 260f).coerceIn(0f, 0.22f)
         val restThreshold = ((0.55f + calmBias) * livingHabits.cornerRestBias).coerceIn(0.38f, 0.78f)
-        val chaseThreshold = ((0.28f + curiosityBias) * livingHabits.chaseMoteBias).coerceIn(0.18f, 0.50f)
-        val calmRestThreshold = ((0.44f + calmBias) * livingHabits.cornerRestBias).coerceIn(0.32f, 0.68f)
+        val chaseThreshold = ((0.26f + curiosityBias) * livingHabits.chaseMoteBias).coerceIn(0.16f, 0.44f)
+        val shadowPlayThreshold = (chaseThreshold + 0.14f).coerceAtMost(0.58f)
+        val glassPeekBonus = ((favoriteNook.headPatAffinity + favoriteNook.hugAffinity) * 0.06f).coerceIn(0f, 0.06f)
+        val glassPeekThreshold = (shadowPlayThreshold + 0.11f + glassPeekBonus).coerceAtMost(0.72f)
+        val calmRestThreshold = (glassPeekThreshold + 0.14f * livingHabits.cornerRestBias).coerceIn(0.68f, 0.88f)
         val roll = Random.nextFloat()
 
         when {
@@ -619,6 +856,26 @@ class TerrariumHabitatState {
                 freeMotePos = pickRandomMoteTarget(width, height)
                 freeMoteTarget = pickRandomMoteTarget(width, height)
             }
+            !isLowBattery && timePhase != TimeOfDayPhase.NIGHT && roll < shadowPlayThreshold -> {
+                activity = HabitatActivity.SHADOW_PLAY
+                shadowPlayElapsed = 0f
+                shadowPlayDuration = 4.0f + Random.nextFloat() * 1.4f
+                activityTimer = shadowPlayDuration
+                roamTargetNorm = pickRandomWanderTarget(favoriteNook)
+                freeMoteActive = false
+            }
+            !isLowBattery && roll < glassPeekThreshold -> {
+                activity = HabitatActivity.GLASS_PEEK
+                glassPeekElapsed = 0f
+                glassPeekDuration = 4.6f + Random.nextFloat() * 1.2f
+                glassPeekBreathEmitted = false
+                activityTimer = glassPeekDuration
+                roamTargetNorm = Offset(
+                    0.34f + Random.nextFloat() * 0.32f,
+                    0.38f + Random.nextFloat() * 0.16f
+                )
+                freeMoteActive = false
+            }
             roll < calmRestThreshold -> {
                 activity = HabitatActivity.CORNER_REST
                 cornerSide = if (Random.nextFloat() < 0.65f) -1f else 1f
@@ -628,13 +885,22 @@ class TerrariumHabitatState {
             else -> {
                 activity = HabitatActivity.WANDER_DRIFT
                 activityTimer = 6.5f + Random.nextFloat() * 6.5f
-                roamTargetNorm = pickRandomWanderTarget()
+                roamTargetNorm = pickRandomWanderTarget(favoriteNook)
                 freeMoteActive = false
             }
         }
     }
 
-    private fun pickRandomWanderTarget(): Offset {
+    private fun pickRandomWanderTarget(favoriteNook: FavoriteNookProfile = FavoriteNookProfile()): Offset {
+        val safeNook = favoriteNook.clamped()
+        if (safeNook.hasLearnedSpot() && Random.nextFloat() < 0.34f) {
+            return Offset(
+                (safeNook.normX + (Random.nextFloat() - 0.5f) * 0.08f)
+                    .coerceIn(FavoriteNookProfile.SAFE_MIN_X, FavoriteNookProfile.SAFE_MAX_X),
+                (safeNook.normY + (Random.nextFloat() - 0.5f) * 0.07f)
+                    .coerceIn(FavoriteNookProfile.SAFE_MIN_Y, FavoriteNookProfile.SAFE_MAX_Y)
+            )
+        }
         // Deliberately roam off-center (edges, upper sky, calm side alcoves)
         val nx = when (Random.nextInt(4)) {
             0 -> 0.24f + Random.nextFloat() * 0.16f
@@ -876,14 +1142,48 @@ fun DrawScope.drawFingerLightTrail(
     }
 }
 
+fun DrawScope.drawNookFloorTrace(
+    pos: Offset?,
+    remainingSec: Float,
+    auraColor: AuraColor,
+    timeSec: Float
+) {
+    if (pos == null || remainingSec <= 0.02f) return
+    val fade = (remainingSec / 4.6f).coerceIn(0f, 1f)
+    val softAlpha = fade * fade * 0.30f
+    val pulse = 1f + 0.04f * sin(timeSec * 1.9f)
+    val ringW = 94f * density * pulse
+    val ringH = 22f * density * pulse
+    drawOval(
+        brush = Brush.radialGradient(
+            colors = listOf(
+                auraColor.haloGlow.copy(alpha = softAlpha * 0.65f),
+                Color.Transparent
+            ),
+            center = pos,
+            radius = ringW * 0.58f
+        ),
+        topLeft = Offset(pos.x - ringW * 0.5f, pos.y - ringH * 0.5f),
+        size = Size(ringW, ringH)
+    )
+    drawOval(
+        color = Color.White.copy(alpha = softAlpha * 0.72f),
+        topLeft = Offset(pos.x - ringW * 0.42f, pos.y - ringH * 0.42f),
+        size = Size(ringW * 0.84f, ringH * 0.84f),
+        style = Stroke(width = 1.1f * density)
+    )
+}
+
 fun DrawScope.drawHoldChargeRing(
     charge: HoldChargeState,
     auraColor: AuraColor,
     timeSec: Float
 ) {
-    if (!charge.active) return
-    val p = charge.progress
-    if (p < 0.06f) return
+    // 190ms visual delay so quick single taps / tap 1 of a double-knock never flash a charge ring
+    if (!charge.active || charge.elapsedSec < HOLD_CHARGE_VISUAL_DELAY_SEC) return
+    val visualSpan = (HOLD_CHARGE_DURATION_SEC - HOLD_CHARGE_VISUAL_DELAY_SEC).coerceAtLeast(0.1f)
+    val p = ((charge.elapsedSec - HOLD_CHARGE_VISUAL_DELAY_SEC) / visualSpan).coerceIn(0f, 1f)
+    if (p < 0.02f) return
     val center = charge.currentPos
     val outerR = (38f - 18f * p) * density
     val latchedPulse = if (charge.latched) 1f + 0.08f * sin(timeSec * 8f) else 1f

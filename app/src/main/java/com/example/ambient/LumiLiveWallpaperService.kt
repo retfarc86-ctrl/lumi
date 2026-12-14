@@ -27,8 +27,15 @@ import com.example.data.AuraColor
 import com.example.data.GrowthStage
 import com.example.data.LightCharm
 import com.example.data.PersonalityArchetype
+import com.example.data.QuirkKind
+import com.example.data.RealWeatherCache
+import com.example.data.SocialPosture
 import com.example.data.TimeOfDayPhase
 import com.example.data.WeatherAmbience
+import com.example.sensory.LiveWeatherCondition
+import com.example.sensory.LiveWeatherSnapshot
+import com.example.sensory.LunarPhaseInfo
+import com.example.sensory.computeLunarPhase
 import java.util.Calendar
 import kotlin.math.PI
 import kotlin.math.abs
@@ -124,10 +131,18 @@ class LumiLiveWallpaperService : WallpaperService() {
         private var isMusicActive = false
         private var isMannerMode = false
         private var lastAudioCheckMs = 0L
+        private var liveWeather: LiveWeatherSnapshot? = null
+        private var lastWeatherCheckMs = 0L
+        private var lunarPhase: LunarPhaseInfo = computeLunarPhase()
+        private var stormFlashAlpha = 0f
+        private var nextStormFlashSec = 13.5f
         private var tempMeltFactor = 0f
         private var tempColdFactor = 0f
         private var musicGrooveFactor = 0f
         private var mannerQuietFactor = 0f
+        private var prevMusicActive = false
+        private var afterbeatTimer = 0f
+        private var nookHopTimer = 0f
         private val batteryReceiverLock = Any()
         private var isBatteryReceiverRegistered = false
         private val chargeSparks = mutableListOf<WallpaperChargeSpark>()
@@ -174,7 +189,7 @@ class LumiLiveWallpaperService : WallpaperService() {
         }
 
         private fun refreshLightweightAudioState(nowMs: Long) {
-            if (nowMs - lastAudioCheckMs < 2_500L) return
+            if (nowMs - lastAudioCheckMs < 1_600L) return
             lastAudioCheckMs = nowMs
             val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
             isMusicActive = runCatching { am.isMusicActive }.getOrDefault(false)
@@ -182,6 +197,14 @@ class LumiLiveWallpaperService : WallpaperService() {
                 val r = am.ringerMode
                 r == AudioManager.RINGER_MODE_SILENT || r == AudioManager.RINGER_MODE_VIBRATE
             }.getOrDefault(false)
+        }
+
+        private fun refreshRealSkyCache(nowMs: Long, force: Boolean = false) {
+            if (!force && nowMs - lastWeatherCheckMs < 60_000L) return
+            lastWeatherCheckMs = nowMs
+            // Automatically enforces the 3.5-hour hard expiry TTL -> falls back to seasonal ambience if stale
+            liveWeather = RealWeatherCache.readFreshSnapshot(this@LumiLiveWallpaperService, nowMs)
+            lunarPhase = computeLunarPhase(nowMs)
         }
 
         private fun registerBatteryReceiverSafely() {
@@ -235,11 +258,13 @@ class LumiLiveWallpaperService : WallpaperService() {
             this.visible = visible
             handler.removeCallbacks(frameRunnable)
             if (visible) {
+                val nowMs = System.currentTimeMillis()
                 snapshot = AmbientSnapshotCache.read(this@LumiLiveWallpaperService)
                 registerBatteryReceiverSafely()
                 lastAudioCheckMs = 0L
-                refreshLightweightAudioState(System.currentTimeMillis())
-                lastFrameMs = System.currentTimeMillis()
+                refreshLightweightAudioState(nowMs)
+                refreshRealSkyCache(nowMs, force = true)
+                lastFrameMs = nowMs
                 handler.post(frameRunnable)
             } else {
                 unregisterBatteryReceiverSafely()
@@ -277,7 +302,14 @@ class LumiLiveWallpaperService : WallpaperService() {
                 val insideCalmBand = normY in 0.16f..0.84f
                 if (insideCalmBand && (nowMs - lastTapReactionMs) >= TAP_REACTION_COOLDOWN_MS) {
                     lastTapReactionMs = nowMs
-                    happyTimer = 1.25f
+                    val posture = snapshot.socialPosture
+                    val isShy = posture == SocialPosture.SHY_WAIT || posture == SocialPosture.SOFT_SULK
+                    val approachScale = when (posture) {
+                        SocialPosture.SEEKING_ATTENTION -> 0.56f
+                        SocialPosture.SHY_WAIT, SocialPosture.SOFT_SULK -> 0.28f
+                        else -> 0.45f
+                    }
+                    happyTimer = if (isShy) 0.90f else 1.25f
                     tapFocusTimer = 2.6f
                     tapFocusNormX = (event.x / surfaceW.coerceAtLeast(1f)).coerceIn(0.15f, 0.85f)
                     tapFocusNormY = normY.coerceIn(0.46f, 0.67f)
@@ -288,9 +320,9 @@ class LumiLiveWallpaperService : WallpaperService() {
                     if (!isCharging) {
                         activity = WallpaperActivity.DRIFT
                         stateTimer = 5.5f
-                        // Gently drift partway toward the tap while staying gracefully below lock clock
-                        targetNormX = (normPosX + (tapFocusNormX - normPosX) * 0.45f).coerceIn(0.24f, 0.76f)
-                        targetNormY = (normPosY + (tapFocusNormY - normPosY) * 0.35f).coerceIn(0.48f, 0.65f)
+                        // Gently drift partway toward the tap, tempered by Lumi's current mood posture
+                        targetNormX = (normPosX + (tapFocusNormX - normPosX) * approachScale).coerceIn(0.24f, 0.76f)
+                        targetNormY = (normPosY + (tapFocusNormY - normPosY) * (approachScale * 0.78f)).coerceIn(0.48f, 0.65f)
                     }
                 }
             }
@@ -346,12 +378,23 @@ class LumiLiveWallpaperService : WallpaperService() {
                             stateTimer = 8.0f + Random.nextFloat() * 6.0f
                             targetNormX = if (Random.nextBoolean()) 0.25f else 0.75f
                             targetNormY = 0.63f
+                            if (QuirkKind.NOOK_HOP in snapshot.activeQuirks) {
+                                nookHopTimer = 0.52f
+                            }
                         }
                         else -> {
                             activity = WallpaperActivity.GLANCE
                             stateTimer = 4.2f + Random.nextFloat() * 3.0f
-                            glanceTargetX = (Random.nextFloat() - 0.5f) * 1.1f
-                            glanceTargetY = -0.35f + Random.nextFloat() * 0.42f
+                            val isNightNow = snapshot.timePreference.resolvePhase(
+                                Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+                            ) == TimeOfDayPhase.NIGHT
+                            if (isNightNow && QuirkKind.MOON_GAZER in snapshot.activeQuirks && Random.nextFloat() < 0.65f) {
+                                glanceTargetX = 0.52f
+                                glanceTargetY = -0.42f
+                            } else {
+                                glanceTargetX = (Random.nextFloat() - 0.5f) * 1.1f
+                                glanceTargetY = -0.35f + Random.nextFloat() * 0.42f
+                            }
                         }
                     }
                 }
@@ -369,7 +412,24 @@ class LumiLiveWallpaperService : WallpaperService() {
             val desiredRest = if (activity == WallpaperActivity.CORNER_REST) 1f else 0f
             restCozyFactor += (desiredRest - restCozyFactor) * (1.8f * dt).coerceAtMost(1f)
 
-            refreshLightweightAudioState(System.currentTimeMillis())
+            val nowMs = System.currentTimeMillis()
+            refreshLightweightAudioState(nowMs)
+            refreshRealSkyCache(nowMs, force = false)
+
+            // Silent distant storm shimmer (only when fresh real-world weather reports STORM)
+            if (liveWeather?.condition == LiveWeatherCondition.STORM) {
+                if (stormFlashAlpha > 0f) {
+                    stormFlashAlpha = (stormFlashAlpha - dt * 0.65f).coerceAtLeast(0f)
+                }
+                nextStormFlashSec -= dt
+                if (nextStormFlashSec <= 0f) {
+                    stormFlashAlpha = 0.095f
+                    nextStormFlashSec = 11.5f + Random.nextFloat() * 14f
+                }
+            } else {
+                stormFlashAlpha = (stormFlashAlpha - dt * 1.4f).coerceAtLeast(0f)
+            }
+
             val desiredWarmMelt = if (!isCharging && batteryTempC >= 33.0f) {
                 ((batteryTempC - 32.0f) / 6.0f).coerceIn(0f, 1f)
             } else {
@@ -382,6 +442,15 @@ class LumiLiveWallpaperService : WallpaperService() {
             }
             val desiredMusic = if (isMusicActive) 1f else 0f
             val desiredManner = if (isMannerMode) 1f else 0f
+            if (prevMusicActive && !isMusicActive && QuirkKind.AFTERBEAT_SWAY in snapshot.activeQuirks) {
+                afterbeatTimer = 30f
+            } else if (isMusicActive) {
+                afterbeatTimer = 0f
+            }
+            prevMusicActive = isMusicActive
+            if (afterbeatTimer > 0f) afterbeatTimer = (afterbeatTimer - dt).coerceAtLeast(0f)
+            if (nookHopTimer > 0f) nookHopTimer = (nookHopTimer - dt).coerceAtLeast(0f)
+
             tempMeltFactor += (desiredWarmMelt - tempMeltFactor) * (1.2f * dt).coerceAtMost(1f)
             tempColdFactor += (desiredCold - tempColdFactor) * (1.5f * dt).coerceAtMost(1f)
             musicGrooveFactor += (desiredMusic - musicGrooveFactor) * (2.2f * dt).coerceAtMost(1f)
@@ -469,30 +538,86 @@ class LumiLiveWallpaperService : WallpaperService() {
 
             val parallaxPx = -pageParallax * minDim * 0.085f
 
-            // Quiet crescent moon at night (gracefully clear of lock-screen clock, subtle swipe parallax)
+            // Quiet astronomical moon at night (gracefully clear of lock-screen clock, subtle swipe parallax)
             if (isNight) {
                 val moonX = w * 0.82f + parallaxPx * 0.65f
                 val moonY = h * 0.20f
                 val moonR = (minDim * 0.052f).coerceIn(18f, 34f)
+                val illum = lunarPhase.illumination.coerceIn(0f, 1f)
+                val haloScale = 0.28f + illum * 0.92f
+                val haloR = moonR * (3.1f + illum * 1.1f)
                 fillPaint.shader = RadialGradient(
-                    moonX, moonY, moonR * 3.6f,
-                    intArrayOf(withAlpha(0xFFFFF4D2.toInt(), 0.24f), Color.TRANSPARENT),
+                    moonX, moonY, haloR,
+                    intArrayOf(withAlpha(0xFFFFF4D2.toInt(), 0.25f * haloScale), Color.TRANSPARENT),
                     floatArrayOf(0f, 1f),
                     Shader.TileMode.CLAMP
                 )
-                canvas.drawCircle(moonX, moonY, moonR * 3.6f, fillPaint)
+                canvas.drawCircle(moonX, moonY, haloR, fillPaint)
                 fillPaint.shader = null
-                fillPaint.color = withAlpha(0xFFFFF7DE.toInt(), 0.90f)
+                fillPaint.color = withAlpha(0xFF1A2847.toInt(), 0.22f)
+                canvas.drawCircle(moonX, moonY, moonR * 0.98f, fillPaint)
+
                 canvas.save()
                 canvas.translate(moonX, moonY)
-                canvas.rotate(-18f)
-                tempPath.reset()
-                tempPath.moveTo(0f, -moonR)
-                tempPath.cubicTo(-moonR * 0.88f, -moonR * 0.92f, -moonR * 0.88f, moonR * 0.92f, 0f, moonR)
-                tempPath.cubicTo(-moonR * 0.38f, moonR * 0.62f, -moonR * 0.38f, -moonR * 0.62f, 0f, -moonR)
-                tempPath.close()
-                canvas.drawPath(tempPath, fillPaint)
+                canvas.rotate(if (lunarPhase.isWaxing) 12f else -14f)
+                when {
+                    illum < 0.04f -> {
+                        strokePaint.shader = null
+                        strokePaint.color = withAlpha(0xFFDDEAFF.toInt(), 0.18f)
+                        strokePaint.strokeWidth = 2.0f
+                        canvas.drawCircle(0f, 0f, moonR * 0.98f, strokePaint)
+                    }
+                    illum > 0.96f -> {
+                        fillPaint.color = withAlpha(0xFFFFF7DE.toInt(), 0.92f)
+                        canvas.drawCircle(0f, 0f, moonR, fillPaint)
+                    }
+                    else -> {
+                        val c = 0.5522848f
+                        val dir = if (lunarPhase.isWaxing) 1f else -1f
+                        val tx = dir * (1f - 2f * illum) * moonR
+                        fillPaint.color = withAlpha(0xFFFFF7DE.toInt(), 0.90f)
+                        tempPath.reset()
+                        tempPath.moveTo(0f, -moonR)
+                        tempPath.cubicTo(dir * c * moonR, -moonR, dir * moonR, -c * moonR, dir * moonR, 0f)
+                        tempPath.cubicTo(dir * moonR, c * moonR, dir * c * moonR, moonR, 0f, moonR)
+                        tempPath.cubicTo(tx * c, moonR, tx, c * moonR, tx, 0f)
+                        tempPath.cubicTo(tx, -c * moonR, tx * c, -moonR, 0f, -moonR)
+                        tempPath.close()
+                        canvas.drawPath(tempPath, fillPaint)
+                    }
+                }
                 canvas.restore()
+            }
+
+            // Real-world overcast silver veil & silent rare storm sky shimmer (only when cache is fresh)
+            val activeLiveCondition = liveWeather?.takeIf { it.isFresh() }?.condition
+            if (activeLiveCondition == LiveWeatherCondition.CLOUDY ||
+                activeLiveCondition == LiveWeatherCondition.STORM
+            ) {
+                val veilAlpha = if (activeLiveCondition == LiveWeatherCondition.STORM) {
+                    if (isNight) 0.15f else 0.13f
+                } else {
+                    if (isNight) 0.08f else 0.09f
+                }
+                val veilColor = if (isNight) 0xFF1C2740.toInt() else 0xFFC5D2E4.toInt()
+                fillPaint.shader = LinearGradient(
+                    0f, 0f, 0f, h * 0.72f,
+                    intArrayOf(withAlpha(veilColor, veilAlpha), Color.TRANSPARENT),
+                    floatArrayOf(0f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawRect(0f, 0f, w, h * 0.72f, fillPaint)
+                fillPaint.shader = null
+            }
+            if (stormFlashAlpha > 0.005f) {
+                fillPaint.shader = RadialGradient(
+                    w * 0.74f, h * 0.14f, minDim * 0.95f,
+                    intArrayOf(withAlpha(0xFFEAF3FF.toInt(), stormFlashAlpha), Color.TRANSPARENT),
+                    floatArrayOf(0f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawRect(0f, 0f, w, h * 0.65f, fillPaint)
+                fillPaint.shader = null
             }
 
             // Autonomous living position comfortably below the lock-screen clock
@@ -501,14 +626,25 @@ class LumiLiveWallpaperService : WallpaperService() {
             val bobAmp = when {
                 tempMeltFactor > 0.35f -> 0.024f
                 activity == WallpaperActivity.CORNER_REST -> 0.032f
-                else -> 0.062f + musicGrooveFactor * 0.025f
+                else -> 0.062f
             }
-            val bobFreq = 1.35f + musicGrooveFactor * 2.1f
-            val bobY = sin(timeSec * bobFreq) * (radius * bobAmp)
-            val musicSwayX = sin(timeSec * 3.1f) * (radius * 0.085f) * musicGrooveFactor
+            val bobY = sin(timeSec * 1.35f) * (radius * bobAmp)
+            val afterbeatFade = (afterbeatTimer / 30f).coerceIn(0f, 1f) * 0.34f
+            val musicBeatWave = sin(timeSec * 3.6f)
+            val afterbeatWave = sin(timeSec * 2.8f)
+            val musicSwayX = musicBeatWave * (radius * 0.18f) * musicGrooveFactor +
+                afterbeatWave * (radius * 0.08f) * afterbeatFade
+            val musicHopY = -abs(musicBeatWave) * (radius * 0.125f) * musicGrooveFactor -
+                abs(afterbeatWave) * (radius * 0.04f) * afterbeatFade
+            val nookHopY = if (nookHopTimer > 0f) {
+                val hp = 1f - (nookHopTimer / 0.52f).coerceIn(0f, 1f)
+                -sin(hp * PI.toFloat()) * (radius * 0.18f)
+            } else {
+                0f
+            }
             val cx = (w * normPosX + sin(timeSec * 0.42f) * (radius * 0.055f) + musicSwayX + parallaxPx)
                 .coerceIn(radius * 1.15f, (w - radius * 1.15f).coerceAtLeast(radius * 1.15f))
-            val cy = h * normPosY + bobY + tempMeltFactor * (radius * 0.20f)
+            val cy = h * normPosY + bobY + musicHopY + nookHopY + tempMeltFactor * (radius * 0.20f)
             // Keep floor shadow naturally underneath Lumi even when descending toward the bottom USB port
             val floorY = (cy + radius * (if (isCharging) 1.12f else 1.44f)).coerceAtMost(h * 0.94f)
 
@@ -546,8 +682,9 @@ class LumiLiveWallpaperService : WallpaperService() {
                 canvas.drawCircle(mx, my, m.radiusScale * (1f + musicGrooveFactor * 0.18f), fillPaint)
             }
 
-            // Lightweight seasonal weather overlay synced with Lumi's weather preference
-            val weather = snapshot.weatherPreference.resolve(Calendar.getInstance().get(Calendar.MONTH))
+            // Weather overlay: prefers fresh real-world weather (<3.5h TTL) when enabled, else falls back to seasonal ambience
+            val weather = activeLiveCondition?.toWeatherAmbience()
+                ?: snapshot.weatherPreference.resolve(Calendar.getInstance().get(Calendar.MONTH))
             drawWallpaperWeather(canvas, weather, isNight, w, h, timeSec)
 
             // Rising charging sparks & subtle bottom charging glow when plugged in
@@ -610,7 +747,7 @@ class LumiLiveWallpaperService : WallpaperService() {
             // 3. Asymmetric natural breathing translucent luminous sphere (melts horizontally when warm, grooves to music)
             val breathWave = sin(timeSec * 1.85f) + 0.24f * sin(timeSec * 3.7f - 0.65f)
             val breath = 1f + breathWave * 0.022f
-            val musicBounce = sin(timeSec * 6.2f) * 0.028f * musicGrooveFactor
+            val musicBounce = cos(timeSec * 7.2f) * 0.062f * musicGrooveFactor
             val scaleX = breath + restCozyFactor * 0.045f + tempMeltFactor * 0.22f + musicBounce +
                 if (happyTimer > 0f) sin(timeSec * 15f) * 0.035f else 0f
             val scaleY = (2f - breath) - restCozyFactor * 0.045f - tempMeltFactor * 0.20f - musicBounce -
@@ -631,17 +768,39 @@ class LumiLiveWallpaperService : WallpaperService() {
                 radius = radius,
                 scaleX = scaleX,
                 scaleY = scaleY,
-                tiltDeg = sin(timeSec * 3.1f) * 4.5f * musicGrooveFactor,
+                tiltDeg = sin(timeSec * 3.6f) * 11.5f * musicGrooveFactor +
+                    sin(timeSec * 2.8f) * 5.2f * afterbeatFade,
                 gazeX = gazeX,
                 gazeY = gazeY,
                 blinkProgress = blinkProgress,
-                drowsyLidAmount = restCozyFactor * 0.72f,
+                drowsyLidAmount = (restCozyFactor * 0.72f - musicGrooveFactor * 0.50f).coerceAtLeast(0f),
                 faceStyle = if (happyTimer > 0f) LumiCanvasFaceStyle.HAPPY_PET else LumiCanvasFaceStyle.IDLE,
                 timeSec = timeSec,
                 softOuterBloomAlpha = 0f,
                 mannerAlphaScale = mannerAlphaScale,
                 charmScale = 1f
             )
+
+            // Gentle rising musical sparkles floating above Lumi while music is playing
+            if (musicGrooveFactor > 0.35f) {
+                fillPaint.shader = null
+                for (i in 0 until 3) {
+                    val phase = (timeSec * 0.58f + i * 0.34f) % 1f
+                    val lift = phase * radius * 1.45f
+                    val side = if (i % 2 == 0) 1f else -1f
+                    val sx = cx + side * radius * (0.42f + 0.22f * i) + sin(timeSec * 2.8f + i * 1.9f) * radius * 0.12f
+                    val sy = cy - radius * 0.72f - lift
+                    val spAlpha = sin(phase * PI.toFloat()).coerceIn(0f, 1f) * musicGrooveFactor * mannerAlphaScale
+                    if (i == 1) {
+                        lumiRenderer.drawFourPointStar(canvas, sx, sy, radius * 0.075f, withAlpha(0xFFFFE599.toInt(), spAlpha * 0.92f))
+                    } else {
+                        fillPaint.color = withAlpha(haloArgb, spAlpha * 0.55f)
+                        canvas.drawCircle(sx, sy, radius * 0.085f, fillPaint)
+                        fillPaint.color = withAlpha(Color.WHITE, spAlpha * 0.92f)
+                        canvas.drawCircle(sx, sy, radius * 0.038f, fillPaint)
+                    }
+                }
+            }
         }
 
         private fun drawWallpaperWeather(

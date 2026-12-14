@@ -102,7 +102,7 @@ fun rememberDeviceEnvironmentState(): State<DeviceSensorState> {
                     state.value = cur.copy(isMusicActive = active)
                 }
             }
-            delay(2_800L)
+            delay(1_600L)
         }
     }
 
@@ -239,20 +239,31 @@ fun rememberDeviceEnvironmentState(): State<DeviceSensorState> {
             }
         }
 
-        // Track already-attached external outputs & skip the initial registration callback
-        // so built-in speakers or pre-connected devices never trigger a false bounce on launch.
+        // Track already-attached external outputs & ignore the brief registration burst
+        // so built-in speakers or pre-connected devices never trigger a false bounce on launch,
+        // while ensuring the very first real earphone/Bluetooth plug-in always fires cleanly.
+        val mainHandler = Handler(Looper.getMainLooper())
         val knownExternalDeviceIds = mutableSetOf<Int>()
         var audioCallbackRegistered = false
-        var suppressInitialAudioCallback = true
         var audioCallbackRegisteredAtMs = 0L
+        var lastAudioConnectEmitMs = 0L
+
+        fun syncMusicActiveNow() {
+            val am = audioManager ?: return
+            val active = runCatching { am.isMusicActive }.getOrDefault(false)
+            val cur = state.value
+            if (cur.isMusicActive != active) {
+                state.value = cur.copy(isMusicActive = active)
+            }
+        }
 
         val audioDeviceCallback = object : AudioDeviceCallback() {
             override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
                 val list = addedDevices ?: return
                 val externalSinks = list.filter { it.isSink && isExternalAudioOutputDevice(it.type) }
+                if (externalSinks.isEmpty()) return
                 val nowMs = System.currentTimeMillis()
-                if (suppressInitialAudioCallback || (nowMs - audioCallbackRegisteredAtMs) < 450L) {
-                    suppressInitialAudioCallback = false
+                if ((nowMs - audioCallbackRegisteredAtMs) < 450L) {
                     externalSinks.forEach { knownExternalDeviceIds.add(it.id) }
                     return
                 }
@@ -262,7 +273,8 @@ fun rememberDeviceEnvironmentState(): State<DeviceSensorState> {
                         newlyConnected = true
                     }
                 }
-                if (newlyConnected) {
+                if (newlyConnected && (nowMs - lastAudioConnectEmitMs) >= 1_500L) {
+                    lastAudioConnectEmitMs = nowMs
                     val musicNow = runCatching { audioManager?.isMusicActive == true }.getOrDefault(false)
                     val cur = state.value
                     state.value = cur.copy(
@@ -277,7 +289,20 @@ fun rememberDeviceEnvironmentState(): State<DeviceSensorState> {
                 for (device in list) {
                     knownExternalDeviceIds.remove(device.id)
                 }
+                mainHandler.postDelayed({ syncMusicActiveNow() }, 250L)
             }
+        }
+
+        var playbackCallbackRegistered = false
+        val playbackCallback: Any? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            object : AudioManager.AudioPlaybackCallback() {
+                override fun onPlaybackConfigChanged(configs: MutableList<android.media.AudioPlaybackConfiguration>?) {
+                    syncMusicActiveNow()
+                    mainHandler.postDelayed({ syncMusicActiveNow() }, 220L)
+                }
+            }
+        } else {
+            null
         }
 
         var sensorRegistered = false
@@ -308,13 +333,18 @@ fun rememberDeviceEnvironmentState(): State<DeviceSensorState> {
                     audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
                         .filter { it.isSink && isExternalAudioOutputDevice(it.type) }
                         .forEach { knownExternalDeviceIds.add(it.id) }
-                    suppressInitialAudioCallback = true
                     audioCallbackRegisteredAtMs = System.currentTimeMillis()
-                    audioManager.registerAudioDeviceCallback(
-                        audioDeviceCallback,
-                        Handler(Looper.getMainLooper())
-                    )
+                    audioManager.registerAudioDeviceCallback(audioDeviceCallback, mainHandler)
                     audioCallbackRegistered = true
+                }
+            }
+            if (!playbackCallbackRegistered && audioManager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val cb = playbackCallback as? AudioManager.AudioPlaybackCallback
+                if (cb != null) {
+                    runCatching {
+                        audioManager.registerAudioPlaybackCallback(cb, mainHandler)
+                        playbackCallbackRegistered = true
+                    }
                 }
             }
             if (audioManager != null) {
@@ -344,6 +374,14 @@ fun rememberDeviceEnvironmentState(): State<DeviceSensorState> {
                 runCatching { audioManager.unregisterAudioDeviceCallback(audioDeviceCallback) }
                 audioCallbackRegistered = false
             }
+            if (playbackCallbackRegistered && audioManager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val cb = playbackCallback as? AudioManager.AudioPlaybackCallback
+                if (cb != null) {
+                    runCatching { audioManager.unregisterAudioPlaybackCallback(cb) }
+                }
+                playbackCallbackRegistered = false
+            }
+            mainHandler.removeCallbacksAndMessages(null)
         }
 
         var batteryReceiverRegistered = false

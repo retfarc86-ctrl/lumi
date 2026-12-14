@@ -62,6 +62,21 @@ data class MindContextSnapshot(
     val weatherAmbience: WeatherAmbience = WeatherAmbience.CLEAR
 )
 
+data class SubconsciousContextSnapshot(
+    val companionName: String,
+    val daysTogether: Int,
+    val timePhase: TimeOfDayPhase,
+    val weatherLabel: String,
+    val lunarIllumination: Float,
+    val absenceMinutes: Long,
+    val isCharging: Boolean,
+    val lampActive: Boolean,
+    val currentMood: InnerMoodState,
+    val recentTraces: List<EpisodicTrace>,
+    val activeQuirks: List<QuirkKind>,
+    val reason: String
+)
+
 class LumiMindEngine {
 
     private val mindSchema = Schema.obj(
@@ -167,9 +182,102 @@ class LumiMindEngine {
         return false
     }
 
-    private suspend fun <T> runWithFallback(block: suspend (GenerativeModel) -> T): T {
+    private val subconsciousSchema = Schema.obj(
+        properties = mapOf(
+            "clinginessDelta" to Schema.double(
+                description = "Gentle mood nudge (-0.25 to 0.25) for desire to stay close."
+            ),
+            "playfulnessDelta" to Schema.double(
+                description = "Gentle mood nudge (-0.25 to 0.25) for playful energy."
+            ),
+            "absorptionDelta" to Schema.double(
+                description = "Gentle mood nudge (-0.25 to 0.25) for self-absorbed wandering/observing."
+            ),
+            "serenityDelta" to Schema.double(
+                description = "Gentle mood nudge (-0.25 to 0.25) for quiet peaceful stillness."
+            ),
+            "reserveDelta" to Schema.double(
+                description = "Gentle mood nudge (-0.25 to 0.25) for shyness or mild soft reserve."
+            ),
+            "socialPosture" to Schema.enumeration(
+                values = SocialPosture.entries.map { it.name },
+                description = "Current relational stance toward the owner (tempered, gentle, never harsh)."
+            ),
+            "suggestedBid" to Schema.enumeration(
+                values = InitiativeBidKind.entries.map { it.name },
+                description = "One subtle non-verbal initiative Lumi might gently try when calm."
+            ),
+            "memoryEchoCue" to Schema.enumeration(
+                values = MemoryEchoCue.entries.map { it.name },
+                description = "Subtle unspoken callback glance or drift evoking a recent lived moment."
+            ),
+            "quirkSeedHint" to Schema.enumeration(
+                values = listOf("NONE") + QuirkKind.entries.map { it.name },
+                description = "Optional latent personal quirk seed quietly reinforced by recent shared history."
+            ),
+            "knockHesitationScale" to Schema.double(
+                description = "Multiplier (0.65 to 1.45) controlling brief thoughtful pause after a glass knock."
+            )
+        )
+    )
+
+    private val subconsciousSystemPrompt = content {
+        text(
+            """
+            You are the silent, completely non-verbal subconscious mood & memory interpreter for Lumi, a translucent luminous creature living behind a smartphone glass terrarium.
+            NEVER generate user-facing text or dialogue. Output ONLY structured affective & behavioral parameters.
+            Core temperament guidelines:
+            - Lumi is gently whimsical ("ほどよく気まぐれ"): sometimes slightly shy, absorbed in its own little world, or pausing thoughtfully before approaching, yet always warm when approached gently.
+            - NEVER make Lumi cold, punishing, or persistently sulky. Reserve/shyness should stay mild and soften easily with care.
+            - When lampActive is true, isCharging is true, or timePhase is NIGHT: strongly favor QUIET_PRESENCE or NONE for suggestedBid, higher serenity, and calm postures (OPEN_WARM or SELF_ABSORBED).
+            - Use recent episodic traces to create continuity across sessions:
+              * Recent RAINY_LAMP_NIGHT -> memoryEchoCue=GLANCE_LAMP_SPOT, quirkSeedHint=LANTERN_KEEPER
+              * Recent BID_MISSED -> mild reserve nudge (+0.05..0.12), socialPosture=SHY_WAIT or SOFT_SULK
+              * Recent BID_ACCEPTED or LONG_PET_COMFORT -> warm clinginess (+0.08..0.16), socialPosture=OPEN_WARM or SEEKING_ATTENTION
+              * Long absence (>= 90 min) -> slight SHY_WAIT or LINGER_BEFORE_APPROACH with knockHesitationScale ~1.15..1.35, quirkSeedHint=SHY_THRESHOLD
+              * Recent MUSIC_SESSION -> playful nudge, quirkSeedHint=AFTERBEAT_SWAY
+              * Rainy weather -> memoryEchoCue=LOOK_AT_SKY_RAIN, quirkSeedHint=RAIN_COUNTER
+              * Night with visible moon -> quirkSeedHint=MOON_GAZER
+            - Keep all 5 mood deltas subtle within [-0.22, 0.22].
+            """.trimIndent()
+        )
+    }
+
+    private fun buildSubconsciousConfig(level: ThinkingLevel) = generationConfig {
+        responseMimeType = "application/json"
+        responseSchema = subconsciousSchema
+        maxOutputTokens = 4096
+        thinkingConfig = thinkingConfig {
+            thinkingLevel = level
+        }
+    }
+
+    private val subconsciousPrimaryModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-4-hydrogen",
+            generationConfig = buildSubconsciousConfig(ThinkingLevel.LOW),
+            systemInstruction = subconsciousSystemPrompt
+        )
+    }
+
+    private val subconsciousFallbackModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = buildSubconsciousConfig(ThinkingLevel.MINIMAL),
+            systemInstruction = subconsciousSystemPrompt
+        )
+    }
+
+    private suspend fun <T> runWithFallback(block: suspend (GenerativeModel) -> T): T =
+        runWithFallback(primaryModel, fallbackModel, block)
+
+    private suspend fun <T> runWithFallback(
+        primary: GenerativeModel,
+        fallback: GenerativeModel,
+        block: suspend (GenerativeModel) -> T
+    ): T {
         try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primaryModel) }
+            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
@@ -181,7 +289,62 @@ class LumiMindEngine {
             }
             Log.w(TAG, "Primary model hit transient failure; falling back", e)
         }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
+        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
+    }
+
+    suspend fun interpretSubconscious(snapshot: SubconsciousContextSnapshot): SubconsciousDirective {
+        val tracesText = if (snapshot.recentTraces.isEmpty()) {
+            "none yet"
+        } else {
+            snapshot.recentTraces.takeLast(8).joinToString("; ") { t ->
+                "${t.kind.name}(${t.timePhase.name},${t.weatherLabel}):${t.summary}"
+            }
+        }
+        val activeQuirksText = if (snapshot.activeQuirks.isEmpty()) {
+            "none"
+        } else {
+            snapshot.activeQuirks.joinToString(",") { it.name }
+        }
+        val m = snapshot.currentMood
+        val prompt = """
+            Companion: ${snapshot.companionName}, day ${snapshot.daysTogether}
+            Context: phase=${snapshot.timePhase.name}, weather=${snapshot.weatherLabel}, moonIllum=${"%.2f".format(snapshot.lunarIllumination)}, absenceMin=${snapshot.absenceMinutes}, charging=${snapshot.isCharging}, lampActive=${snapshot.lampActive}
+            Trigger: ${snapshot.reason}
+            CurrentMood: cling=${"%.2f".format(m.clinginess)}, play=${"%.2f".format(m.playfulness)}, absorb=${"%.2f".format(m.absorption)}, serene=${"%.2f".format(m.serenity)}, reserve=${"%.2f".format(m.reserve)}, posture=${m.posture.name}
+            ActiveQuirks: $activeQuirksText
+            RecentEpisodicTraces: $tracesText
+            Return JSON behavioral directive only.
+        """.trimIndent()
+
+        val jsonString = runWithFallback(
+            primary = subconsciousPrimaryModel,
+            fallback = subconsciousFallbackModel
+        ) { model ->
+            val buffer = StringBuilder()
+            model.generateContentStream(prompt).collect { chunk ->
+                buffer.append(chunk.text.orEmpty())
+            }
+            buffer.toString()
+        }
+
+        if (jsonString.isBlank()) {
+            throw IllegalStateException("Subconscious directive response was empty.")
+        }
+
+        val json = JSONObject(jsonString)
+        val rawQuirk = json.optString("quirkSeedHint", "NONE")
+        return SubconsciousDirective(
+            clinginessDelta = json.optDouble("clinginessDelta", 0.0).toFloat().coerceIn(-0.25f, 0.25f),
+            playfulnessDelta = json.optDouble("playfulnessDelta", 0.0).toFloat().coerceIn(-0.25f, 0.25f),
+            absorptionDelta = json.optDouble("absorptionDelta", 0.0).toFloat().coerceIn(-0.25f, 0.25f),
+            serenityDelta = json.optDouble("serenityDelta", 0.0).toFloat().coerceIn(-0.25f, 0.25f),
+            reserveDelta = json.optDouble("reserveDelta", 0.0).toFloat().coerceIn(-0.25f, 0.25f),
+            socialPosture = SocialPosture.fromRaw(json.optString("socialPosture", m.posture.name)),
+            suggestedBid = InitiativeBidKind.fromRaw(json.optString("suggestedBid", InitiativeBidKind.NONE.name)),
+            memoryEchoCue = MemoryEchoCue.fromRaw(json.optString("memoryEchoCue", MemoryEchoCue.NONE.name)),
+            quirkSeedHint = if (rawQuirk.equals("NONE", ignoreCase = true)) null else QuirkKind.fromRaw(rawQuirk),
+            knockHesitationScale = json.optDouble("knockHesitationScale", 1.0).toFloat().coerceIn(0.65f, 1.45f)
+        )
     }
 
     suspend fun generateThought(snapshot: MindContextSnapshot): LumiThought {

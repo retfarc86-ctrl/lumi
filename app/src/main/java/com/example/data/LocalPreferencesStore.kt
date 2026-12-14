@@ -9,6 +9,8 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.sensory.LiveWeatherCondition
+import com.example.sensory.LiveWeatherSnapshot
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -43,7 +45,9 @@ data class AmbientSnapshot(
     val dyedBodyCoreArgb: Int? = null,
     val dyedBodyEdgeArgb: Int? = null,
     val dyedHaloGlowArgb: Int? = null,
-    val dyedCheekBlushArgb: Int? = null
+    val dyedCheekBlushArgb: Int? = null,
+    val socialPosture: SocialPosture = SocialPosture.OPEN_WARM,
+    val activeQuirks: List<QuirkKind> = emptyList()
 )
 
 class LocalPreferencesStore(context: Context) {
@@ -68,8 +72,39 @@ class LocalPreferencesStore(context: Context) {
         prefs[KEY_PEEK_ALLOWED_PACKAGES] ?: emptySet()
     }
 
+    val realWeatherEnabled: Flow<Boolean> = appContext.lumiSensoryDataStore.data.map { prefs ->
+        prefs[KEY_REAL_WEATHER_ENABLED] ?: false
+    }
+
+    val favoriteNook: Flow<FavoriteNookProfile> = appContext.lumiSensoryDataStore.data.map { prefs ->
+        FavoriteNookProfile(
+            normX = prefs[KEY_NOOK_NORM_X] ?: 0.48f,
+            normY = prefs[KEY_NOOK_NORM_Y] ?: 0.48f,
+            sampleCount = prefs[KEY_NOOK_SAMPLE_COUNT] ?: 0,
+            headPatAffinity = prefs[KEY_NOOK_HEAD_PAT_AFFINITY] ?: 0.34f,
+            hugAffinity = prefs[KEY_NOOK_HUG_AFFINITY] ?: 0.33f,
+            trailAffinity = prefs[KEY_NOOK_TRAIL_AFFINITY] ?: 0.33f
+        ).clamped()
+    }
+
     val lastCelebratedStage: Flow<Int> = appContext.lumiSensoryDataStore.data.map { prefs ->
         prefs[KEY_LAST_CELEBRATED_STAGE] ?: GrowthStage.SPROUT.stageNumber
+    }
+
+    val innerLife: Flow<PersistedInnerLife> = appContext.lumiSensoryDataStore.data.map { prefs ->
+        PersistedInnerLife.fromJsonString(prefs[KEY_INNER_LIFE_JSON])
+    }
+
+    suspend fun readInnerLife(): PersistedInnerLife {
+        val prefs = appContext.lumiSensoryDataStore.data.first()
+        return PersistedInnerLife.fromJsonString(prefs[KEY_INNER_LIFE_JSON])
+    }
+
+    suspend fun saveInnerLife(state: PersistedInnerLife) {
+        val encoded = state.toJsonString()
+        appContext.lumiSensoryDataStore.edit { prefs ->
+            prefs[KEY_INNER_LIFE_JSON] = encoded
+        }
     }
 
     val weatherPreference: Flow<WeatherAmbiencePreference> = appContext.lumiSensoryDataStore.data.map { prefs ->
@@ -229,6 +264,50 @@ class LocalPreferencesStore(context: Context) {
         PeekPreferencesCache.writeAllowedPackages(appContext, packages)
     }
 
+    suspend fun setRealWeatherEnabled(enabled: Boolean) {
+        appContext.lumiSensoryDataStore.edit { prefs ->
+            prefs[KEY_REAL_WEATHER_ENABLED] = enabled
+        }
+        RealWeatherCache.writeEnabled(appContext, enabled)
+    }
+
+    suspend fun recordFavoriteNookSample(
+        normX: Float,
+        normY: Float,
+        kind: TactileHabitKind
+    ) {
+        val safeX = normX.coerceIn(FavoriteNookProfile.SAFE_MIN_X, FavoriteNookProfile.SAFE_MAX_X)
+        val safeY = normY.coerceIn(FavoriteNookProfile.SAFE_MIN_Y, FavoriteNookProfile.SAFE_MAX_Y)
+        appContext.lumiSensoryDataStore.edit { prefs ->
+            val count = (prefs[KEY_NOOK_SAMPLE_COUNT] ?: 0).coerceAtMost(5000)
+            val alpha = if (count < 4) 0.32f else 0.14f
+            val curX = prefs[KEY_NOOK_NORM_X] ?: safeX
+            val curY = prefs[KEY_NOOK_NORM_Y] ?: safeY
+            val nextX = (curX * (1f - alpha) + safeX * alpha)
+                .coerceIn(FavoriteNookProfile.SAFE_MIN_X, FavoriteNookProfile.SAFE_MAX_X)
+            val nextY = (curY * (1f - alpha) + safeY * alpha)
+                .coerceIn(FavoriteNookProfile.SAFE_MIN_Y, FavoriteNookProfile.SAFE_MAX_Y)
+
+            prefs[KEY_NOOK_NORM_X] = nextX
+            prefs[KEY_NOOK_NORM_Y] = nextY
+            prefs[KEY_NOOK_SAMPLE_COUNT] = count + 1
+
+            if (kind != TactileHabitKind.CALM_STAY) {
+                val prefAlpha = 0.16f
+                val p0 = prefs[KEY_NOOK_HEAD_PAT_AFFINITY] ?: 0.34f
+                val h0 = prefs[KEY_NOOK_HUG_AFFINITY] ?: 0.33f
+                val t0 = prefs[KEY_NOOK_TRAIL_AFFINITY] ?: 0.33f
+                val p1 = p0 * (1f - prefAlpha) + if (kind == TactileHabitKind.HEAD_PAT) prefAlpha else 0f
+                val h1 = h0 * (1f - prefAlpha) + if (kind == TactileHabitKind.HUG) prefAlpha else 0f
+                val t1 = t0 * (1f - prefAlpha) + if (kind == TactileHabitKind.TRAIL) prefAlpha else 0f
+                val sum = (p1 + h1 + t1).coerceAtLeast(0.001f)
+                prefs[KEY_NOOK_HEAD_PAT_AFFINITY] = p1 / sum
+                prefs[KEY_NOOK_HUG_AFFINITY] = h1 / sum
+                prefs[KEY_NOOK_TRAIL_AFFINITY] = t1 / sum
+            }
+        }
+    }
+
     suspend fun setLastCelebratedStage(stageNumber: Int) {
         appContext.lumiSensoryDataStore.edit { prefs ->
             prefs[KEY_LAST_CELEBRATED_STAGE] = stageNumber
@@ -304,6 +383,18 @@ class LocalPreferencesStore(context: Context) {
         // Out-of-app peek preferences (notification shade ON by default, allowed apps empty by default)
         private val KEY_PEEK_NOTIFICATION_ENABLED = booleanPreferencesKey("peek_notification_enabled")
         private val KEY_PEEK_ALLOWED_PACKAGES = stringSetPreferencesKey("peek_allowed_packages")
+
+        // Real-world weather sync (default OFF, opt-in) & favorite nook tactile habit learning
+        private val KEY_REAL_WEATHER_ENABLED = booleanPreferencesKey("real_weather_enabled")
+        private val KEY_NOOK_NORM_X = floatPreferencesKey("nook_norm_x")
+        private val KEY_NOOK_NORM_Y = floatPreferencesKey("nook_norm_y")
+        private val KEY_NOOK_SAMPLE_COUNT = intPreferencesKey("nook_sample_count")
+        private val KEY_NOOK_HEAD_PAT_AFFINITY = floatPreferencesKey("nook_head_pat_affinity")
+        private val KEY_NOOK_HUG_AFFINITY = floatPreferencesKey("nook_hug_affinity")
+        private val KEY_NOOK_TRAIL_AFFINITY = floatPreferencesKey("nook_trail_affinity")
+
+        // Step 6: Inner mood inertia, rolling episodic traces, and emergent quirks
+        private val KEY_INNER_LIFE_JSON = stringPreferencesKey("inner_life_json_v1")
     }
 }
 
@@ -326,6 +417,8 @@ object AmbientSnapshotCache {
     private const val KEY_DYED_EDGE_ARGB = "dyed_edge_argb"
     private const val KEY_DYED_HALO_ARGB = "dyed_halo_argb"
     private const val KEY_DYED_CHEEK_ARGB = "dyed_cheek_argb"
+    private const val KEY_SOCIAL_POSTURE = "social_posture"
+    private const val KEY_ACTIVE_QUIRKS = "active_quirks"
 
     fun writeLastExitMillis(context: Context, epochMillis: Long = System.currentTimeMillis()) {
         context.applicationContext
@@ -368,6 +461,8 @@ object AmbientSnapshotCache {
             editor.remove(KEY_DYED_HALO_ARGB)
             editor.remove(KEY_DYED_CHEEK_ARGB)
         }
+        editor.putString(KEY_SOCIAL_POSTURE, snapshot.socialPosture.name)
+        editor.putString(KEY_ACTIVE_QUIRKS, snapshot.activeQuirks.joinToString(",") { it.name })
         editor.apply()
     }
 
@@ -395,6 +490,15 @@ object AmbientSnapshotCache {
             prefs.contains(KEY_DYED_EDGE_ARGB) &&
             prefs.contains(KEY_DYED_HALO_ARGB) &&
             prefs.contains(KEY_DYED_CHEEK_ARGB)
+        val posture = SocialPosture.fromRaw(
+            prefs.getString(KEY_SOCIAL_POSTURE, SocialPosture.OPEN_WARM.name).orEmpty()
+        )
+        val quirksRaw = prefs.getString(KEY_ACTIVE_QUIRKS, "").orEmpty()
+        val activeQuirks = quirksRaw
+            .split(",")
+            .mapNotNull { token -> QuirkKind.fromRaw(token.trim()) }
+            .distinct()
+            .take(EmergentQuirkProfile.MAX_ACTIVE_QUIRKS)
         return AmbientSnapshot(
             name = name,
             auraColor = aura,
@@ -407,7 +511,9 @@ object AmbientSnapshotCache {
             dyedBodyCoreArgb = if (hasDyed) prefs.getInt(KEY_DYED_CORE_ARGB, 0) else null,
             dyedBodyEdgeArgb = if (hasDyed) prefs.getInt(KEY_DYED_EDGE_ARGB, 0) else null,
             dyedHaloGlowArgb = if (hasDyed) prefs.getInt(KEY_DYED_HALO_ARGB, 0) else null,
-            dyedCheekBlushArgb = if (hasDyed) prefs.getInt(KEY_DYED_CHEEK_ARGB, 0) else null
+            dyedCheekBlushArgb = if (hasDyed) prefs.getInt(KEY_DYED_CHEEK_ARGB, 0) else null,
+            socialPosture = posture,
+            activeQuirks = activeQuirks
         )
     }
 }
@@ -520,4 +626,72 @@ object PeekPreferencesCache {
             .apply()
     }
 }
+
+/**
+ * Synchronous lightweight cache for real-world weather sync shared between the main app
+ * and LumiLiveWallpaperService, enforcing a strict 3.5-hour hard expiry TTL.
+ */
+object RealWeatherCache {
+    private const val PREFS_NAME = "lumi_real_weather_cache"
+    private const val KEY_ENABLED = "real_weather_enabled"
+    private const val KEY_CONDITION = "condition"
+    private const val KEY_TEMP_C = "temp_c"
+    private const val KEY_HUMIDITY = "humidity"
+    private const val KEY_IS_DAY = "is_day"
+    private const val KEY_FETCHED_AT = "fetched_at_millis"
+
+    fun isEnabled(context: Context): Boolean =
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_ENABLED, false)
+
+    fun writeEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_ENABLED, enabled)
+            .apply()
+    }
+
+    fun writeSnapshot(context: Context, snapshot: LiveWeatherSnapshot) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_CONDITION, snapshot.condition.name)
+            .putFloat(KEY_TEMP_C, snapshot.temperatureC)
+            .putInt(KEY_HUMIDITY, snapshot.humidityPercent)
+            .putBoolean(KEY_IS_DAY, snapshot.isDay)
+            .putLong(KEY_FETCHED_AT, snapshot.fetchedAtMillis)
+            .apply()
+    }
+
+    fun readRawSnapshot(context: Context): LiveWeatherSnapshot? {
+        val prefs = context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val fetchedAt = prefs.getLong(KEY_FETCHED_AT, 0L)
+        if (fetchedAt <= 0L) return null
+        val conditionRaw = prefs.getString(KEY_CONDITION, null) ?: return null
+        return LiveWeatherSnapshot(
+            condition = LiveWeatherCondition.fromRaw(conditionRaw),
+            temperatureC = prefs.getFloat(KEY_TEMP_C, 18f),
+            humidityPercent = prefs.getInt(KEY_HUMIDITY, 55),
+            isDay = prefs.getBoolean(KEY_IS_DAY, true),
+            fetchedAtMillis = fetchedAt
+        )
+    }
+
+    /**
+     * Returns the cached real-world weather ONLY if real-weather sync is enabled
+     * and the cached snapshot is strictly within the 3.5-hour freshness window.
+     */
+    fun readFreshSnapshot(
+        context: Context,
+        nowMs: Long = System.currentTimeMillis()
+    ): LiveWeatherSnapshot? {
+        if (!isEnabled(context)) return null
+        val raw = readRawSnapshot(context) ?: return null
+        return if (raw.isFresh(nowMs)) raw else null
+    }
+}
+
 
