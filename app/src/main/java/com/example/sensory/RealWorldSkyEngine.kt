@@ -244,15 +244,16 @@ object RealWorldWeatherFetcher {
         )
         var conn: HttpURLConnection? = null
         return runCatching {
-            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            val connection = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = NETWORK_TIMEOUT_MS
                 readTimeout = NETWORK_TIMEOUT_MS
                 setRequestProperty("Accept", "application/json")
             }
-            val code = conn!!.responseCode
+            conn = connection
+            val code = connection.responseCode
             if (code !in 200..299) return@runCatching null
-            val body = conn!!.inputStream.bufferedReader().use { it.readText() }
+            val body = connection.inputStream.bufferedReader().use { it.readText() }
             val root = JSONObject(body)
             val current = root.optJSONObject("current") ?: return@runCatching null
             val weatherCode = current.optInt("weather_code", 0)

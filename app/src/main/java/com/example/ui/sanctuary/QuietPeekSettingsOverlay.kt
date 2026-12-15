@@ -133,7 +133,7 @@ fun QuietPeekSettingsOverlay(
             for (info in resolved) {
                 val pkg = info.activityInfo?.packageName ?: continue
                 if (pkg == context.packageName || !seen.add(pkg)) continue
-                val label = runCatching { info.loadLabel(pm)?.toString() }.getOrNull()
+                val label = runCatching { info.loadLabel(pm).toString() }.getOrNull()
                     ?.takeIf { it.isNotBlank() }
                     ?: pkg
                 list.add(SelectablePeekApp(packageName = pkg, label = label))

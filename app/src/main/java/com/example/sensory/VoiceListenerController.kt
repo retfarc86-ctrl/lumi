@@ -149,7 +149,9 @@ class VoiceListenerController(
             }
 
             override fun onResults(results: Bundle?) {
+                val wasManual = manuallyStopped
                 manuallyStopped = false
+                if (wasManual) return
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 val spoken = matches?.firstOrNull()?.trim().orEmpty()
                 val fallback = _state.value.partialText.trim()

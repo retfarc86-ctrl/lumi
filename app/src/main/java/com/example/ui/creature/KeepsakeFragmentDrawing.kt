@@ -189,6 +189,7 @@ fun DrawScope.drawKeepsakeFragment(
     glowBoost: Float = 0f,
     restingOnFloor: Boolean = false
 ) {
+    if (baseRadius <= 0.5f) return
     val spec = buildKeepsakeVisualSpec(seed)
     val palette = paletteForKeepsake(kind, collectedMillis, spec.hueShift)
     val breath = 0.5f + 0.5f * sin(timeSec * 1.65f + spec.phaseOffset)

@@ -20,6 +20,7 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityWindowInfo
+import androidx.core.content.ContextCompat
 import com.example.data.AmbientSnapshotCache
 import com.example.data.PeekPreferencesCache
 import java.lang.ref.WeakReference
@@ -59,7 +60,12 @@ class LumiPeekAccessibilityService : AccessibilityService() {
         activeInstance = WeakReference(this)
         if (!screenOffReceiverRegistered) {
             runCatching {
-                registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
+                ContextCompat.registerReceiver(
+                    this,
+                    screenOffReceiver,
+                    IntentFilter(Intent.ACTION_SCREEN_OFF),
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
                 screenOffReceiverRegistered = true
             }
         }

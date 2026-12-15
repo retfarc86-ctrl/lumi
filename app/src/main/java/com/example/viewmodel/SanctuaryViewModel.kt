@@ -69,6 +69,7 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import java.util.Calendar
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
@@ -82,7 +83,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -122,11 +125,13 @@ class SanctuaryViewModel(
     private var weatherFetchJob: Job? = null
     private var lastNookRecordMillis: Long = 0L
     private var subconsciousJob: Job? = null
+    private var innerLifePersistJob: Job? = null
     private var interactionEpoch: Long = 0L
     private var subconsciousCallsThisSession: Int = 0
     private var lastSubconsciousCallMillis: Long = 0L
     private var hasRunStartupSubconsciousCheck: Boolean = false
     private var lastAmbientQuirkSignalMillis: MutableMap<QuirkKind, Long> = mutableMapOf()
+    private val companionRetryTrigger = MutableStateFlow(0)
 
     private val _activeMode = MutableStateFlow(SanctuaryMode.HOME)
     val activeMode: StateFlow<SanctuaryMode> = _activeMode.asStateFlow()
@@ -276,41 +281,46 @@ class SanctuaryViewModel(
         initialValue = null
     )
 
-    val companionState: StateFlow<UiState<CompanionProfile>> = repository.observeCompanion(currentUserId)
-        .map<CompanionProfile?, UiState<CompanionProfile>> { profile ->
-            if (profile == null) {
-                triggerInitialSetupIfNeeded()
-                UiState.Loading
-            } else {
-                syncAmbientSnapshot(profile)
-                checkGrowthStageEvolution(profile)
-                if (!hasTriggeredInitialThought) {
-                    hasTriggeredInitialThought = true
-                    val now = System.currentTimeMillis()
-                    val lastMs = profile.lastInteractionAt?.toDate()?.time ?: now
-                    val profileAwayMinutes = ((now - lastMs).coerceAtLeast(0L)) / 60_000L
-                    val effectiveAway = maxOf(_startupAbsenceMinutes.value, profileAwayMinutes)
-                    _startupAbsenceMinutes.value = effectiveAway
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val companionState: StateFlow<UiState<CompanionProfile>> = companionRetryTrigger
+        .flatMapLatest {
+            repository.observeCompanion(currentUserId)
+                .map<CompanionProfile?, UiState<CompanionProfile>> { profile ->
+                    if (profile == null) {
+                        triggerInitialSetupIfNeeded()
+                        UiState.Loading
+                    } else {
+                        syncAmbientSnapshot(profile)
+                        checkGrowthStageEvolution(profile)
+                        if (!hasTriggeredInitialThought) {
+                            hasTriggeredInitialThought = true
+                            val now = System.currentTimeMillis()
+                            val lastMs = profile.lastInteractionAt?.toDate()?.time ?: now
+                            val profileAwayMinutes = ((now - lastMs).coerceAtLeast(0L)) / 60_000L
+                            val effectiveAway = maxOf(_startupAbsenceMinutes.value, profileAwayMinutes)
+                            _startupAbsenceMinutes.value = effectiveAway
+                        }
+                        if (!hasEvaluatedSessionDrop) {
+                            hasEvaluatedSessionDrop = true
+                            evaluateKeepsakeDropIfEligible()
+                        }
+                        if (!hasEvaluatedSessionCharm) {
+                            hasEvaluatedSessionCharm = true
+                            evaluateAutonomousCharmMood(profile)
+                        }
+                        UiState.Success(profile)
+                    }
                 }
-                if (!hasEvaluatedSessionDrop) {
-                    hasEvaluatedSessionDrop = true
-                    evaluateKeepsakeDropIfEligible()
+                .onStart { emit(UiState.Loading) }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val rootError = firestoreError ?: error
+                    Log.w(TAG, "Error observing companion", rootError)
+                    emit(UiState.Error(rootError.message ?: "データの読み込みに失敗しました"))
                 }
-                if (!hasEvaluatedSessionCharm) {
-                    hasEvaluatedSessionCharm = true
-                    evaluateAutonomousCharmMood(profile)
-                }
-                UiState.Success(profile)
-            }
-        }
-        .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            val rootError = firestoreError ?: error
-            Log.w(TAG, "Error observing companion", rootError)
-            emit(UiState.Error(rootError.message ?: "データの読み込みに失敗しました"))
         }
         .stateIn(
             scope = viewModelScope,
@@ -344,16 +354,21 @@ class SanctuaryViewModel(
         initialValue = LivingHabitProfile()
     )
 
-    val keepsakesState: StateFlow<UiState<List<KeepsakeEntry>>> = repository.observeKeepsakes(currentUserId)
-        .map<List<KeepsakeEntry>, UiState<List<KeepsakeEntry>>> { UiState.Success(it) }
-        .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            val rootError = firestoreError ?: error
-            Log.w(TAG, "Error observing keepsakes", rootError)
-            emit(UiState.Error(rootError.message ?: "落とし物の読み込みに失敗しました"))
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val keepsakesState: StateFlow<UiState<List<KeepsakeEntry>>> = companionRetryTrigger
+        .flatMapLatest {
+            repository.observeKeepsakes(currentUserId)
+                .map<List<KeepsakeEntry>, UiState<List<KeepsakeEntry>>> { UiState.Success(it) }
+                .onStart { emit(UiState.Loading) }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val rootError = firestoreError ?: error
+                    Log.w(TAG, "Error observing keepsakes", rootError)
+                    emit(UiState.Error(rootError.message ?: "落とし物の読み込みに失敗しました"))
+                }
         }
         .stateIn(
             scope = viewModelScope,
@@ -361,16 +376,21 @@ class SanctuaryViewModel(
             initialValue = UiState.Loading
         )
 
-    val memoriesState: StateFlow<UiState<List<MemoryEntry>>> = repository.observeMemories(currentUserId)
-        .map<List<MemoryEntry>, UiState<List<MemoryEntry>>> { UiState.Success(it) }
-        .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            val rootError = firestoreError ?: error
-            Log.w(TAG, "Error observing memories", rootError)
-            emit(UiState.Error(rootError.message ?: "思い出の読み込みに失敗しました"))
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val memoriesState: StateFlow<UiState<List<MemoryEntry>>> = companionRetryTrigger
+        .flatMapLatest {
+            repository.observeMemories(currentUserId)
+                .map<List<MemoryEntry>, UiState<List<MemoryEntry>>> { UiState.Success(it) }
+                .onStart { emit(UiState.Loading) }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val rootError = firestoreError ?: error
+                    Log.w(TAG, "Error observing memories", rootError)
+                    emit(UiState.Error(rootError.message ?: "思い出の読み込みに失敗しました"))
+                }
         }
         .stateIn(
             scope = viewModelScope,
@@ -491,6 +511,7 @@ class SanctuaryViewModel(
 
     fun retryInitialSetup() {
         hasEnsuredProfile = false
+        companionRetryTrigger.value += 1
         triggerInitialSetupIfNeeded()
     }
 
@@ -1346,7 +1367,8 @@ class SanctuaryViewModel(
                 if (showVoiceWhisper || thought.gestureCue != null) {
                     val chosenGesture = thought.gestureCue ?: fallbackGestureForEmotion(thought.voiceEmotion)
                     val delayMs = (thought.hesitationSeconds * 1000L).toLong().coerceIn(0L, 900L)
-                    viewModelScope.launch {
+                    voiceBannerFadeJob?.cancel()
+                    voiceBannerFadeJob = viewModelScope.launch {
                         if (delayMs > 0L) delay(delayMs)
                         _activeVoiceEmotion.value = if (showVoiceWhisper) thought.voiceEmotion else null
                         _gestureEvent.value = GestureTriggerEvent(
@@ -2120,14 +2142,15 @@ class SanctuaryViewModel(
     }
 
     private fun persistInnerLifeSnapshot() {
-        val cur = _innerLifeState.value
-        val persisted = PersistedInnerLife(
-            mood = cur.mood,
-            recentTraces = cur.recentTraces,
-            quirks = cur.quirks,
-            lastAiInferenceMillis = cur.lastAiInferenceMillis
-        )
-        viewModelScope.launch {
+        innerLifePersistJob?.cancel()
+        innerLifePersistJob = viewModelScope.launch {
+            val cur = _innerLifeState.value
+            val persisted = PersistedInnerLife(
+                mood = cur.mood,
+                recentTraces = cur.recentTraces,
+                quirks = cur.quirks,
+                lastAiInferenceMillis = cur.lastAiInferenceMillis
+            )
             localPrefs.saveInnerLife(persisted)
         }
         (companionState.value as? UiState.Success)?.data?.let { profile ->

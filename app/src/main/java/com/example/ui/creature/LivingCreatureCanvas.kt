@@ -829,7 +829,7 @@ fun LivingCreatureCanvas(
                     if (holdCharge.elapsedSec >= HOLD_CHARGE_DURATION_SEC) {
                         holdCharge.latched = true
                         triggerHaptic(HapticCue.PURR_TICK)
-                        latestSensory?.playSound(SoundCue.CURIOUS_NOTE)
+                        latestSensory?.playSound(SoundCue.DEW_SETTLE)
                     }
                 }
 
@@ -1023,7 +1023,7 @@ fun LivingCreatureCanvas(
                     triggerHaptic(HapticCue.PURR_TICK)
                 }
                 if (innerEffect?.emitBubbleChime == true) {
-                    latestSensory?.playSound(SoundCue.CURIOUS_NOTE)
+                    latestSensory?.playSound(SoundCue.BUBBLE_FLOAT)
                 }
                 if (innerEffect?.forceDoubleBlink == true && !latestIsNapping) {
                     blinkTimer = minOf(blinkTimer, 0.04f)
@@ -1093,7 +1093,7 @@ fun LivingCreatureCanvas(
                     eatingTimer = 1.8f
                     triggerHaptic(HapticCue.TREAT_CRUNCH, HapticFeedbackType.LongPress)
                     latestSensory?.playSound(
-                        if (eaten == TreatItem.WARM_MILK) SoundCue.WARM_CHORD else SoundCue.HAPPY_CHIME
+                        if (eaten == TreatItem.WARM_MILK) SoundCue.TREAT_SIP else SoundCue.TREAT_NIBBLE
                     )
                     squashX = 1.24f
                     squashY = 0.80f
@@ -2054,7 +2054,7 @@ fun LivingCreatureCanvas(
                         eatingTimer = 1.8f
                         triggerHaptic(HapticCue.TREAT_CRUNCH, HapticFeedbackType.LongPress)
                         latestSensory?.playSound(
-                            if (eaten == TreatItem.WARM_MILK) SoundCue.WARM_CHORD else SoundCue.HAPPY_CHIME
+                            if (eaten == TreatItem.WARM_MILK) SoundCue.TREAT_SIP else SoundCue.TREAT_NIBBLE
                         )
 
                         when (eaten) {
@@ -2127,7 +2127,7 @@ fun LivingCreatureCanvas(
                         spawnRipple(Offset(lightBall.x, lightBall.y), radius * 1.4f, latestAura.haloGlow, 0.45f)
                         spawnSymbols(Offset(lightBall.x, lightBall.y), 8, latestAura.bodyCore, ParticleShape.SPARKLE)
                         triggerHaptic(HapticCue.POKE_BOUNCE)
-                        latestSensory?.playSound(SoundCue.HAPPY_CHIME)
+                        latestSensory?.playSound(SoundCue.SOFT_WOOD_BOUNCE)
                         latestOnPlayAction(PlayToy.LIGHT_BALL)
                     }
                 }
@@ -2155,7 +2155,7 @@ fun LivingCreatureCanvas(
                         spawnRipple(Offset(firefly.x, firefly.y), radius * 1.9f, Color(0xFFFFC95C), 0.55f)
                         spawnSymbols(Offset(firefly.x, firefly.y), 10, Color(0xFFFFC95C), ParticleShape.SPARKLE)
                         triggerHaptic(HapticCue.POKE_BOUNCE)
-                        latestSensory?.playSound(SoundCue.HAPPY_CHIME)
+                        latestSensory?.playSound(SoundCue.SOFT_WOOD_BOUNCE)
                         // Firefly darts playfully to a new spot
                         firefly.targetX = canvasSize.width * (0.18f + Random.nextFloat() * 0.64f)
                         firefly.targetY = canvasSize.height * (0.24f + Random.nextFloat() * 0.38f)
@@ -2312,7 +2312,7 @@ fun LivingCreatureCanvas(
                     val startedOnKeepsake = pendingDrop != null && pendingDropPos != null &&
                         hypot(downPos.x - pendingDropPos.x, downPos.y - pendingDropPos.y) <= maxOf(keepsakeHitRadiusPx, r * 0.45f)
 
-                    if (startedOnKeepsake && pendingDrop != null && pendingDropPos != null) {
+                    if (startedOnKeepsake) {
                         var tappedDrop = true
                         while (true) {
                             val event = awaitPointerEvent()
@@ -2345,7 +2345,11 @@ fun LivingCreatureCanvas(
                                         petHappyTimer = maxOf(petHappyTimer, 0.9f)
                                     }
                                     triggerHaptic(HapticCue.PURR_TICK)
-                                    latestSensory?.playKeepsakeTone(pendingDrop.tonePitchIndex.toInt())
+                                    latestSensory?.playKeepsakeTone(
+                                        kind = pendingDrop.kind,
+                                        pitchIndex = pendingDrop.tonePitchIndex.toInt(),
+                                        seed = pendingDrop.seed
+                                    )
                                     latestOnCollectKeepsake(pendingDrop)
                                 }
                                 break
@@ -2425,7 +2429,7 @@ fun LivingCreatureCanvas(
                                         strainVelE2 -= strainE2 * 7.8f
                                         carryingBody = false
                                         triggerHaptic(HapticCue.POKE_BOUNCE)
-                                        latestSensory?.playSound(SoundCue.WATER_DROP)
+                                        latestSensory?.playSound(SoundCue.MOCHI_BOUNCE)
                                         spawnRipple(Offset(posX, posY), r * 1.85f, latestAura.haloGlow, 0.45f)
                                         spawnSymbols(Offset(posX, posY), 5, latestAura.haloGlow, ParticleShape.SPARKLE)
                                     } else if (!movedBeyondBodySlop && !bodyHugTriggered) {
@@ -2442,7 +2446,7 @@ fun LivingCreatureCanvas(
                                             spawnSymbols(pt, 7, latestAura.cheekBlush, ParticleShape.NOTE)
                                             spawnSymbols(Offset(posX, posY - r * 0.6f), 4, latestAura.cheekBlush, ParticleShape.HEART)
                                             triggerHaptic(HapticCue.GIGGLE_BURST)
-                                            latestSensory?.playSound(SoundCue.HAPPY_CHIME)
+                                            latestSensory?.playSound(SoundCue.SOFT_GIGGLE_FLUTTER)
                                         } else {
                                             val sideDir = if (pt.x >= posX) -1f else 1f
                                             velX += sideDir * 190f
@@ -2454,7 +2458,7 @@ fun LivingCreatureCanvas(
                                             spawnRipple(Offset(posX, posY), r * 1.75f, latestAura.haloGlow, 0.45f)
                                             spawnSymbols(pt, 7, latestAura.cheekBlush, ParticleShape.HEART)
                                             triggerHaptic(HapticCue.POKE_BOUNCE)
-                                            latestSensory?.playSound(SoundCue.WATER_DROP)
+                                            latestSensory?.playSound(SoundCue.MOCHI_BOUNCE)
                                         }
                                     } else if (!previewOnly && petStrokeAccum > 140f) {
                                         latestOnPet(false)
@@ -2545,7 +2549,7 @@ fun LivingCreatureCanvas(
                                             }
                                             spawnRipple(pt, 58f, latestAura.haloGlow, 0.36f)
                                             spawnSymbols(pt, 3, latestAura.haloGlow, ParticleShape.SPARKLE)
-                                            latestSensory?.playSound(SoundCue.CURIOUS_NOTE)
+                                            latestSensory?.playSound(SoundCue.GLASS_TOUCH)
                                         }
                                     }
                                 }
@@ -2601,7 +2605,7 @@ fun LivingCreatureCanvas(
                                             triggerHaptic(HapticCue.PURR_TICK)
                                         }
                                         if (petStrokeAccum > 240f) {
-                                            latestSensory?.playSound(SoundCue.WATER_DROP)
+                                            latestSensory?.playSound(SoundCue.SOFT_PET_RUSTLE)
                                             spawnRipple(Offset(posX, posY), r * 1.95f, latestAura.cheekBlush, 0.45f)
                                             if (!previewOnly) {
                                                 latestOnPet(false)
@@ -2656,6 +2660,7 @@ fun LivingCreatureCanvas(
                                                 val totalWiped = glassState.weatherFog.wipedAmountCumulative
                                                 if (totalWiped - lastWipeNoticeMass >= 14f) {
                                                     lastWipeNoticeMass = totalWiped
+                                                    latestSensory?.playSound(SoundCue.FOG_WIPE_SIGH)
                                                     glassState.weatherFog.lastWipedNormPos?.let { peepNorm ->
                                                         habitat.triggerWipePeephole(peepNorm)
                                                     }

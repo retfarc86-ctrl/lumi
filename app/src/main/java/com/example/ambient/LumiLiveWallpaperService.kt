@@ -513,8 +513,9 @@ class LumiLiveWallpaperService : WallpaperService() {
         }
 
         private fun renderScene(canvas: Canvas, timeSec: Float) {
-            val w = canvas.width.toFloat().coerceAtLeast(1f)
-            val h = canvas.height.toFloat().coerceAtLeast(1f)
+            if (canvas.width <= 1 || canvas.height <= 1) return
+            val w = canvas.width.toFloat()
+            val h = canvas.height.toFloat()
             val minDim = min(w, h)
             val aura = snapshot.auraColor
             val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)

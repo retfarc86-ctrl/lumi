@@ -1,6 +1,8 @@
 package com.example.ui.theme
 
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Color as AndroidColor
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -241,7 +243,7 @@ fun SystemBarAppearanceSync(
 
     LaunchedEffect(view, isLightBackground, reapplyNonce) {
         runCatching {
-            val activity = view.context as? Activity ?: return@runCatching
+            val activity = view.context.findActivityOrNull() ?: return@runCatching
             if (activity.isFinishing || activity.isDestroyed) return@runCatching
             val window = activity.window ?: return@runCatching
             val componentActivity = activity as? ComponentActivity
@@ -261,6 +263,12 @@ fun SystemBarAppearanceSync(
             controller.isAppearanceLightNavigationBars = isLightBackground
         }
     }
+}
+
+tailrec fun Context?.findActivityOrNull(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivityOrNull()
+    else -> null
 }
 
 /**

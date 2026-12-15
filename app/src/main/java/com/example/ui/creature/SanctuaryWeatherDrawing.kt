@@ -573,9 +573,11 @@ class SeasonalWeatherState {
         creatureCenter: Offset,
         creatureRadius: Float,
         timeSec: Float
-    ) = with(scope) {
+    ) {
         if (weather == WeatherAmbience.CLEAR) return
-        val isDark = isNapping || timePhase == TimeOfDayPhase.NIGHT
+        if (scope.size.width <= 1f || scope.size.height <= 1f) return
+        with(scope) {
+            val isDark = isNapping || timePhase == TimeOfDayPhase.NIGHT
 
         when (weather) {
             WeatherAmbience.GENTLE_RAIN -> {
@@ -764,6 +766,7 @@ class SeasonalWeatherState {
             }
 
             WeatherAmbience.CLEAR -> Unit
+        }
         }
     }
 }

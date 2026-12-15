@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -34,7 +35,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
@@ -319,6 +322,7 @@ private fun LineArtToolButton(
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.size(28.dp)) {
+            if (size.width <= 1f || size.height <= 1f) return@Canvas
             onDrawIcon()
         }
     }
@@ -443,6 +447,7 @@ fun SilentKeepsakeShelfOverlay(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Canvas(modifier = Modifier.size(82.dp)) {
+                                if (size.width <= 1f || size.height <= 1f) return@Canvas
                                 drawKeepsakeFragment(
                                     kind = entry.resolvedKind(),
                                     seed = entry.seed,
@@ -502,7 +507,7 @@ fun QuietSettingsOverlay(
     val hairline = atmo.divider.copy(alpha = if (atmo.isDark) 0.24f else 0.28f)
 
     var editingName by remember { mutableStateOf(false) }
-    var draftName by remember(companionName) { mutableStateOf(companionName) }
+    var draftName by remember { mutableStateOf(companionName) }
 
     Box(
         modifier = modifier
@@ -515,22 +520,16 @@ fun QuietSettingsOverlay(
             )
             .statusBarsPadding()
             .navigationBarsPadding()
+            .imePadding()
             .padding(horizontal = 24.dp, vertical = 18.dp)
     ) {
-        MinimalCloseButton(
-            contentDescription = closeCd,
-            lineColor = lineColor,
-            testTag = "quiet_settings_close",
-            onClick = onClose,
-            modifier = Modifier.align(Alignment.TopEnd)
-        )
-
         Column(
             modifier = Modifier
                 .align(Alignment.Center)
                 .fillMaxWidth()
                 .widthIn(max = 420.dp)
-                .padding(horizontal = 14.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(top = 52.dp, bottom = 24.dp, start = 14.dp, end = 14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             // 1. Sound
@@ -779,6 +778,14 @@ fun QuietSettingsOverlay(
                 )
             }
         }
+
+        MinimalCloseButton(
+            contentDescription = closeCd,
+            lineColor = lineColor,
+            testTag = "quiet_settings_close",
+            onClick = onClose,
+            modifier = Modifier.align(Alignment.TopEnd)
+        )
     }
 }
 

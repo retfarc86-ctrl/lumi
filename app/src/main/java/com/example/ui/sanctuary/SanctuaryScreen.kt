@@ -1,7 +1,6 @@
 package com.example.ui.sanctuary
 
 import android.Manifest
-import android.app.Activity
 import android.app.WallpaperManager
 import android.content.ComponentName
 import android.content.Context
@@ -76,6 +75,7 @@ import com.example.ui.creature.CircadianSkyBackdrop
 import com.example.ui.creature.LivingCreatureCanvas
 import com.example.ui.theme.LocalSanctuaryAtmosphere
 import com.example.ui.theme.ProvideSanctuaryAtmosphere
+import com.example.ui.theme.findActivityOrNull
 import com.example.viewmodel.SanctuaryViewModel
 import com.google.firebase.firestore.FirebaseFirestore
 import java.util.Calendar
@@ -265,9 +265,10 @@ fun SanctuaryScreen(
         }
     }
 
-    LaunchedEffect(soundEnabled, hapticsEnabled) {
+    LaunchedEffect(soundEnabled, hapticsEnabled, resolvedPhase, lampActive) {
         sensoryEngine.soundEnabled = soundEnabled
         sensoryEngine.hapticsEnabled = hapticsEnabled
+        sensoryEngine.quietEnvironment = (resolvedPhase == TimeOfDayPhase.NIGHT || lampActive)
     }
 
     LaunchedEffect(deviceState.isCharging, deviceState.batteryPercent) {
@@ -279,7 +280,7 @@ fun SanctuaryScreen(
 
     // Keep screen softly awake while the quiet lamp is lit
     DisposableEffect(context, lampActive) {
-        val window = (context as? Activity)?.window
+        val window = context.findActivityOrNull()?.window
         if (lampActive) {
             window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
@@ -473,7 +474,7 @@ fun SanctuaryScreen(
                             isListeningVoice = voiceListenState.isListening,
                             onToggleLamp = {
                                 sensoryEngine.playHaptic(HapticCue.PURR_TICK)
-                                sensoryEngine.playSound(if (lampActive) SoundCue.WATER_DROP else SoundCue.WARM_CHORD)
+                                sensoryEngine.playSound(if (lampActive) SoundCue.LAMP_EXTINGUISH else SoundCue.LAMP_IGNITE)
                                 viewModel.toggleLamp()
                             },
                             onToggleVoiceListen = onToggleVoiceListen,
@@ -495,7 +496,11 @@ fun SanctuaryScreen(
                             localTimestamps = localKeepsakeTimestamps,
                             onTapKeepsake = { entry ->
                                 sensoryEngine.playHaptic(HapticCue.PURR_TICK)
-                                sensoryEngine.playKeepsakeTone(entry.tonePitchIndex.toInt())
+                                sensoryEngine.playKeepsakeTone(
+                                    kind = entry.resolvedKind(),
+                                    pitchIndex = entry.tonePitchIndex.toInt(),
+                                    seed = entry.seed
+                                )
                             },
                             onClose = { viewModel.closeSheet() }
                         )

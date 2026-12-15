@@ -65,6 +65,7 @@ class LumiCanvasRenderer {
         mannerAlphaScale: Float = 1f,
         charmScale: Float = 1f
     ) {
+        if (radius <= 0.5f) return
         val aura = snapshot.auraColor
         val stage = snapshot.growthStage
         val personality = snapshot.personality
