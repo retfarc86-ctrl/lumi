@@ -3,25 +3,25 @@ package com.example.sensory
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
-import android.media.AudioFormat
 import android.media.AudioManager
-import android.media.AudioTrack
+import android.media.SoundPool
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Log
+import com.example.R
 import com.example.data.KeepsakeKind
 import com.example.data.LumiGesture
 import com.example.data.VoiceEmotion
-import java.util.concurrent.atomic.AtomicLong
+import java.util.EnumMap
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
 import kotlin.random.Random
 
 enum class HapticCue {
@@ -47,21 +47,23 @@ enum class HapticCue {
 }
 
 enum class SoundCue {
-    // Physical Foley
+    // Active Physical / Tactile Moments
     GLASS_KNOCK,
+    WATER_DROP,
+    TREAT_SIP,
+    TREAT_NIBBLE,
+    BUBBLE_POP,
+    SOFT_WOOD_BOUNCE,
+
+    // Subtracted Routine Physical Touches (intentionally silent — haptics only)
     GLASS_TOUCH,
     MOCHI_BOUNCE,
     SOFT_PET_RUSTLE,
     FOG_WIPE_SIGH,
     SOFT_GIGGLE_FLUTTER,
     DEW_SETTLE,
-    WATER_DROP,
-    TREAT_SIP,
-    TREAT_NIBBLE,
     DIZZY_SWIRL,
     BUBBLE_FLOAT,
-    BUBBLE_POP,
-    SOFT_WOOD_BOUNCE,
 
     // Emotional, Lamp, Voice & Companion Resonances
     LAMP_IGNITE,
@@ -85,19 +87,35 @@ enum class SoundCue {
     VOICE_CHEER_CHIME
 }
 
+internal enum class AcousticAsset(val resId: Int) {
+    TAP_SOFT(R.raw.lumi_tap_soft),
+    TAP_BRIGHT(R.raw.lumi_tap_bright),
+    WATER_DROP(R.raw.lumi_water_drop),
+    MARIMBA_WARM_LOW(R.raw.lumi_marimba_warm_low),
+    MARIMBA_WARM_MID(R.raw.lumi_marimba_warm_mid),
+    WOOD_POP(R.raw.lumi_wood_pop)
+}
+
+internal data class AcousticNote(
+    val asset: AcousticAsset,
+    val baseGain: Float,
+    val baseRate: Float = 1.0f,
+    val delayMs: Long = 0L,
+    val jitterFraction: Float = 0.02f
+)
+
 /**
- * Generates delicate non-verbal tactile waveforms and physical modal/foley PCM soundscapes.
- * - Zero external audio assets; all synthesis runs on-device via [TerrariumAcousticSynth].
+ * Generates delicate non-verbal tactile waveforms and real acoustic SoundPool soundscapes.
+ * - Preloads 6 studio-trimmed 44.1kHz PCM WAV assets via [SoundPool] (USAGE_MEDIA, maxStreams = 4).
+ * - Applies acoustic subtraction so routine physical touches remain silent (haptics only).
+ * - Adds ±1.5–3% micro pitch jitter per strike for natural one-of-a-kind organic presence.
  * - Never requests Android AudioFocus so background music/podcasts keep playing untouched.
- * - Automatically silences speaker playback when ringer mode is SILENT/VIBRATE unless an
- *   external audio output (wired/Bluetooth/USB headphones) is connected.
- * - Automatically softens highs and loudness when [quietEnvironment] is active (night/lamp).
+ * - Respects silent/vibrate ringer mode over built-in speakers unless headphones/BT are connected.
+ * - Automatically softens volume to ~65% when [quietEnvironment] is active (night / lamp).
  */
 class SensoryFeedbackEngine(context: Context) {
     private val appContext = context.applicationContext
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val activeTrackSemaphore = Semaphore(permits = MAX_CONCURRENT_TRACKS)
-    private val variationCounter = AtomicLong(1L)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     @Volatile
     var soundEnabled: Boolean = true
@@ -109,9 +127,12 @@ class SensoryFeedbackEngine(context: Context) {
     @Volatile
     var hapticsEnabled: Boolean = true
 
-    /** Set true during nighttime or lamp mode to softly roll off highs and lower volume (~-2 dB). */
+    /** Set true during nighttime or lamp mode to softly attenuate playback to ~65%. */
     @Volatile
     var quietEnvironment: Boolean = false
+
+    @Volatile
+    private var released: Boolean = false
 
     private var lastSoundMs: Long = 0L
     private var lastPreviewMs: Long = 0L
@@ -119,21 +140,18 @@ class SensoryFeedbackEngine(context: Context) {
     private var lastFogWipeHapticMs: Long = 0L
     private var lastKeepsakeToneMs: Long = 0L
 
-    private data class FoleyCacheKey(val cue: SoundCue, val quiet: Boolean)
-    private data class KeepsakeCacheKey(
-        val kind: KeepsakeKind,
-        val pitchIndex: Int,
-        val seed: Long,
-        val quiet: Boolean
-    )
+    private val soundIds = EnumMap<AcousticAsset, Int>(AcousticAsset::class.java)
+    private val loadedSampleIds = ConcurrentHashMap<Int, Boolean>()
 
-    private val cacheLock = Any()
-    private val foleyVariantPool = HashMap<FoleyCacheKey, Array<ShortArray?>>()
-    private val lastFoleyVariantIdx = HashMap<FoleyCacheKey, Int>()
-    private val keepsakeLruCache = object : LinkedHashMap<KeepsakeCacheKey, ShortArray>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<KeepsakeCacheKey, ShortArray>?): Boolean =
-            size > MAX_KEEPSAKE_CACHE_ENTRIES
-    }
+    private val soundPool: SoundPool = SoundPool.Builder()
+        .setMaxStreams(MAX_SOUND_STREAMS)
+        .setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+        )
+        .build()
 
     private val audioManager: AudioManager? by lazy {
         appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -146,6 +164,26 @@ class SensoryFeedbackEngine(context: Context) {
         } else {
             @Suppress("DEPRECATION")
             appContext.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+    }
+
+    init {
+        soundPool.setOnLoadCompleteListener { _, sampleId, status ->
+            if (status == 0) {
+                loadedSampleIds[sampleId] = true
+            } else {
+                Log.w(TAG, "SoundPool failed to load sampleId=$sampleId status=$status")
+            }
+        }
+        for (asset in AcousticAsset.entries) {
+            runCatching {
+                val id = soundPool.load(appContext, asset.resId, 1)
+                if (id != 0) {
+                    soundIds[asset] = id
+                }
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to queue load for asset=$asset", err)
+            }
         }
     }
 
@@ -330,46 +368,43 @@ class SensoryFeedbackEngine(context: Context) {
     }
 
     fun playSound(cue: SoundCue) {
-        if (!soundEnabled || soundVolume <= MIN_AUDIBLE_VOLUME || !canPlayThroughCurrentAudioRoute()) return
+        if (released || !soundEnabled || soundVolume <= MIN_AUDIBLE_VOLUME || !canPlayThroughCurrentAudioRoute()) return
+        val recipe = resolveCueRecipe(cue)
+        if (recipe.isEmpty()) return
+
         val now = System.currentTimeMillis()
         val minGapMs = when (cue) {
-            SoundCue.BUBBLE_POP, SoundCue.GLASS_TOUCH, SoundCue.SOFT_WOOD_BOUNCE -> 75L
+            SoundCue.BUBBLE_POP, SoundCue.SOFT_WOOD_BOUNCE, SoundCue.WATER_DROP -> 75L
             SoundCue.EVOLUTION_FANFARE, SoundCue.FOCUS_COMPLETE_CHIME,
-            SoundCue.LAMP_IGNITE, SoundCue.LAMP_EXTINGUISH -> 0L
-            else -> 125L
+            SoundCue.LAMP_IGNITE, SoundCue.LAMP_EXTINGUISH, SoundCue.GLASS_KNOCK -> 0L
+            else -> 115L
         }
         if (now - lastSoundMs < minGapMs) return
         lastSoundMs = now
 
-        val isQuiet = quietEnvironment
-        scope.launch {
-            runCatching {
-                val pcm = resolveCueBuffer(cue, isQuiet)
-                playPcmBuffer(pcm)
-            }.onFailure { err ->
-                Log.w(TAG, "Failed to play sound cue=$cue", err)
-            }
-        }
+        playNotes(recipe)
     }
 
     /**
-     * Plays a single porcelain preview tone when adjusting volume or enabling sound in Settings.
+     * Plays a single clear upright-piano tap confirmation when adjusting volume or enabling sound in Settings.
      */
     fun playVolumePreview() {
-        if (!soundEnabled || soundVolume <= MIN_AUDIBLE_VOLUME || !canPlayThroughCurrentAudioRoute()) return
+        if (released || !soundEnabled || soundVolume <= MIN_AUDIBLE_VOLUME || !canPlayThroughCurrentAudioRoute()) return
         val now = System.currentTimeMillis()
-        if (now - lastPreviewMs < 90L) return
+        if (now - lastPreviewMs < 85L) return
         lastPreviewMs = now
 
-        val isQuiet = quietEnvironment
-        scope.launch {
-            runCatching {
-                val pcm = resolveCueBuffer(SoundCue.CURIOUS_NOTE, isQuiet)
-                playPcmBuffer(pcm)
-            }.onFailure { err ->
-                Log.w(TAG, "Failed to play volume preview", err)
-            }
-        }
+        playNotes(
+            listOf(
+                AcousticNote(
+                    asset = AcousticAsset.TAP_SOFT,
+                    baseGain = 0.80f,
+                    baseRate = 1.00f,
+                    delayMs = 0L,
+                    jitterFraction = 0.015f
+                )
+            )
+        )
     }
 
     /**
@@ -379,44 +414,21 @@ class SensoryFeedbackEngine(context: Context) {
     fun isMutedByRingerMode(): Boolean = !canPlayThroughCurrentAudioRoute()
 
     /**
-     * Plays a material-specific acoustic tone for a collected keepsake fragment,
-     * incorporating its [KeepsakeKind] material timbre, modal pitch, and seed individuality.
+     * Plays a real acoustic material tone for a collected keepsake fragment,
+     * applying its [KeepsakeKind] sample and ±5% deterministic seed individuality.
      */
     fun playKeepsakeTone(
         kind: KeepsakeKind,
         pitchIndex: Int,
         seed: Long = 0L
     ) {
-        if (!soundEnabled || soundVolume <= MIN_AUDIBLE_VOLUME || !canPlayThroughCurrentAudioRoute()) return
+        if (released || !soundEnabled || soundVolume <= MIN_AUDIBLE_VOLUME || !canPlayThroughCurrentAudioRoute()) return
         val now = System.currentTimeMillis()
         if (now - lastKeepsakeToneMs < 55L) return
         lastKeepsakeToneMs = now
 
-        val isQuiet = quietEnvironment
-        scope.launch {
-            runCatching {
-                val key = KeepsakeCacheKey(kind, pitchIndex, seed, isQuiet)
-                val cached = synchronized(cacheLock) { keepsakeLruCache[key] }?.takeIf { isAudiblePcm(it) }
-                val pcm = cached ?: TerrariumAcousticSynth.synthesizeKeepsake(
-                    kind = kind,
-                    pitchIndex = pitchIndex,
-                    seed = seed,
-                    options = AcousticRenderOptions(
-                        quietEnvironment = isQuiet,
-                        variationSeed = (seed * 31L) xor (pitchIndex * 131L) xor (if (isQuiet) 0x9E37L else 0x1337L)
-                    )
-                ).also { rendered ->
-                    if (isAudiblePcm(rendered)) {
-                        synchronized(cacheLock) {
-                            keepsakeLruCache[key] = rendered
-                        }
-                    }
-                }
-                playPcmBuffer(pcm)
-            }.onFailure { err ->
-                Log.w(TAG, "Failed to play keepsake tone kind=$kind", err)
-            }
-        }
+        val note = resolveKeepsakeNote(kind = kind, seed = seed, pitchIndex = pitchIndex)
+        playNotes(listOf(note))
     }
 
     /** Backwards-compatible overload when only pitchIndex is supplied. */
@@ -425,11 +437,52 @@ class SensoryFeedbackEngine(context: Context) {
     }
 
     fun release() {
+        released = true
         scope.cancel()
-        synchronized(cacheLock) {
-            foleyVariantPool.clear()
-            lastFoleyVariantIdx.clear()
-            keepsakeLruCache.clear()
+        loadedSampleIds.clear()
+        runCatching { soundPool.release() }
+    }
+
+    private fun playNotes(notes: List<AcousticNote>) {
+        if (notes.isEmpty() || released) return
+        val userVol = soundVolume
+        val isQuiet = quietEnvironment
+
+        for (note in notes) {
+            if (note.delayMs <= 0L) {
+                triggerSingleNote(note, userVol, isQuiet)
+            } else {
+                scope.launch {
+                    delay(note.delayMs)
+                    if (!released && soundEnabled && canPlayThroughCurrentAudioRoute()) {
+                        triggerSingleNote(note, soundVolume, quietEnvironment)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun triggerSingleNote(note: AcousticNote, userVolume: Float, isQuiet: Boolean) {
+        val sampleId = soundIds[note.asset] ?: return
+        if (loadedSampleIds[sampleId] != true) return
+
+        val streamVolume = computeEffectiveStreamVolume(
+            userVolume = userVolume,
+            baseGain = note.baseGain,
+            quietEnvironment = isQuiet
+        )
+        if (streamVolume <= 0.005f) return
+
+        val jitterScale = 1.0f + (Random.nextFloat() * 2.0f - 1.0f) * note.jitterFraction
+        val finalRate = (note.baseRate * jitterScale).coerceIn(MIN_SOUNDPOOL_RATE, MAX_SOUNDPOOL_RATE)
+
+        runCatching {
+            val streamId = soundPool.play(sampleId, streamVolume, streamVolume, 1, 0, finalRate)
+            if (streamId == 0) {
+                Log.w(TAG, "SoundPool.play returned 0 for asset=${note.asset}")
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "SoundPool.play failed for asset=${note.asset}", err)
         }
     }
 
@@ -466,139 +519,24 @@ class SensoryFeedbackEngine(context: Context) {
         }
     }
 
-    private fun resolveCueBuffer(cue: SoundCue, isQuiet: Boolean): ShortArray {
-        if (cue !in CACHED_FOLEY_CUES) {
-            val seed = System.nanoTime() xor (variationCounter.getAndIncrement() * 0x9E3779B97F4A7C15UL.toLong())
-            return TerrariumAcousticSynth.synthesizeCue(
-                cue = cue,
-                options = AcousticRenderOptions(quietEnvironment = isQuiet, variationSeed = seed)
-            )
-        }
-
-        val key = FoleyCacheKey(cue, isQuiet)
-        val slotIndex: Int
-        val existing: ShortArray?
-        synchronized(cacheLock) {
-            val pool = foleyVariantPool.getOrPut(key) { arrayOfNulls(FOLEY_VARIANTS_PER_CUE) }
-            val prev = lastFoleyVariantIdx[key] ?: -1
-            var pick = Random.nextInt(FOLEY_VARIANTS_PER_CUE)
-            if (pick == prev) {
-                pick = (pick + 1 + Random.nextInt(FOLEY_VARIANTS_PER_CUE - 1)) % FOLEY_VARIANTS_PER_CUE
-            }
-            lastFoleyVariantIdx[key] = pick
-            slotIndex = pick
-            existing = pool[pick]
-        }
-
-        if (existing != null && isAudiblePcm(existing)) return existing
-
-        val variantSeed = (cue.ordinal.toLong() * 1009L) + (slotIndex.toLong() * 7919L) + (if (isQuiet) 31337L else 17L)
-        val synthesized = TerrariumAcousticSynth.synthesizeCue(
-            cue = cue,
-            options = AcousticRenderOptions(quietEnvironment = isQuiet, variationSeed = variantSeed)
-        )
-        if (isAudiblePcm(synthesized)) {
-            synchronized(cacheLock) {
-                val pool = foleyVariantPool.getOrPut(key) { arrayOfNulls(FOLEY_VARIANTS_PER_CUE) }
-                pool[slotIndex] = synthesized
-            }
-        }
-        return synthesized
-    }
-
-    private fun isAudiblePcm(pcm: ShortArray): Boolean {
-        if (pcm.isEmpty()) return false
-        for (sample in pcm) {
-            if (sample >= MIN_AUDIBLE_PCM_SAMPLE || sample <= -MIN_AUDIBLE_PCM_SAMPLE) {
-                return true
-            }
-        }
-        return false
-    }
-
-    private suspend fun playPcmBuffer(pcm: ShortArray) {
-        if (!isAudiblePcm(pcm)) return
-        val userVol = soundVolume.coerceIn(0f, 1f)
-        if (userVol <= MIN_AUDIBLE_VOLUME) return
-        if (!activeTrackSemaphore.tryAcquire()) return
-
-        var track: AudioTrack? = null
-        try {
-            val rawByteSize = pcm.size * 2
-            val halMinBuf = AudioTrack.getMinBufferSize(
-                ACOUSTIC_SAMPLE_RATE,
-                AudioFormat.CHANNEL_OUT_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            )
-            val rawTargetBytes = if (halMinBuf > 0) maxOf(halMinBuf, rawByteSize) else rawByteSize
-            val alignedBufferBytes = if (rawTargetBytes % 2 == 0) rawTargetBytes else rawTargetBytes + 1
-            val playbackBuffer = if (alignedBufferBytes > rawByteSize) {
-                pcm.copyOf(alignedBufferBytes / 2)
-            } else {
-                pcm
-            }
-
-            val builtTrack = AudioTrack.Builder()
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build()
-                )
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(ACOUSTIC_SAMPLE_RATE)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                        .build()
-                )
-                .setBufferSizeInBytes(alignedBufferBytes)
-                .setTransferMode(AudioTrack.MODE_STATIC)
-                .build()
-            track = builtTrack
-
-            // In MODE_STATIC, a freshly constructed AudioTrack starts in STATE_NO_STATIC_DATA
-            // and transitions to STATE_INITIALIZED only AFTER write() loads the static PCM frames.
-            if (builtTrack.state == AudioTrack.STATE_UNINITIALIZED) {
-                Log.w(TAG, "AudioTrack creation returned STATE_UNINITIALIZED (bufBytes=$alignedBufferBytes)")
-                return
-            }
-
-            val written = builtTrack.write(playbackBuffer, 0, playbackBuffer.size)
-            if (written <= 0 || builtTrack.state != AudioTrack.STATE_INITIALIZED) {
-                Log.w(TAG, "AudioTrack static write failed (written=$written, state=${builtTrack.state})")
-                return
-            }
-
-            val perceptualGain = computePerceptualVolumeGain(userVol)
-            builtTrack.setVolume(perceptualGain)
-            builtTrack.play()
-
-            // Buffer already includes +100ms trailing silence; add +300ms margin for OS/Bluetooth latency
-            val durationMs = ((playbackBuffer.size * 1000L) / ACOUSTIC_SAMPLE_RATE) + BLUETOOTH_TAIL_MARGIN_MS
-            delay(durationMs)
-        } finally {
-            track?.let {
-                runCatching { it.stop() }
-                runCatching { it.release() }
-            }
-            activeTrackSemaphore.release()
-        }
-    }
-
     companion object {
         private const val TAG = "SensoryFeedbackEngine"
         const val DEFAULT_SOUND_VOLUME = 0.78f
+        internal const val QUIET_ENVIRONMENT_VOLUME_SCALE = 0.65f
         private const val MIN_AUDIBLE_VOLUME = 0.01f
-        private const val MIN_AUDIBLE_PCM_SAMPLE = 32
-        private const val MAX_CONCURRENT_TRACKS = 3
-        private const val FOLEY_VARIANTS_PER_CUE = 3
-        private const val MAX_KEEPSAKE_CACHE_ENTRIES = 16
-        private const val BLUETOOTH_TAIL_MARGIN_MS = 300L
+        private const val MAX_SOUND_STREAMS = 4
+        private const val MIN_SOUNDPOOL_RATE = 0.50f
+        private const val MAX_SOUNDPOOL_RATE = 2.00f
+
+        // Pure acoustic interval ratios (zero cliché pentatonic runs)
+        private const val INTERVAL_MAJOR_2ND = 1.12246f
+        private const val INTERVAL_PERFECT_4TH = 1.33484f
+        private const val INTERVAL_PERFECT_5TH = 1.49831f
+        private const val INTERVAL_DESC_WHOLE_TONE = 0.89090f
 
         /**
-         * Perceptual gain mapping for AudioTrack.setVolume (0.0f..1.0f):
-         * provides smooth precision at quiet settings while reaching full 1.0f headroom at max.
+         * Perceptual gain mapping for SoundPool volume (0.0f..1.0f):
+         * smooth precision at low settings while preserving full dynamic headroom at 100%.
          */
         internal fun computePerceptualVolumeGain(volume: Float): Float {
             val v = volume.coerceIn(0f, 1f)
@@ -606,17 +544,172 @@ class SensoryFeedbackEngine(context: Context) {
             return (v * v * 0.50f + v * 0.50f).coerceIn(0.02f, 1.0f)
         }
 
-        private val CACHED_FOLEY_CUES = setOf(
-            SoundCue.GLASS_KNOCK,
+        internal fun computeEffectiveStreamVolume(
+            userVolume: Float,
+            baseGain: Float,
+            quietEnvironment: Boolean
+        ): Float {
+            val master = computePerceptualVolumeGain(userVolume)
+            if (master <= 0f) return 0f
+            val quietScale = if (quietEnvironment) QUIET_ENVIRONMENT_VOLUME_SCALE else 1.0f
+            return (master * baseGain.coerceIn(0f, 1f) * quietScale).coerceIn(0f, 1.0f)
+        }
+
+        /**
+         * Maps each [SoundCue] to real studio SoundPool notes (or empty list for subtracted silent cues).
+         * Keeps routine physical interactions quiet while giving Keepsakes and Voice Responses slightly
+         * clearer presence for effortless listening.
+         */
+        internal fun resolveCueRecipe(cue: SoundCue): List<AcousticNote> = when (cue) {
+            // Subtracted routine interactions (intentionally silent — haptics only)
             SoundCue.GLASS_TOUCH,
             SoundCue.MOCHI_BOUNCE,
             SoundCue.SOFT_PET_RUSTLE,
             SoundCue.FOG_WIPE_SIGH,
             SoundCue.SOFT_GIGGLE_FLUTTER,
             SoundCue.DEW_SETTLE,
-            SoundCue.WATER_DROP,
-            SoundCue.BUBBLE_POP,
-            SoundCue.SOFT_WOOD_BOUNCE
-        )
+            SoundCue.DIZZY_SWIRL,
+            SoundCue.BUBBLE_FLOAT -> emptyList()
+
+            // Empty glass double knock: soft tap -> ~90ms later bright tap
+            SoundCue.GLASS_KNOCK -> listOf(
+                AcousticNote(AcousticAsset.TAP_SOFT, baseGain = 0.44f, baseRate = 1.00f, delayMs = 0L, jitterFraction = 0.02f),
+                AcousticNote(AcousticAsset.TAP_BRIGHT, baseGain = 0.58f, baseRate = 1.00f, delayMs = 90L, jitterFraction = 0.02f)
+            )
+
+            // Treat drop / bubble pop
+            SoundCue.WATER_DROP -> listOf(
+                AcousticNote(AcousticAsset.WATER_DROP, baseGain = 0.56f, baseRate = 0.98f, jitterFraction = 0.025f)
+            )
+            SoundCue.BUBBLE_POP -> listOf(
+                AcousticNote(AcousticAsset.WATER_DROP, baseGain = 0.58f, baseRate = 1.12f, jitterFraction = 0.025f)
+            )
+
+            // Treat nibble / light ball wood bounce
+            SoundCue.TREAT_NIBBLE -> listOf(
+                AcousticNote(AcousticAsset.WOOD_POP, baseGain = 0.50f, baseRate = 1.00f, jitterFraction = 0.025f)
+            )
+            SoundCue.SOFT_WOOD_BOUNCE -> listOf(
+                AcousticNote(AcousticAsset.WOOD_POP, baseGain = 0.48f, baseRate = 0.98f, jitterFraction = 0.03f)
+            )
+
+            // Subtle cues & nods
+            SoundCue.CURIOUS_NOTE -> listOf(
+                AcousticNote(AcousticAsset.TAP_SOFT, baseGain = 0.54f, baseRate = 1.00f, jitterFraction = 0.02f)
+            )
+            SoundCue.HAPPY_CHIME -> listOf(
+                AcousticNote(AcousticAsset.TAP_SOFT, baseGain = 0.56f, baseRate = 1.05f, jitterFraction = 0.02f)
+            )
+
+            // Hug hold, charging start, lamp ON: warm low + warm mid (or perfect 5th) staggered 38-44ms
+            SoundCue.WARM_CHORD -> listOf(
+                AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.62f, baseRate = 1.00f, delayMs = 0L, jitterFraction = 0.018f),
+                AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.48f, baseRate = INTERVAL_PERFECT_5TH, delayMs = 42L, jitterFraction = 0.018f)
+            )
+            SoundCue.TREAT_SIP -> listOf(
+                AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.60f, baseRate = 1.00f, delayMs = 0L, jitterFraction = 0.018f),
+                AcousticNote(AcousticAsset.MARIMBA_WARM_MID, baseGain = 0.46f, baseRate = 1.00f, delayMs = 38L, jitterFraction = 0.018f)
+            )
+            SoundCue.LAMP_IGNITE -> listOf(
+                AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.62f, baseRate = 1.00f, delayMs = 0L, jitterFraction = 0.015f),
+                AcousticNote(AcousticAsset.MARIMBA_WARM_MID, baseGain = 0.48f, baseRate = 1.00f, delayMs = 44L, jitterFraction = 0.015f)
+            )
+
+            // Lamp OFF: very soft, slightly lower warm low marimba single note
+            SoundCue.LAMP_EXTINGUISH -> listOf(
+                AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.36f, baseRate = 0.92f, jitterFraction = 0.015f)
+            )
+
+            // Voice emotion responses (slightly clearer presence; strictly 1-2 notes, zero ascending arpeggio)
+            SoundCue.VOICE_WARM_HARP -> listOf(
+                AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.80f, baseRate = 1.00f, delayMs = 0L, jitterFraction = 0.018f),
+                AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.64f, baseRate = INTERVAL_PERFECT_5TH, delayMs = 44L, jitterFraction = 0.018f)
+            )
+            SoundCue.VOICE_PLAYFUL_MARIMBA -> listOf(
+                AcousticNote(AcousticAsset.MARIMBA_WARM_MID, baseGain = 0.78f, baseRate = 1.00f, delayMs = 0L, jitterFraction = 0.02f),
+                AcousticNote(AcousticAsset.TAP_SOFT, baseGain = 0.58f, baseRate = 1.00f, delayMs = 64L, jitterFraction = 0.02f)
+            )
+            SoundCue.VOICE_CURIOUS_FIFTH -> listOf(
+                AcousticNote(AcousticAsset.MARIMBA_WARM_MID, baseGain = 0.80f, baseRate = 1.00f, delayMs = 0L, jitterFraction = 0.018f),
+                AcousticNote(AcousticAsset.MARIMBA_WARM_MID, baseGain = 0.60f, baseRate = INTERVAL_MAJOR_2ND, delayMs = 48L, jitterFraction = 0.018f)
+            )
+            SoundCue.VOICE_COMFORT_CHORD -> listOf(
+                AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.82f, baseRate = 0.94f, delayMs = 0L, jitterFraction = 0.015f),
+                AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.62f, baseRate = 0.94f * INTERVAL_PERFECT_4TH, delayMs = 46L, jitterFraction = 0.015f)
+            )
+            SoundCue.VOICE_LULLABY_TRIAD -> listOf(
+                AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.72f, baseRate = 1.00f, delayMs = 0L, jitterFraction = 0.015f),
+                AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.58f, baseRate = INTERVAL_DESC_WHOLE_TONE, delayMs = 88L, jitterFraction = 0.015f)
+            )
+            SoundCue.VOICE_SURPRISE_SPARKLE -> listOf(
+                AcousticNote(AcousticAsset.TAP_SOFT, baseGain = 0.78f, baseRate = 1.00f, delayMs = 0L, jitterFraction = 0.02f),
+                AcousticNote(AcousticAsset.TAP_BRIGHT, baseGain = 0.62f, baseRate = 1.06f, delayMs = 42L, jitterFraction = 0.02f)
+            )
+            SoundCue.VOICE_CHEER_CHIME -> listOf(
+                AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.80f, baseRate = 1.00f, delayMs = 0L, jitterFraction = 0.02f),
+                AcousticNote(AcousticAsset.MARIMBA_WARM_MID, baseGain = 0.70f, baseRate = 1.00f, delayMs = 45L, jitterFraction = 0.02f)
+            )
+
+            // Reunion, evolution & focus milestones (serene 2-note resonances)
+            SoundCue.REUNION_BELL -> listOf(
+                AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.74f, baseRate = 1.00f, delayMs = 0L, jitterFraction = 0.018f),
+                AcousticNote(AcousticAsset.TAP_SOFT, baseGain = 0.58f, baseRate = 1.00f, delayMs = 52L, jitterFraction = 0.018f)
+            )
+            SoundCue.EVOLUTION_FANFARE -> listOf(
+                AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.80f, baseRate = 1.00f, delayMs = 0L, jitterFraction = 0.015f),
+                AcousticNote(AcousticAsset.MARIMBA_WARM_MID, baseGain = 0.66f, baseRate = INTERVAL_PERFECT_5TH, delayMs = 50L, jitterFraction = 0.015f)
+            )
+            SoundCue.FOCUS_COMPLETE_CHIME -> listOf(
+                AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.72f, baseRate = 1.00f, delayMs = 0L, jitterFraction = 0.015f),
+                AcousticNote(AcousticAsset.MARIMBA_WARM_MID, baseGain = 0.56f, baseRate = 1.00f, delayMs = 48L, jitterFraction = 0.015f)
+            )
+
+            // Quiet companion rhythm cues
+            SoundCue.BREATH_INHALE_TONE -> listOf(
+                AcousticNote(AcousticAsset.MARIMBA_WARM_MID, baseGain = 0.42f, baseRate = 1.00f, jitterFraction = 0.015f)
+            )
+            SoundCue.BREATH_HOLD_TICK -> listOf(
+                AcousticNote(AcousticAsset.TAP_SOFT, baseGain = 0.34f, baseRate = 0.96f, jitterFraction = 0.015f)
+            )
+            SoundCue.BREATH_EXHALE_TONE -> listOf(
+                AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.42f, baseRate = 0.94f, jitterFraction = 0.015f)
+            )
+            SoundCue.INK_DROP_RIPPLE -> listOf(
+                AcousticNote(AcousticAsset.WATER_DROP, baseGain = 0.46f, baseRate = 0.92f, jitterFraction = 0.02f)
+            )
+        }
+
+        /**
+         * Resolves a collected keepsake fragment to its material acoustic asset with
+         * deterministic ±5% seed individuality so each fragment keeps its own distinct voice.
+         */
+        internal fun resolveKeepsakeNote(
+            kind: KeepsakeKind,
+            seed: Long,
+            pitchIndex: Int = 0
+        ): AcousticNote {
+            val (asset, materialBaseRate) = when (kind) {
+                KeepsakeKind.DAWN_DEW -> AcousticAsset.WATER_DROP to 1.00f
+                KeepsakeKind.NOON_PRISM -> AcousticAsset.TAP_BRIGHT to 1.00f
+                KeepsakeKind.MIDNIGHT_STAR -> AcousticAsset.TAP_BRIGHT to 0.86f
+                KeepsakeKind.DUSK_PETAL -> AcousticAsset.MARIMBA_WARM_LOW to 1.00f
+                KeepsakeKind.LAMP_EMBER -> AcousticAsset.MARIMBA_WARM_LOW to 0.88f
+                KeepsakeKind.CHARGE_AMBER -> AcousticAsset.WOOD_POP to 0.84f
+                KeepsakeKind.SEASON_CRYSTAL -> AcousticAsset.TAP_SOFT to 1.00f
+            }
+
+            // Deterministic ±5% individuality locked to the fragment's seed & pitch index
+            val seedRng = Random((seed * 2654435761L) xor (pitchIndex.toLong() * 31337L) xor 0x51A7L)
+            val seedScale = 1.0f + (seedRng.nextFloat() * 2.0f - 1.0f) * 0.05f
+            val finalBaseRate = (materialBaseRate * seedScale).coerceIn(MIN_SOUNDPOOL_RATE, MAX_SOUNDPOOL_RATE)
+
+            return AcousticNote(
+                asset = asset,
+                baseGain = 0.82f,
+                baseRate = finalBaseRate,
+                delayMs = 0L,
+                jitterFraction = 0.015f
+            )
+        }
     }
 }

@@ -1,142 +1,133 @@
 package com.example
 
 import com.example.data.KeepsakeKind
-import com.example.sensory.ACOUSTIC_SAMPLE_RATE
-import com.example.sensory.AcousticRenderOptions
-import com.example.sensory.BiquadFilter
+import com.example.sensory.AcousticAsset
 import com.example.sensory.SensoryFeedbackEngine
 import com.example.sensory.SoundCue
-import com.example.sensory.TRAILING_SILENCE_MS
-import com.example.sensory.TerrariumAcousticSynth
-import kotlin.math.abs
-import kotlin.math.sqrt
-import kotlin.random.Random
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Local JVM unit tests verifying acoustic synthesis invariants (zero clipping,
- * zero NaN/divergence in biquad filters, click-free boundary ramps, trailing silence padding,
- * audible RMS/peak targets day & night, perceptual volume scaling, and distinct material voices
- * across all 7 KeepsakeKinds).
+ * Local JVM unit tests verifying Lumi's real-sample SoundPool acoustic design:
+ * - Strict acoustic subtraction (routine touches remain silent / haptics only)
+ * - Scene-to-asset mapping & max-2-note restraint (no ascending arpeggios)
+ * - 7-material Keepsake assignment with ±5% deterministic seed individuality
+ * - Perceptual volume scaling & 65% night/lamp environment attenuation
  */
 class ExampleUnitTest {
-    @Test
-    fun allSoundCues_synthesizeCleanlyWithAudibleLoudnessAndSafeEdges() {
-        val silenceSamples = (ACOUSTIC_SAMPLE_RATE * TRAILING_SILENCE_MS) / 1000
-        for (cue in SoundCue.entries) {
-            val dayPcm = TerrariumAcousticSynth.synthesizeCue(
-                cue = cue,
-                options = AcousticRenderOptions(quietEnvironment = false, variationSeed = 42L)
-            )
-            val nightPcm = TerrariumAcousticSynth.synthesizeCue(
-                cue = cue,
-                options = AcousticRenderOptions(quietEnvironment = true, variationSeed = 42L)
-            )
-
-            assertTrue("$cue day buffer too short", dayPcm.size > silenceSamples + 400)
-            assertEquals("$cue day start sample must be zero (no click)", 0.toShort(), dayPcm.first())
-            assertEquals("$cue night start sample must be zero (no click)", 0.toShort(), nightPcm.first())
-
-            // Verify trailing silence padding is strictly silent for Bluetooth/OS tail protection
-            val tailStart = dayPcm.size - silenceSamples
-            var tailNonZero = 0
-            for (i in tailStart until dayPcm.size) {
-                if (dayPcm[i] != 0.toShort()) tailNonZero++
-            }
-            assertEquals("$cue trailing silence must be zero", 0, tailNonZero)
-
-            // Verify audible signal exists cleanly on phone speakers both day & night without clipping
-            val dayPeak = dayPcm.maxOf { abs(it.toInt()) }
-            val nightPeak = nightPcm.maxOf { abs(it.toInt()) }
-            val dayActiveRms = computeActiveRms(dayPcm, dayPeak)
-            val nightActiveRms = computeActiveRms(nightPcm, nightPeak)
-
-            assertTrue("$cue day peak out of audible range: $dayPeak", dayPeak in 4_500..31_800)
-            assertTrue("$cue night peak out of audible range: $nightPeak", nightPeak in 3_200..31_800)
-            assertTrue("$cue day active RMS too quiet: $dayActiveRms", dayActiveRms >= 1_200.0)
-            assertTrue("$cue night active RMS too quiet: $nightActiveRms", nightActiveRms >= 900.0)
-            assertTrue("$cue night peak should be softer than day ($nightPeak vs $dayPeak)", nightPeak <= dayPeak)
-        }
-    }
 
     @Test
-    fun allSevenKeepsakeMaterials_produceDistinctAudibleIndividualVoices() {
-        val signatures = mutableSetOf<Long>()
-        for (kind in KeepsakeKind.entries) {
-            val pcm = TerrariumAcousticSynth.synthesizeKeepsake(
-                kind = kind,
-                pitchIndex = 3,
-                seed = 12345L,
-                options = AcousticRenderOptions(quietEnvironment = false, variationSeed = 99L)
-            )
-            assertEquals("$kind start sample must be zero", 0.toShort(), pcm.first())
-            assertEquals("$kind end sample must be zero", 0.toShort(), pcm.last())
-            val peak = pcm.maxOf { abs(it.toInt()) }
-            val activeRms = computeActiveRms(pcm, peak)
-            assertTrue("$kind peak out of audible range: $peak", peak in 6_500..31_800)
-            assertTrue("$kind active RMS too quiet: $activeRms", activeRms >= 2_000.0)
-
-            val sig = pcm.take(8000).fold(0L) { acc, v -> acc * 31L + v }
-            signatures.add(sig)
-        }
-        assertEquals(
-            "All 7 keepsake materials should produce unique waveforms",
-            KeepsakeKind.entries.size,
-            signatures.size
+    fun subtractedPhysicalCues_resolveToSilence() {
+        val silentCues = setOf(
+            SoundCue.GLASS_TOUCH,
+            SoundCue.MOCHI_BOUNCE,
+            SoundCue.SOFT_PET_RUSTLE,
+            SoundCue.FOG_WIPE_SIGH,
+            SoundCue.SOFT_GIGGLE_FLUTTER,
+            SoundCue.DEW_SETTLE,
+            SoundCue.DIZZY_SWIRL,
+            SoundCue.BUBBLE_FLOAT
         )
-    }
-
-    @Test
-    fun biquadFilters_remainStrictlyFiniteAndBounded() {
-        val rng = Random(777L)
-        val cutoffs = listOf(120.0, 500.0, 1650.0, 3900.0, 12_000.0)
-        for (fc in cutoffs) {
-            val lp = BiquadFilter.lowPass(cutoffHz = fc, q = 0.707)
-            val bp = BiquadFilter.bandPass(centerHz = fc, q = 1.8)
-            repeat(4096) { idx ->
-                val x = if (idx == 0) 1.0 else (rng.nextDouble() * 2.0 - 1.0)
-                val yLp = lp.process(x)
-                val yBp = bp.process(x)
-                assertTrue("LPF produced non-finite output at fc=$fc", yLp.isFinite() && abs(yLp) < 20.0)
-                assertTrue("BPF produced non-finite output at fc=$fc", yBp.isFinite() && abs(yBp) < 20.0)
-            }
+        for (cue in silentCues) {
+            val recipe = SensoryFeedbackEngine.resolveCueRecipe(cue)
+            assertTrue("$cue should be subtracted (silent)", recipe.isEmpty())
         }
     }
 
     @Test
-    fun perceptualVolumeCurve_isMonotonicAndAudibleAtDefault() {
+    fun activeCues_useValidSoundPoolRatesAndNoArpeggioRuns() {
+        val silentCues = setOf(
+            SoundCue.GLASS_TOUCH,
+            SoundCue.MOCHI_BOUNCE,
+            SoundCue.SOFT_PET_RUSTLE,
+            SoundCue.FOG_WIPE_SIGH,
+            SoundCue.SOFT_GIGGLE_FLUTTER,
+            SoundCue.DEW_SETTLE,
+            SoundCue.DIZZY_SWIRL,
+            SoundCue.BUBBLE_FLOAT
+        )
+        for (cue in SoundCue.entries) {
+            if (cue in silentCues) continue
+            val recipe = SensoryFeedbackEngine.resolveCueRecipe(cue)
+            assertTrue("$cue must emit 1 or 2 notes only (no arpeggios)", recipe.size in 1..2)
+            for (note in recipe) {
+                assertTrue("$cue baseGain out of bounds: ${note.baseGain}", note.baseGain in 0.25f..1.0f)
+                assertTrue("$cue baseRate out of SoundPool bounds: ${note.baseRate}", note.baseRate in 0.55f..1.85f)
+                assertTrue("$cue jitterFraction out of bounds", note.jitterFraction in 0.01f..0.035f)
+            }
+        }
+
+        // Verify signature scene mappings
+        val knock = SensoryFeedbackEngine.resolveCueRecipe(SoundCue.GLASS_KNOCK)
+        assertEquals(2, knock.size)
+        assertEquals(AcousticAsset.TAP_SOFT, knock[0].asset)
+        assertEquals(AcousticAsset.TAP_BRIGHT, knock[1].asset)
+        assertEquals(90L, knock[1].delayMs)
+
+        val bubblePop = SensoryFeedbackEngine.resolveCueRecipe(SoundCue.BUBBLE_POP)
+        assertEquals(AcousticAsset.WATER_DROP, bubblePop.single().asset)
+        assertEquals(1.12f, bubblePop.single().baseRate, 0.01f)
+
+        val lampOff = SensoryFeedbackEngine.resolveCueRecipe(SoundCue.LAMP_EXTINGUISH)
+        assertEquals(AcousticAsset.MARIMBA_WARM_LOW, lampOff.single().asset)
+        assertEquals(0.92f, lampOff.single().baseRate, 0.01f)
+    }
+
+    @Test
+    fun allSevenKeepsakeMaterials_mapToAssignedSamplesWithSeedIndividuality() {
+        val expectedAssets = mapOf(
+            KeepsakeKind.DAWN_DEW to AcousticAsset.WATER_DROP,
+            KeepsakeKind.NOON_PRISM to AcousticAsset.TAP_BRIGHT,
+            KeepsakeKind.MIDNIGHT_STAR to AcousticAsset.TAP_BRIGHT,
+            KeepsakeKind.DUSK_PETAL to AcousticAsset.MARIMBA_WARM_LOW,
+            KeepsakeKind.LAMP_EMBER to AcousticAsset.MARIMBA_WARM_LOW,
+            KeepsakeKind.CHARGE_AMBER to AcousticAsset.WOOD_POP,
+            KeepsakeKind.SEASON_CRYSTAL to AcousticAsset.TAP_SOFT
+        )
+
+        for ((kind, expectedAsset) in expectedAssets) {
+            val noteA = SensoryFeedbackEngine.resolveKeepsakeNote(kind = kind, seed = 101L, pitchIndex = 2)
+            val noteB = SensoryFeedbackEngine.resolveKeepsakeNote(kind = kind, seed = 909L, pitchIndex = 2)
+            val noteARepeat = SensoryFeedbackEngine.resolveKeepsakeNote(kind = kind, seed = 101L, pitchIndex = 2)
+
+            assertEquals("$kind asset mismatch", expectedAsset, noteA.asset)
+            assertEquals("$kind seed rate should be deterministic", noteA.baseRate, noteARepeat.baseRate, 1e-6f)
+            assertNotEquals("$kind different seeds should yield individual rates", noteA.baseRate, noteB.baseRate)
+            assertTrue("$kind keepsake gain should be clearly audible", noteA.baseGain >= 0.78f)
+        }
+
+        // Midnight Star should sit lower than Noon Prism on average
+        val prism = SensoryFeedbackEngine.resolveKeepsakeNote(KeepsakeKind.NOON_PRISM, seed = 42L)
+        val star = SensoryFeedbackEngine.resolveKeepsakeNote(KeepsakeKind.MIDNIGHT_STAR, seed = 42L)
+        assertTrue("Midnight Star (${star.baseRate}) should be lower than Noon Prism (${prism.baseRate})", star.baseRate < prism.baseRate)
+    }
+
+    @Test
+    fun volumeCurveAndQuietEnvironmentAttenuation_scaleAccurately() {
         assertEquals(0f, SensoryFeedbackEngine.computePerceptualVolumeGain(0f), 1e-5f)
         assertEquals(0f, SensoryFeedbackEngine.computePerceptualVolumeGain(0.005f), 1e-5f)
+        assertEquals(1.0f, SensoryFeedbackEngine.computePerceptualVolumeGain(1.0f), 1e-5f)
 
-        val defaultGain = SensoryFeedbackEngine.computePerceptualVolumeGain(SensoryFeedbackEngine.DEFAULT_SOUND_VOLUME)
-        assertTrue("Default volume gain should be clearly audible ($defaultGain)", defaultGain in 0.60f..0.85f)
-
-        val maxGain = SensoryFeedbackEngine.computePerceptualVolumeGain(1.0f)
-        assertEquals(1.0f, maxGain, 1e-5f)
+        val dayVol = SensoryFeedbackEngine.computeEffectiveStreamVolume(
+            userVolume = SensoryFeedbackEngine.DEFAULT_SOUND_VOLUME,
+            baseGain = 0.80f,
+            quietEnvironment = false
+        )
+        val nightVol = SensoryFeedbackEngine.computeEffectiveStreamVolume(
+            userVolume = SensoryFeedbackEngine.DEFAULT_SOUND_VOLUME,
+            baseGain = 0.80f,
+            quietEnvironment = true
+        )
+        assertEquals(dayVol * SensoryFeedbackEngine.QUIET_ENVIRONMENT_VOLUME_SCALE, nightVol, 1e-4f)
 
         var prev = 0f
         for (step in 1..20) {
             val vol = step / 20f
             val g = SensoryFeedbackEngine.computePerceptualVolumeGain(vol)
-            assertTrue("Gain must increase monotonically at vol=$vol ($g vs $prev)", g > prev)
+            assertTrue("Gain must increase monotonically at vol=$vol", g > prev)
             prev = g
         }
-    }
-
-    private fun computeActiveRms(pcm: ShortArray, peak: Int): Double {
-        if (peak <= 0) return 0.0
-        val floor = peak * 0.05
-        var sqSum = 0.0
-        var count = 0
-        for (s in pcm) {
-            val v = s.toDouble()
-            if (abs(v) >= floor) {
-                sqSum += v * v
-                count++
-            }
-        }
-        return if (count > 0) sqrt(sqSum / count) else 0.0
     }
 }
