@@ -120,6 +120,7 @@ fun SanctuaryScreen(
     val livingTint by viewModel.livingTint.collectAsStateWithLifecycle()
     val livingHabits by viewModel.livingHabits.collectAsStateWithLifecycle()
     val soundEnabled by viewModel.soundEnabled.collectAsStateWithLifecycle()
+    val soundVolume by viewModel.soundVolume.collectAsStateWithLifecycle()
     val hapticsEnabled by viewModel.hapticsEnabled.collectAsStateWithLifecycle()
     val realWeatherEnabled by viewModel.realWeatherEnabled.collectAsStateWithLifecycle()
     val liveWeather by viewModel.liveWeather.collectAsStateWithLifecycle()
@@ -134,6 +135,7 @@ fun SanctuaryScreen(
     val innerLifeState by viewModel.innerLifeState.collectAsStateWithLifecycle()
 
     var dockExpanded by remember { mutableStateOf(false) }
+    var ringerCheckNonce by remember { mutableIntStateOf(0) }
 
     // Sync real-world hour, season, and astronomical lunar phase automatically
     var currentHour by remember { mutableIntStateOf(Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) }
@@ -184,6 +186,7 @@ fun SanctuaryScreen(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
+                    ringerCheckNonce++
                     lunarPhase = computeLunarPhase()
                     viewModel.refreshRealWeatherIfNeeded(force = false)
                     viewModel.requestSubconsciousReflectionIfEligible(
@@ -265,8 +268,9 @@ fun SanctuaryScreen(
         }
     }
 
-    LaunchedEffect(soundEnabled, hapticsEnabled, resolvedPhase, lampActive) {
+    LaunchedEffect(soundEnabled, soundVolume, hapticsEnabled, resolvedPhase, lampActive) {
         sensoryEngine.soundEnabled = soundEnabled
+        sensoryEngine.soundVolume = soundVolume
         sensoryEngine.hapticsEnabled = hapticsEnabled
         sensoryEngine.quietEnvironment = (resolvedPhase == TimeOfDayPhase.NIGHT || lampActive)
     }
@@ -513,12 +517,32 @@ fun SanctuaryScreen(
                         exit = fadeOut(tween(200)),
                         modifier = Modifier.fillMaxSize()
                     ) {
+                        val isMutedByRinger = remember(activeSheet, ringerCheckNonce, soundEnabled) {
+                            sensoryEngine.isMutedByRingerMode()
+                        }
                         QuietSettingsOverlay(
                             companionName = profile.name,
                             soundEnabled = soundEnabled,
+                            soundVolume = soundVolume,
+                            isMutedByRingerMode = isMutedByRinger,
                             hapticsEnabled = hapticsEnabled,
                             realWeatherEnabled = realWeatherEnabled,
-                            onToggleSound = { viewModel.toggleSound() },
+                            onToggleSound = {
+                                val nextEnabled = !soundEnabled
+                                sensoryEngine.soundEnabled = nextEnabled
+                                viewModel.toggleSound()
+                                if (nextEnabled) {
+                                    sensoryEngine.playVolumePreview()
+                                }
+                            },
+                            onSoundVolumeChange = { vol ->
+                                sensoryEngine.soundVolume = vol
+                                viewModel.setSoundVolume(vol)
+                            },
+                            onSoundVolumeChangeFinished = {
+                                ringerCheckNonce++
+                                sensoryEngine.playVolumePreview()
+                            },
                             onToggleHaptics = { viewModel.toggleHaptics() },
                             onToggleRealWeather = onToggleRealWeather,
                             onOpenLiveWallpaperSetup = openLiveWallpaperSetup,

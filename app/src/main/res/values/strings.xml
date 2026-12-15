@@ -261,6 +261,9 @@
     <string name="terrarium_cd_settings">設定</string>
     <string name="terrarium_cd_close">閉じる</string>
     <string name="terrarium_setting_sound">音</string>
+    <string name="terrarium_setting_volume">音量</string>
+    <string name="terrarium_setting_volume_cd">音量調整</string>
+    <string name="terrarium_setting_ringer_muted_hint">マナーモード中のためスピーカーからは鳴りません</string>
     <string name="terrarium_setting_haptics">振動</string>
     <string name="terrarium_setting_wallpaper">ライブ壁紙</string>
     <string name="terrarium_setting_peek">画面の外でひょっこり</string>

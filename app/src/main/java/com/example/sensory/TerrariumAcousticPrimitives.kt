@@ -23,9 +23,9 @@ internal enum class AcousticLoudnessTier(
     val targetRms: Double,
     val maxPeak: Double
 ) {
-    MICRO_FOLEY(targetRms = 0.055, maxPeak = 0.20),
-    STANDARD_FOLEY(targetRms = 0.095, maxPeak = 0.34),
-    RESONANCE_KEEPSAKE(targetRms = 0.125, maxPeak = 0.42)
+    MICRO_FOLEY(targetRms = 0.16, maxPeak = 0.50),
+    STANDARD_FOLEY(targetRms = 0.24, maxPeak = 0.72),
+    RESONANCE_KEEPSAKE(targetRms = 0.28, maxPeak = 0.82)
 }
 
 internal enum class EarlyReflectionProfile(
@@ -354,11 +354,11 @@ internal fun finalizeAcousticBuffer(
         raw[i] -= mean
     }
 
-    // 2. Ear-friendly master 2nd-order LPF (night / lamp mode rolls off highs further)
+    // 2. Ear-friendly master 2nd-order LPF (night / lamp mode softens highs gently without losing clarity)
     val effectiveLpfHz = if (quietEnvironment) {
-        min(masterLpfHz * 0.62, 1680.0).coerceAtLeast(750.0)
+        min(masterLpfHz * 0.80, 2250.0).coerceAtLeast(1100.0)
     } else {
-        masterLpfHz.coerceIn(900.0, 3900.0)
+        masterLpfHz.coerceIn(950.0, 4000.0)
     }
     BiquadFilter.lowPass(cutoffHz = effectiveLpfHz, q = 0.707).processInPlace(raw)
 
@@ -386,7 +386,7 @@ internal fun finalizeAcousticBuffer(
     // Combine RMS targeting with peak ceiling so neither quiet transients nor dense chords clip
     val rmsGain = if (activeRms > 1e-6) tier.targetRms / activeRms else 1.0
     val peakCapGain = tier.maxPeak / peak
-    val quietScale = if (quietEnvironment) 0.63 else 1.0 // ~ -4 dB in night / lamp mode
+    val quietScale = if (quietEnvironment) 0.80 else 1.0 // ~ -2 dB warm softening in night / lamp mode
     val finalGain = min(rmsGain, peakCapGain) * quietScale * extraGainScale
 
     val fadeInSamples = msToSamples(fadeInMs.coerceIn(0.5, 30.0)).coerceAtMost(raw.size / 2)

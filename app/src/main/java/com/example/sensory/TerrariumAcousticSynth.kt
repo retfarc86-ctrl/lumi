@@ -86,23 +86,24 @@ internal object TerrariumAcousticSynth {
                 val mix = DoubleArray(msToSamples(185.0))
                 val elasticMembrane = listOf(
                     ModalPartial(1.00, 1.00, decayRate = 17.5),
-                    ModalPartial(1.62, 0.34, decayRate = 30.0)
+                    ModalPartial(1.62, 0.44, decayRate = 29.0),
+                    ModalPartial(2.52, 0.24, decayRate = 46.0)
                 )
                 addModalStrike(
                     mix = mix, startMs = 0.0, durationMs = 155.0,
-                    baseFreqHz = 262.0 * p, partials = elasticMembrane, gain = 1.0,
-                    attackMs = 1.2 * atk, transientMs = 7.5, transientCenterHz = 560.0,
-                    transientQ = 0.9, transientGain = 0.28,
-                    pitchStartRatio = 0.66, pitchCurveRate = 22.0, rng = rng
+                    baseFreqHz = 278.0 * p, partials = elasticMembrane, gain = 1.0,
+                    attackMs = 1.2 * atk, transientMs = 7.5, transientCenterHz = 760.0,
+                    transientQ = 0.9, transientGain = 0.32,
+                    pitchStartRatio = 0.68, pitchCurveRate = 22.0, rng = rng
                 )
                 addSilkyNoiseGesture(
                     mix = mix, startMs = 0.0, durationMs = 34.0,
-                    centerHz = 480.0 * lpf, q = 0.9, postLpfHz = 1100.0,
-                    gain = 0.20, bellPower = 1.4, rng = rng
+                    centerHz = 620.0 * lpf, q = 0.95, postLpfHz = 1400.0,
+                    gain = 0.22, bellPower = 1.4, rng = rng
                 )
                 renderFinal(
                     mix, AcousticLoudnessTier.STANDARD_FOLEY, EarlyReflectionProfile.FOLEY_SUBTLE,
-                    masterLpfHz = 1850.0 * lpf, fadeInMs = 1.2, fadeOutMs = 14.0, quiet = quiet, gainScale = g
+                    masterLpfHz = 2050.0 * lpf, fadeInMs = 1.2, fadeOutMs = 14.0, quiet = quiet, gainScale = g
                 )
             }
 
@@ -110,18 +111,21 @@ internal object TerrariumAcousticSynth {
                 val mix = DoubleArray(msToSamples(135.0))
                 addSilkyNoiseGesture(
                     mix = mix, startMs = 0.0, durationMs = 86.0,
-                    centerHz = 690.0 * lpf, q = 1.05, postLpfHz = 1450.0,
-                    gain = 0.85, bellPower = 1.8, rng = rng
+                    centerHz = 840.0 * lpf, q = 1.10, postLpfHz = 1750.0,
+                    gain = 0.90, bellPower = 1.8, rng = rng
                 )
                 addModalStrike(
                     mix = mix, startMs = 10.0, durationMs = 110.0,
-                    baseFreqHz = 285.0 * p,
-                    partials = listOf(ModalPartial(1.0, 0.42, decayRate = 18.0)),
-                    gain = 0.38, attackMs = 16.0 * atk, rng = rng
+                    baseFreqHz = 330.0 * p,
+                    partials = listOf(
+                        ModalPartial(1.0, 0.44, decayRate = 18.0),
+                        ModalPartial(1.96, 0.16, decayRate = 30.0)
+                    ),
+                    gain = 0.42, attackMs = 14.0 * atk, rng = rng
                 )
                 renderFinal(
                     mix, AcousticLoudnessTier.MICRO_FOLEY, EarlyReflectionProfile.FOLEY_SUBTLE,
-                    masterLpfHz = 1650.0 * lpf, fadeInMs = 14.0, fadeOutMs = 16.0, quiet = quiet, gainScale = g
+                    masterLpfHz = 1850.0 * lpf, fadeInMs = 12.0, fadeOutMs = 16.0, quiet = quiet, gainScale = g
                 )
             }
 

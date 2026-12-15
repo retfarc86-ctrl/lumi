@@ -101,14 +101,19 @@ class SensoryFeedbackEngine(context: Context) {
     @Volatile
     var soundEnabled: Boolean = true
 
+    /** User-adjustable master volume scalar (0.0 = silent, 1.0 = full gentle loudness). */
+    @Volatile
+    var soundVolume: Float = DEFAULT_SOUND_VOLUME
+
     @Volatile
     var hapticsEnabled: Boolean = true
 
-    /** Set true during nighttime or lamp mode to softly roll off highs and lower volume (~-4 dB). */
+    /** Set true during nighttime or lamp mode to softly roll off highs and lower volume (~-2 dB). */
     @Volatile
     var quietEnvironment: Boolean = false
 
     private var lastSoundMs: Long = 0L
+    private var lastPreviewMs: Long = 0L
     private var lastPurrHapticMs: Long = 0L
     private var lastFogWipeHapticMs: Long = 0L
     private var lastKeepsakeToneMs: Long = 0L
@@ -324,7 +329,7 @@ class SensoryFeedbackEngine(context: Context) {
     }
 
     fun playSound(cue: SoundCue) {
-        if (!soundEnabled || !canPlayThroughCurrentAudioRoute()) return
+        if (!soundEnabled || soundVolume <= MIN_AUDIBLE_VOLUME || !canPlayThroughCurrentAudioRoute()) return
         val now = System.currentTimeMillis()
         val minGapMs = when (cue) {
             SoundCue.BUBBLE_POP, SoundCue.GLASS_TOUCH, SoundCue.SOFT_WOOD_BOUNCE -> 75L
@@ -345,6 +350,30 @@ class SensoryFeedbackEngine(context: Context) {
     }
 
     /**
+     * Plays a single porcelain preview tone when adjusting volume or enabling sound in Settings.
+     */
+    fun playVolumePreview() {
+        if (!soundEnabled || soundVolume <= MIN_AUDIBLE_VOLUME || !canPlayThroughCurrentAudioRoute()) return
+        val now = System.currentTimeMillis()
+        if (now - lastPreviewMs < 90L) return
+        lastPreviewMs = now
+
+        val isQuiet = quietEnvironment
+        scope.launch {
+            runCatching {
+                val pcm = resolveCueBuffer(SoundCue.CURIOUS_NOTE, isQuiet)
+                playPcmBuffer(pcm)
+            }
+        }
+    }
+
+    /**
+     * Returns true when built-in speaker playback is currently suppressed because the device
+     * is in silent/vibrate ringer mode and no external headphones/Bluetooth output is connected.
+     */
+    fun isMutedByRingerMode(): Boolean = !canPlayThroughCurrentAudioRoute()
+
+    /**
      * Plays a material-specific acoustic tone for a collected keepsake fragment,
      * incorporating its [KeepsakeKind] material timbre, modal pitch, and seed individuality.
      */
@@ -353,7 +382,7 @@ class SensoryFeedbackEngine(context: Context) {
         pitchIndex: Int,
         seed: Long = 0L
     ) {
-        if (!soundEnabled || !canPlayThroughCurrentAudioRoute()) return
+        if (!soundEnabled || soundVolume <= MIN_AUDIBLE_VOLUME || !canPlayThroughCurrentAudioRoute()) return
         val now = System.currentTimeMillis()
         if (now - lastKeepsakeToneMs < 55L) return
         lastKeepsakeToneMs = now
@@ -468,6 +497,8 @@ class SensoryFeedbackEngine(context: Context) {
 
     private suspend fun playPcmBuffer(pcm: ShortArray) {
         if (pcm.isEmpty()) return
+        val userVol = soundVolume.coerceIn(0f, 1f)
+        if (userVol <= MIN_AUDIBLE_VOLUME) return
         if (!activeTrackSemaphore.tryAcquire()) return
 
         var track: AudioTrack? = null
@@ -482,7 +513,7 @@ class SensoryFeedbackEngine(context: Context) {
             val builtTrack = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_GAME)
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                         .build()
                 )
@@ -499,6 +530,10 @@ class SensoryFeedbackEngine(context: Context) {
             track = builtTrack
 
             if (builtTrack.state != AudioTrack.STATE_INITIALIZED) return
+
+            // Perceptual loudness curve: fine precision at gentle levels, full headroom at 100%
+            val perceptualGain = (userVol * userVol * 0.50f + userVol * 0.50f).coerceIn(0.02f, 1.0f)
+            builtTrack.setVolume(perceptualGain)
 
             val written = builtTrack.write(pcm, 0, pcm.size)
             if (written > 0) {
@@ -517,6 +552,8 @@ class SensoryFeedbackEngine(context: Context) {
     }
 
     companion object {
+        const val DEFAULT_SOUND_VOLUME = 0.78f
+        private const val MIN_AUDIBLE_VOLUME = 0.01f
         private const val MAX_CONCURRENT_TRACKS = 3
         private const val FOLEY_VARIANTS_PER_CUE = 3
         private const val MAX_KEEPSAKE_CACHE_ENTRIES = 16

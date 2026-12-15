@@ -219,6 +219,12 @@ class SanctuaryViewModel(
         initialValue = true
     )
 
+    val soundVolume: StateFlow<Float> = localPrefs.soundVolume.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = LocalPreferencesStore.DEFAULT_SOUND_VOLUME
+    )
+
     val hapticsEnabled: StateFlow<Boolean> = localPrefs.hapticsEnabled.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
@@ -1015,6 +1021,13 @@ class SanctuaryViewModel(
         val next = !soundEnabled.value
         viewModelScope.launch {
             localPrefs.setSoundEnabled(next)
+        }
+    }
+
+    fun setSoundVolume(volume: Float) {
+        val clamped = volume.coerceIn(0f, 1f)
+        viewModelScope.launch {
+            localPrefs.setSoundVolume(clamped)
         }
     }
 

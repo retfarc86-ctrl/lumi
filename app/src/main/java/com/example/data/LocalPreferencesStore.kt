@@ -60,6 +60,10 @@ class LocalPreferencesStore(context: Context) {
         prefs[KEY_SOUND_ENABLED] ?: true
     }
 
+    val soundVolume: Flow<Float> = appContext.lumiSensoryDataStore.data.map { prefs ->
+        (prefs[KEY_SOUND_VOLUME] ?: DEFAULT_SOUND_VOLUME).coerceIn(0f, 1f)
+    }
+
     val hapticsEnabled: Flow<Boolean> = appContext.lumiSensoryDataStore.data.map { prefs ->
         prefs[KEY_HAPTICS_ENABLED] ?: true
     }
@@ -243,6 +247,13 @@ class LocalPreferencesStore(context: Context) {
         }
     }
 
+    suspend fun setSoundVolume(volume: Float) {
+        val clamped = volume.coerceIn(0f, 1f)
+        appContext.lumiSensoryDataStore.edit { prefs ->
+            prefs[KEY_SOUND_VOLUME] = clamped
+        }
+    }
+
     suspend fun setHapticsEnabled(enabled: Boolean) {
         appContext.lumiSensoryDataStore.edit { prefs ->
             prefs[KEY_HAPTICS_ENABLED] = enabled
@@ -349,7 +360,10 @@ class LocalPreferencesStore(context: Context) {
     }
 
     companion object {
+        const val DEFAULT_SOUND_VOLUME = 0.78f
+
         private val KEY_SOUND_ENABLED = booleanPreferencesKey("sound_enabled")
+        private val KEY_SOUND_VOLUME = floatPreferencesKey("sound_volume")
         private val KEY_HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
         private val KEY_LAST_CELEBRATED_STAGE = intPreferencesKey("last_celebrated_stage")
         private val KEY_WEATHER_PREF = stringPreferencesKey("weather_pref")

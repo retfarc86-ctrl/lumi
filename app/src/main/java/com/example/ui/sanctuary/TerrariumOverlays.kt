@@ -13,6 +13,8 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -50,6 +52,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -68,8 +71,10 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -489,9 +494,13 @@ fun SilentKeepsakeShelfOverlay(
 fun QuietSettingsOverlay(
     companionName: String,
     soundEnabled: Boolean,
+    soundVolume: Float = 0.78f,
+    isMutedByRingerMode: Boolean = false,
     hapticsEnabled: Boolean,
     realWeatherEnabled: Boolean = false,
     onToggleSound: () -> Unit,
+    onSoundVolumeChange: (Float) -> Unit = {},
+    onSoundVolumeChangeFinished: () -> Unit = {},
     onToggleHaptics: () -> Unit,
     onToggleRealWeather: () -> Unit = {},
     onOpenLiveWallpaperSetup: () -> Unit,
@@ -532,7 +541,7 @@ fun QuietSettingsOverlay(
                 .padding(top = 52.dp, bottom = 24.dp, start = 14.dp, end = 14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // 1. Sound
+            // 1. Sound + Hairline Volume Control
             QuietToggleRow(
                 label = stringResource(R.string.terrarium_setting_sound),
                 checked = soundEnabled,
@@ -542,6 +551,27 @@ fun QuietSettingsOverlay(
                 testTag = "setting_toggle_sound",
                 onClick = onToggleSound
             )
+            QuietVolumeSliderRow(
+                label = stringResource(R.string.terrarium_setting_volume),
+                contentDescriptionBase = stringResource(R.string.terrarium_setting_volume_cd),
+                value = soundVolume,
+                enabled = soundEnabled,
+                accentColor = atmo.accent,
+                textColor = atmo.textSecondary,
+                trackColor = lineColor,
+                onValueChange = onSoundVolumeChange,
+                onValueChangeFinished = onSoundVolumeChangeFinished
+            )
+            if (soundEnabled && isMutedByRingerMode) {
+                Text(
+                    text = stringResource(R.string.terrarium_setting_ringer_muted_hint),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = atmo.textMuted,
+                    modifier = Modifier
+                        .padding(bottom = 10.dp)
+                        .testTag("setting_ringer_muted_hint")
+                )
+            }
             HairlineRule(hairline)
 
             // 2. Haptics
@@ -841,6 +871,153 @@ private fun QuietToggleRow(
                     center = center,
                     style = Stroke(width = 1.3f * density)
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuietVolumeSliderRow(
+    label: String,
+    contentDescriptionBase: String,
+    value: Float,
+    enabled: Boolean,
+    accentColor: Color,
+    textColor: Color,
+    trackColor: Color,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit
+) {
+    var isDragging by remember { mutableStateOf(false) }
+    var dragValue by remember { mutableFloatStateOf(value.coerceIn(0f, 1f)) }
+    LaunchedEffect(value, isDragging) {
+        if (!isDragging) {
+            dragValue = value.coerceIn(0f, 1f)
+        }
+    }
+
+    val latestOnChange by rememberUpdatedState(onValueChange)
+    val latestOnFinished by rememberUpdatedState(onValueChangeFinished)
+    val displayValue = dragValue.coerceIn(0f, 1f)
+    val percent = (displayValue * 100f).toInt()
+    val alphaFactor = if (enabled) 1f else 0.36f
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .padding(bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = textColor.copy(alpha = textColor.alpha * alphaFactor)
+        )
+
+        Box(
+            modifier = Modifier
+                .width(172.dp)
+                .height(48.dp)
+                .testTag("setting_volume_slider")
+                .semantics {
+                    contentDescription = "$contentDescriptionBase $percent%"
+                    progressBarRangeInfo = ProgressBarRangeInfo(displayValue, 0f..1f)
+                }
+                .pointerInput(enabled) {
+                    if (!enabled) return@pointerInput
+                    detectTapGestures { offset ->
+                        val horizontalInset = 10.dp.toPx()
+                        val usable = (size.width - horizontalInset * 2f).coerceAtLeast(1f)
+                        val fraction = ((offset.x - horizontalInset) / usable).coerceIn(0f, 1f)
+                        dragValue = fraction
+                        latestOnChange(fraction)
+                        latestOnFinished()
+                    }
+                }
+                .pointerInput(enabled) {
+                    if (!enabled) return@pointerInput
+                    detectHorizontalDragGestures(
+                        onDragStart = { startOffset ->
+                            isDragging = true
+                            val horizontalInset = 10.dp.toPx()
+                            val usable = (size.width - horizontalInset * 2f).coerceAtLeast(1f)
+                            val fraction = ((startOffset.x - horizontalInset) / usable).coerceIn(0f, 1f)
+                            dragValue = fraction
+                            latestOnChange(fraction)
+                        },
+                        onHorizontalDrag = { change, _ ->
+                            change.consume()
+                            val horizontalInset = 10.dp.toPx()
+                            val usable = (size.width - horizontalInset * 2f).coerceAtLeast(1f)
+                            val fraction = ((change.position.x - horizontalInset) / usable).coerceIn(0f, 1f)
+                            dragValue = fraction
+                            latestOnChange(fraction)
+                        },
+                        onDragEnd = {
+                            isDragging = false
+                            latestOnFinished()
+                        },
+                        onDragCancel = {
+                            isDragging = false
+                        }
+                    )
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val inset = 10f * density
+                val startX = inset
+                val endX = (size.width - inset).coerceAtLeast(startX + 1f)
+                val cy = size.height * 0.5f
+                val thumbX = startX + (endX - startX) * displayValue
+
+                // Quiet hairline track
+                drawLine(
+                    color = trackColor.copy(alpha = 0.30f * alphaFactor),
+                    start = Offset(startX, cy),
+                    end = Offset(endX, cy),
+                    strokeWidth = 1.4f * density,
+                    cap = StrokeCap.Round
+                )
+
+                // Active luminous fill line
+                if (displayValue > 0.01f) {
+                    drawLine(
+                        color = accentColor.copy(alpha = 0.86f * alphaFactor),
+                        start = Offset(startX, cy),
+                        end = Offset(thumbX, cy),
+                        strokeWidth = 1.8f * density,
+                        cap = StrokeCap.Round
+                    )
+                }
+
+                // Soft luminous node matching QuietToggleRow
+                if (enabled && displayValue > 0.01f) {
+                    val haloRadius = (if (isDragging) 13.5f else 10.5f) * density
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(accentColor.copy(alpha = 0.34f), Color.Transparent),
+                            center = Offset(thumbX, cy),
+                            radius = haloRadius
+                        ),
+                        radius = haloRadius,
+                        center = Offset(thumbX, cy)
+                    )
+                    drawCircle(
+                        color = accentColor,
+                        radius = (if (isDragging) 5.2f else 4.4f) * density,
+                        center = Offset(thumbX, cy)
+                    )
+                } else {
+                    drawCircle(
+                        color = trackColor.copy(alpha = 0.65f * alphaFactor),
+                        radius = 4.4f * density,
+                        center = Offset(thumbX, cy),
+                        style = Stroke(width = 1.3f * density)
+                    )
+                }
             }
         }
     }
