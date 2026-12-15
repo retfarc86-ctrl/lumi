@@ -346,9 +346,14 @@ internal fun finalizeAcousticBuffer(
 ): ShortArray {
     if (raw.isEmpty()) return ShortArray(0)
 
-    // 1. Remove DC offset
+    // 1. Sanitize non-finite samples & remove DC offset
     var sum = 0.0
-    for (s in raw) sum += s
+    for (i in raw.indices) {
+        val sample = raw[i]
+        val safe = if (sample.isFinite()) sample else 0.0
+        raw[i] = safe
+        sum += safe
+    }
     val mean = sum / raw.size
     for (i in raw.indices) {
         raw[i] -= mean

@@ -85,6 +85,7 @@ class MainActivity : ComponentActivity() {
             !firstFrameComposed && SystemClock.uptimeMillis() < splashKeepDeadlineMs
         }
         super.onCreate(savedInstanceState)
+        volumeControlStream = AudioManager.STREAM_MUSIC
 
         splashScreen.setOnExitAnimationListener { splashProvider ->
             runCatching {

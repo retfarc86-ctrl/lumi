@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.util.Log
 import com.example.data.KeepsakeKind
 import com.example.data.LumiGesture
 import com.example.data.VoiceEmotion
@@ -345,6 +346,8 @@ class SensoryFeedbackEngine(context: Context) {
             runCatching {
                 val pcm = resolveCueBuffer(cue, isQuiet)
                 playPcmBuffer(pcm)
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to play sound cue=$cue", err)
             }
         }
     }
@@ -363,6 +366,8 @@ class SensoryFeedbackEngine(context: Context) {
             runCatching {
                 val pcm = resolveCueBuffer(SoundCue.CURIOUS_NOTE, isQuiet)
                 playPcmBuffer(pcm)
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to play volume preview", err)
             }
         }
     }
@@ -391,7 +396,7 @@ class SensoryFeedbackEngine(context: Context) {
         scope.launch {
             runCatching {
                 val key = KeepsakeCacheKey(kind, pitchIndex, seed, isQuiet)
-                val cached = synchronized(cacheLock) { keepsakeLruCache[key] }
+                val cached = synchronized(cacheLock) { keepsakeLruCache[key] }?.takeIf { isAudiblePcm(it) }
                 val pcm = cached ?: TerrariumAcousticSynth.synthesizeKeepsake(
                     kind = kind,
                     pitchIndex = pitchIndex,
@@ -401,11 +406,15 @@ class SensoryFeedbackEngine(context: Context) {
                         variationSeed = (seed * 31L) xor (pitchIndex * 131L) xor (if (isQuiet) 0x9E37L else 0x1337L)
                     )
                 ).also { rendered ->
-                    synchronized(cacheLock) {
-                        keepsakeLruCache[key] = rendered
+                    if (isAudiblePcm(rendered)) {
+                        synchronized(cacheLock) {
+                            keepsakeLruCache[key] = rendered
+                        }
                     }
                 }
                 playPcmBuffer(pcm)
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to play keepsake tone kind=$kind", err)
             }
         }
     }
@@ -481,34 +490,53 @@ class SensoryFeedbackEngine(context: Context) {
             existing = pool[pick]
         }
 
-        if (existing != null) return existing
+        if (existing != null && isAudiblePcm(existing)) return existing
 
         val variantSeed = (cue.ordinal.toLong() * 1009L) + (slotIndex.toLong() * 7919L) + (if (isQuiet) 31337L else 17L)
         val synthesized = TerrariumAcousticSynth.synthesizeCue(
             cue = cue,
             options = AcousticRenderOptions(quietEnvironment = isQuiet, variationSeed = variantSeed)
         )
-        synchronized(cacheLock) {
-            val pool = foleyVariantPool.getOrPut(key) { arrayOfNulls(FOLEY_VARIANTS_PER_CUE) }
-            pool[slotIndex] = synthesized
+        if (isAudiblePcm(synthesized)) {
+            synchronized(cacheLock) {
+                val pool = foleyVariantPool.getOrPut(key) { arrayOfNulls(FOLEY_VARIANTS_PER_CUE) }
+                pool[slotIndex] = synthesized
+            }
         }
         return synthesized
     }
 
+    private fun isAudiblePcm(pcm: ShortArray): Boolean {
+        if (pcm.isEmpty()) return false
+        for (sample in pcm) {
+            if (sample >= MIN_AUDIBLE_PCM_SAMPLE || sample <= -MIN_AUDIBLE_PCM_SAMPLE) {
+                return true
+            }
+        }
+        return false
+    }
+
     private suspend fun playPcmBuffer(pcm: ShortArray) {
-        if (pcm.isEmpty()) return
+        if (!isAudiblePcm(pcm)) return
         val userVol = soundVolume.coerceIn(0f, 1f)
         if (userVol <= MIN_AUDIBLE_VOLUME) return
         if (!activeTrackSemaphore.tryAcquire()) return
 
         var track: AudioTrack? = null
         try {
-            val byteSize = pcm.size * 2
-            val minBuf = AudioTrack.getMinBufferSize(
+            val rawByteSize = pcm.size * 2
+            val halMinBuf = AudioTrack.getMinBufferSize(
                 ACOUSTIC_SAMPLE_RATE,
                 AudioFormat.CHANNEL_OUT_MONO,
                 AudioFormat.ENCODING_PCM_16BIT
-            ).coerceAtLeast(byteSize)
+            )
+            val rawTargetBytes = if (halMinBuf > 0) maxOf(halMinBuf, rawByteSize) else rawByteSize
+            val alignedBufferBytes = if (rawTargetBytes % 2 == 0) rawTargetBytes else rawTargetBytes + 1
+            val playbackBuffer = if (alignedBufferBytes > rawByteSize) {
+                pcm.copyOf(alignedBufferBytes / 2)
+            } else {
+                pcm
+            }
 
             val builtTrack = AudioTrack.Builder()
                 .setAudioAttributes(
@@ -524,24 +552,31 @@ class SensoryFeedbackEngine(context: Context) {
                         .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                         .build()
                 )
-                .setBufferSizeInBytes(minBuf)
+                .setBufferSizeInBytes(alignedBufferBytes)
                 .setTransferMode(AudioTrack.MODE_STATIC)
                 .build()
             track = builtTrack
 
-            if (builtTrack.state != AudioTrack.STATE_INITIALIZED) return
-
-            // Perceptual loudness curve: fine precision at gentle levels, full headroom at 100%
-            val perceptualGain = (userVol * userVol * 0.50f + userVol * 0.50f).coerceIn(0.02f, 1.0f)
-            builtTrack.setVolume(perceptualGain)
-
-            val written = builtTrack.write(pcm, 0, pcm.size)
-            if (written > 0) {
-                builtTrack.play()
-                // Buffer already includes +100ms trailing silence; add +300ms margin for OS/Bluetooth latency
-                val durationMs = ((pcm.size * 1000L) / ACOUSTIC_SAMPLE_RATE) + BLUETOOTH_TAIL_MARGIN_MS
-                delay(durationMs)
+            // In MODE_STATIC, a freshly constructed AudioTrack starts in STATE_NO_STATIC_DATA
+            // and transitions to STATE_INITIALIZED only AFTER write() loads the static PCM frames.
+            if (builtTrack.state == AudioTrack.STATE_UNINITIALIZED) {
+                Log.w(TAG, "AudioTrack creation returned STATE_UNINITIALIZED (bufBytes=$alignedBufferBytes)")
+                return
             }
+
+            val written = builtTrack.write(playbackBuffer, 0, playbackBuffer.size)
+            if (written <= 0 || builtTrack.state != AudioTrack.STATE_INITIALIZED) {
+                Log.w(TAG, "AudioTrack static write failed (written=$written, state=${builtTrack.state})")
+                return
+            }
+
+            val perceptualGain = computePerceptualVolumeGain(userVol)
+            builtTrack.setVolume(perceptualGain)
+            builtTrack.play()
+
+            // Buffer already includes +100ms trailing silence; add +300ms margin for OS/Bluetooth latency
+            val durationMs = ((playbackBuffer.size * 1000L) / ACOUSTIC_SAMPLE_RATE) + BLUETOOTH_TAIL_MARGIN_MS
+            delay(durationMs)
         } finally {
             track?.let {
                 runCatching { it.stop() }
@@ -552,12 +587,24 @@ class SensoryFeedbackEngine(context: Context) {
     }
 
     companion object {
+        private const val TAG = "SensoryFeedbackEngine"
         const val DEFAULT_SOUND_VOLUME = 0.78f
         private const val MIN_AUDIBLE_VOLUME = 0.01f
+        private const val MIN_AUDIBLE_PCM_SAMPLE = 32
         private const val MAX_CONCURRENT_TRACKS = 3
         private const val FOLEY_VARIANTS_PER_CUE = 3
         private const val MAX_KEEPSAKE_CACHE_ENTRIES = 16
         private const val BLUETOOTH_TAIL_MARGIN_MS = 300L
+
+        /**
+         * Perceptual gain mapping for AudioTrack.setVolume (0.0f..1.0f):
+         * provides smooth precision at quiet settings while reaching full 1.0f headroom at max.
+         */
+        internal fun computePerceptualVolumeGain(volume: Float): Float {
+            val v = volume.coerceIn(0f, 1f)
+            if (v <= MIN_AUDIBLE_VOLUME) return 0f
+            return (v * v * 0.50f + v * 0.50f).coerceIn(0.02f, 1.0f)
+        }
 
         private val CACHED_FOLEY_CUES = setOf(
             SoundCue.GLASS_KNOCK,

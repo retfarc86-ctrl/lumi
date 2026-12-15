@@ -960,7 +960,10 @@ private fun QuietVolumeSliderRow(
                             latestOnFinished()
                         },
                         onDragCancel = {
-                            isDragging = false
+                            if (isDragging) {
+                                isDragging = false
+                                latestOnFinished()
+                            }
                         }
                     )
                 },
