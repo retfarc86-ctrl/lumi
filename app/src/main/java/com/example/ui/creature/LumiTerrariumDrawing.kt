@@ -1,0 +1,321 @@
+package com.example.ui.creature
+
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import com.example.data.HabitatActivity
+import com.example.data.LightCharm
+import com.example.data.WeatherAmbience
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.hypot
+
+/**
+ * Modular Canvas drawing pipeline for [LivingCreatureCanvas].
+ * Preserves the exact z-order of every visual layer while decomposing each layer
+ * into compact helper methods.
+ */
+internal fun DrawScope.drawLumiTerrarium(state: LumiTerrariumState) {
+    if (size.width <= 1f || size.height <= 1f) return
+
+    @Suppress("UNUSED_VARIABLE")
+    val tick = state.frameTick
+
+    val center = if (state.posX == 0f && state.posY == 0f) {
+        Offset(size.width * 0.5f, size.height * 0.48f)
+    } else {
+        Offset(state.posX, state.posY)
+    }
+    val radius = (size.minDimension * 0.225f).coerceIn(72f, 175f)
+    val baseFloorY = size.height * 0.73f
+    val effectiveFloorY = maxOf(
+        baseFloorY,
+        (center.y + radius * 0.96f * state.squashY).coerceAtMost(size.height * 0.95f)
+    )
+
+    drawBackdropAndHabitatLayer(state, center, radius, effectiveFloorY)
+    drawRipplesAndAurasLayer(state, center, radius)
+    drawCreatureAndCharmLayer(state, center, radius, effectiveFloorY)
+    drawForegroundKeepsakesAndGlassLayer(state, radius, baseFloorY)
+    drawSparkleParticles(state.particles)
+}
+
+private fun DrawScope.drawBackdropAndHabitatLayer(
+    state: LumiTerrariumState,
+    center: Offset,
+    radius: Float,
+    effectiveFloorY: Float
+) {
+    val env = state.environment
+    val aura = state.appearance.auraColor
+
+    drawPoeticCircadianSky(
+        aura = aura,
+        timePhase = env.timePhase,
+        isNapping = env.isNapping,
+        timeSec = state.timeSec,
+        motes = state.ambientMotes,
+        bokehOrbs = state.bokehOrbs,
+        creatureCenter = center,
+        floorY = effectiveFloorY,
+        parallaxOffset = Offset(state.parallaxX, state.parallaxY),
+        shootingStar = state.shootingStar,
+        ambientDarkness = state.smoothedDarkness,
+        mannerCalmFactor = state.mannerCalmFactor,
+        lunarPhase = env.lunarPhase
+    )
+
+    drawRealWeatherSkyModifiers(
+        liveWeather = env.liveWeather,
+        timePhase = env.timePhase,
+        isNapping = env.isNapping,
+        stormFlashAlpha = state.glassState.stormFlashAlpha,
+        timeSec = state.timeSec
+    )
+
+    drawAccumulatingWatercolorWash(
+        washState = state.watercolorWash,
+        timePhase = env.timePhase,
+        isNapping = env.isNapping,
+        isFocusRunning = false,
+        focusProgress = 0f,
+        auraColor = aura,
+        timeSec = state.timeSec
+    )
+
+    state.weatherState.drawWeatherBackdropAndParticles(
+        scope = this,
+        weather = env.weatherAmbience,
+        timePhase = env.timePhase,
+        isNapping = env.isNapping,
+        auraColor = aura,
+        creatureCenter = center,
+        creatureRadius = radius,
+        timeSec = state.timeSec
+    )
+
+    drawNookFloorTrace(
+        pos = state.habitat.nookFloorTracePos,
+        remainingSec = state.habitat.nookFloorTraceTimer,
+        auraColor = aura,
+        timeSec = state.timeSec
+    )
+    drawChargingPortStream(
+        sparks = state.habitat.chargingSparks,
+        auraColor = aura,
+        isCharging = env.deviceState.isCharging,
+        timeSec = state.timeSec
+    )
+    drawQuietLampFlame(
+        anchor = state.habitat.lampAnchorPosition(size.width, size.height),
+        auraColor = aura,
+        timePhase = env.timePhase,
+        timeSec = state.timeSec,
+        intensity = state.habitat.lampActiveIntensity
+    )
+    drawFreeAmbientMote(
+        pos = state.habitat.freeMotePos,
+        active = state.habitat.freeMoteActive && state.habitat.activity == HabitatActivity.CHASE_MOTE,
+        auraColor = aura,
+        timeSec = state.timeSec
+    )
+}
+
+private fun DrawScope.drawRipplesAndAurasLayer(
+    state: LumiTerrariumState,
+    center: Offset,
+    radius: Float
+) {
+    val env = state.environment
+    val ses = state.session
+    val aura = state.appearance.auraColor
+
+    drawAuraRipples(state.ripples)
+    drawFingerLightTrail(state.habitat.fingerTrail)
+
+    val warmFinger = state.lastWarmFingerPos
+    if (warmFinger != null && state.fingerWarmthAlpha > 0.01f) {
+        drawGlassFingerWarmth(
+            fingerPos = warmFinger,
+            auraColor = aura,
+            timeSec = state.timeSec,
+            intensity = state.fingerWarmthAlpha
+        )
+    }
+
+    if (env.deviceState.isCharging) {
+        drawChargingShimmer(
+            center = center,
+            baseRadius = radius,
+            timeSec = state.timeSec
+        )
+    }
+
+    if (ses.isListeningVoice) {
+        drawListeningWaves(
+            center = center,
+            baseRadius = radius,
+            aura = aura,
+            voiceLevel = ses.voiceLevel,
+            timeSec = state.timeSec
+        )
+    }
+
+    val emotionToGlow = state.gestureEmotionTint ?: ses.activeVoiceEmotion
+    if (emotionToGlow != null) {
+        val intensity = if (state.emotionAuraTimer > 0f) {
+            (state.emotionAuraTimer / 3.2f).coerceIn(0f, 1f)
+        } else {
+            0.55f
+        }
+        drawVoiceEmotionAura(
+            center = center,
+            baseRadius = radius,
+            emotion = emotionToGlow,
+            intensity = intensity,
+            timeSec = state.timeSec
+        )
+    }
+}
+
+private fun DrawScope.drawCreatureAndCharmLayer(
+    state: LumiTerrariumState,
+    center: Offset,
+    radius: Float,
+    effectiveFloorY: Float
+) {
+    val app = state.appearance
+    val env = state.environment
+
+    val secondaryLag = Offset(
+        x = (state.followX - center.x).coerceIn(-radius * 0.22f, radius * 0.22f),
+        y = (state.followY - center.y).coerceIn(-radius * 0.22f, radius * 0.22f)
+    )
+    val totalTiltDeg = state.tiltDeg + state.spinAngleDeg
+    val currentStretchMag = hypot(state.strainE1, state.strainE2)
+    val screenStretchAngleDeg = if (currentStretchMag > 0.002f) {
+        0.5f * atan2(state.strainE2, state.strainE1) * (180f / PI.toFloat())
+    } else 0f
+    val localStretchAngleDeg = screenStretchAngleDeg - totalTiltDeg
+
+    val lampAnchorPos = state.habitat.lampAnchorPosition(size.width, size.height)
+    val lampDx = lampAnchorPos.x - center.x
+    val lampDy = lampAnchorPos.y - center.y
+    val lampDist = hypot(lampDx, lampDy).coerceAtLeast(1f)
+    val lampRimDir = Offset(lampDx / lampDist, lampDy / lampDist)
+
+    drawDigitalCreature(
+        center = center,
+        baseRadius = radius,
+        scaleX = state.squashX,
+        scaleY = state.squashY,
+        tiltDeg = totalTiltDeg,
+        gazeOffset = Offset(state.gazeX, state.gazeY),
+        blinkProgress = state.blinkProgress,
+        expression = state.resolveCurrentExpression(),
+        aura = app.auraColor,
+        blushIntensity = maxOf(
+            (state.petHappyTimer / 1.45f).coerceIn(0f, 1f),
+            (state.hugBlissTimer / 2.0f).coerceIn(0f, 1f),
+            if (env.weatherAmbience == WeatherAmbience.WINTER_SNOW) 0.24f else 0f
+        ),
+        timeSec = state.timeSec,
+        floorY = effectiveFloorY,
+        growthStage = app.growthStage,
+        personality = app.personality,
+        leftBlinkProgress = state.leftBlinkProgress,
+        rightBlinkProgress = state.rightBlinkProgress,
+        drowsyLidAmount = state.drowsyLidAmount,
+        internalMotes = state.internalMotes,
+        auraFollowOffset = secondaryLag,
+        stretchAngleDeg = localStretchAngleDeg,
+        stretchIntensity = currentStretchMag,
+        pullFaceShift = Offset(state.pullFaceX, state.pullFaceY),
+        livingTint = app.livingTint,
+        ambientDarkness = state.smoothedDarkness,
+        tiltOffset = Offset(env.deviceState.tiltX, env.deviceState.tiltY),
+        lampRimDirection = lampRimDir,
+        lampRimIntensity = state.habitat.lampActiveIntensity,
+        meltAmount = state.meltAmount,
+        mannerCalmFactor = state.mannerCalmFactor
+    )
+
+    if (app.equippedCharm != LightCharm.NONE) {
+        drawLightCharm(
+            charm = app.equippedCharm,
+            center = center,
+            baseRadius = radius,
+            scaleX = state.squashX,
+            scaleY = state.squashY,
+            tiltDeg = totalTiltDeg,
+            aura = app.auraColor,
+            timeSec = state.timeSec,
+            inertiaOffset = Offset(secondaryLag.x * 0.85f, secondaryLag.y * 0.85f),
+            stretchAngleDeg = localStretchAngleDeg,
+            stretchIntensity = currentStretchMag
+        )
+    }
+}
+
+private fun DrawScope.drawForegroundKeepsakesAndGlassLayer(
+    state: LumiTerrariumState,
+    radius: Float,
+    baseFloorY: Float
+) {
+    val env = state.environment
+    val aura = state.appearance.auraColor
+    val thresholds = state.thresholds
+
+    val floorDrop = state.session.groundKeepsake
+    if (floorDrop != null) {
+        val dropCenter = Offset(
+            x = size.width * floorDrop.normX.coerceIn(0.14f, 0.34f),
+            y = (baseFloorY + thresholds.keepsakeFloorOffsetPx).coerceAtMost(size.height - thresholds.keepsakeHitRadiusPx)
+        )
+        drawKeepsakeFragment(
+            kind = floorDrop.kind,
+            seed = floorDrop.seed,
+            collectedMillis = floorDrop.droppedAtMillis,
+            center = dropCenter,
+            baseRadius = (radius * 0.165f).coerceIn(13f * thresholds.density, 21f * thresholds.density),
+            timeSec = state.timeSec,
+            glowBoost = 0f,
+            restingOnFloor = true
+        )
+    }
+
+    val pickupArc = state.activePickupArc
+    if (pickupArc != null) {
+        drawKeepsakePickupArc(
+            arc = pickupArc,
+            targetPos = Offset(size.width - thresholds.dotTargetInsetPx, size.height - thresholds.dotTargetInsetPx),
+            timeSec = state.timeSec
+        )
+    }
+
+    drawPlacedTreat(
+        placed = state.habitat.placedTreat,
+        creatureRadius = radius,
+        timeSec = state.timeSec
+    )
+
+    drawOfferedLightBubble(
+        engine = state.innerLifeEngine,
+        auraColor = aura,
+        timeSec = state.timeSec,
+        ambientDarkness = state.smoothedDarkness,
+        mannerCalmFactor = state.mannerCalmFactor
+    )
+
+    drawFrontGlassPhysics(
+        glass = state.glassState,
+        timePhase = env.timePhase,
+        isNapping = env.isNapping,
+        ambientDarkness = state.smoothedDarkness
+    )
+
+    drawHoldChargeRing(
+        charge = state.holdCharge,
+        auraColor = aura,
+        timeSec = state.timeSec
+    )
+}

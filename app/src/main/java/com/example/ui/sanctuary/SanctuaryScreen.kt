@@ -73,6 +73,10 @@ import com.example.sensory.computeLunarPhase
 import com.example.sensory.rememberDeviceEnvironmentState
 import com.example.ui.creature.CircadianSkyBackdrop
 import com.example.ui.creature.LivingCreatureCanvas
+import com.example.ui.creature.LumiTerrariumAppearance
+import com.example.ui.creature.LumiTerrariumCallbacks
+import com.example.ui.creature.LumiTerrariumEnvironment
+import com.example.ui.creature.LumiTerrariumSession
 import com.example.ui.theme.LocalSanctuaryAtmosphere
 import com.example.ui.theme.ProvideSanctuaryAtmosphere
 import com.example.ui.theme.findActivityOrNull
@@ -403,65 +407,73 @@ fun SanctuaryScreen(
 
                     // Full-bleed living glass terrarium across all screen sizes
                     LivingCreatureCanvas(
-                        auraColor = aura,
-                        mood = mood,
-                        timePhase = resolvedPhase,
-                        isNapping = false,
-                        activeMode = SanctuaryMode.HOME,
-                        selectedToy = PlayToy.LIGHT_BALL,
-                        pendingTreat = null,
-                        onPetCompleted = { isHug -> viewModel.onPetSessionCompleted(isHug) },
-                        onWakeFromNap = {},
-                        onTreatConsumed = { viewModel.onTreatConsumed(it) },
-                        onPlayAction = { viewModel.onPlayInteractionCompleted(it) },
-                        affectionTrait = profile.affectionTrait,
-                        curiosityTrait = profile.curiosityTrait,
-                        calmTrait = profile.calmTrait,
-                        favoriteTreat = favoriteTreat,
-                        equippedCharm = equippedCharm,
-                        deviceState = deviceState,
-                        sensoryEngine = sensoryEngine,
-                        isListeningVoice = voiceListenState.isListening,
-                        voiceLevel = voiceListenState.voiceLevel,
-                        growthStage = profile.growthStage(),
-                        personality = profile.personalityArchetype(),
-                        gestureEvent = gestureEvent,
-                        activeVoiceEmotion = activeVoiceEmotion,
-                        onDoubleTapGesture = { viewModel.triggerRandomUnlockedGesture() },
-                        weatherAmbience = resolvedWeather,
-                        lampActive = lampActive,
-                        startupAbsenceMinutes = startupAbsenceMinutes,
-                        fullness = profile.effectiveFullness(now),
-                        onCanvasInteracted = {
-                            if (dockExpanded) dockExpanded = false
-                        },
-                        onCancelVoiceListen = { voiceController.cancelListening() },
-                        groundKeepsake = groundKeepsake,
-                        onCollectKeepsake = { drop -> viewModel.collectGroundKeepsake(drop) },
-                        livingTint = livingTint,
-                        livingHabits = livingHabits,
-                        liveWeather = activeLiveWeather,
-                        lunarPhase = lunarPhase,
-                        favoriteNook = favoriteNook,
-                        onRecordTactileNook = { nx, ny, kind -> viewModel.recordTactileNook(nx, ny, kind) },
-                        innerLifeState = innerLifeState,
-                        onNotifyUserTouchPulse = { viewModel.onUserInteractionPulse() },
-                        onNotifyGlassKnock = {
-                            viewModel.onUserInteractionPulse(
-                                eventKind = EpisodicEventKind.GLASS_KNOCK_RESPONDED,
-                                summary = "ガラスをノックして呼んでくれた",
-                                dClinginess = 0.04f,
-                                dPlayfulness = 0.04f,
-                                dAbsorption = -0.06f,
-                                dReserve = -0.05f,
-                                quirkHint = QuirkKind.EDGE_TAPPER,
-                                quirkGain = 0.03f
-                            )
-                        },
-                        onInitiativeBidTriggered = { kind -> viewModel.onInitiativeBidTriggered(kind) },
-                        onInitiativeBidResolved = { kind, accepted -> viewModel.onInitiativeBidResolved(kind, accepted) },
-                        onAmbientQuirkSignal = { kind, gain -> viewModel.onAmbientQuirkSignal(kind, gain) },
-                        onConsumeMemoryEcho = { viewModel.consumeMemoryEcho() }
+                        appearance = LumiTerrariumAppearance(
+                            auraColor = aura,
+                            mood = mood,
+                            growthStage = profile.growthStage(),
+                            personality = profile.personalityArchetype(),
+                            equippedCharm = equippedCharm,
+                            livingTint = livingTint,
+                            favoriteTreat = favoriteTreat,
+                            affectionTrait = profile.affectionTrait,
+                            curiosityTrait = profile.curiosityTrait,
+                            calmTrait = profile.calmTrait
+                        ),
+                        environment = LumiTerrariumEnvironment(
+                            timePhase = resolvedPhase,
+                            isNapping = false,
+                            weatherAmbience = resolvedWeather,
+                            liveWeather = activeLiveWeather,
+                            lunarPhase = lunarPhase,
+                            deviceState = deviceState,
+                            lampActive = lampActive,
+                            startupAbsenceMinutes = startupAbsenceMinutes,
+                            fullness = profile.effectiveFullness(now)
+                        ),
+                        session = LumiTerrariumSession(
+                            activeMode = SanctuaryMode.HOME,
+                            selectedToy = PlayToy.LIGHT_BALL,
+                            pendingTreat = null,
+                            isListeningVoice = voiceListenState.isListening,
+                            voiceLevel = voiceListenState.voiceLevel,
+                            gestureEvent = gestureEvent,
+                            activeVoiceEmotion = activeVoiceEmotion,
+                            groundKeepsake = groundKeepsake,
+                            livingHabits = livingHabits,
+                            favoriteNook = favoriteNook,
+                            innerLifeState = innerLifeState
+                        ),
+                        callbacks = LumiTerrariumCallbacks(
+                            onPetCompleted = { isHug -> viewModel.onPetSessionCompleted(isHug) },
+                            onWakeFromNap = {},
+                            onTreatConsumed = { viewModel.onTreatConsumed(it) },
+                            onPlayAction = { viewModel.onPlayInteractionCompleted(it) },
+                            onDoubleTapGesture = { viewModel.triggerRandomUnlockedGesture() },
+                            onCanvasInteracted = {
+                                if (dockExpanded) dockExpanded = false
+                            },
+                            onCancelVoiceListen = { voiceController.cancelListening() },
+                            onCollectKeepsake = { drop -> viewModel.collectGroundKeepsake(drop) },
+                            onRecordTactileNook = { nx, ny, kind -> viewModel.recordTactileNook(nx, ny, kind) },
+                            onNotifyUserTouchPulse = { viewModel.onUserInteractionPulse() },
+                            onNotifyGlassKnock = {
+                                viewModel.onUserInteractionPulse(
+                                    eventKind = EpisodicEventKind.GLASS_KNOCK_RESPONDED,
+                                    summary = "ガラスをノックして呼んでくれた",
+                                    dClinginess = 0.04f,
+                                    dPlayfulness = 0.04f,
+                                    dAbsorption = -0.06f,
+                                    dReserve = -0.05f,
+                                    quirkHint = QuirkKind.EDGE_TAPPER,
+                                    quirkGain = 0.03f
+                                )
+                            },
+                            onInitiativeBidTriggered = { kind -> viewModel.onInitiativeBidTriggered(kind) },
+                            onInitiativeBidResolved = { kind, accepted -> viewModel.onInitiativeBidResolved(kind, accepted) },
+                            onAmbientQuirkSignal = { kind, gain -> viewModel.onAmbientQuirkSignal(kind, gain) },
+                            onConsumeMemoryEcho = { viewModel.consumeMemoryEcho() }
+                        ),
+                        sensoryEngine = sensoryEngine
                     )
 
                     // Minimal bottom-right luminous dot trigger & floating line-art icons

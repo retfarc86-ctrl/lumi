@@ -53,14 +53,11 @@ import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
 import com.example.R
 import com.example.data.AuraColor
-import com.example.data.CompanionMood
-import com.example.data.PlayToy
-import com.example.data.SanctuaryMode
 import com.example.data.TimeOfDayPhase
 import com.example.data.onGoogleSignInClicked
 import com.example.sensory.LunarPhaseInfo
 import com.example.sensory.computeLunarPhase
-import com.example.ui.creature.LivingCreatureCanvas
+import com.example.ui.creature.AuthPreviewOrbCanvas
 import com.example.ui.theme.LocalSanctuaryAtmosphere
 import com.example.ui.theme.lumiPressScale
 
@@ -143,19 +140,10 @@ fun AuthScreen(
             .fillMaxSize()
             .graphicsLayer { alpha = layerAlpha }
     ) {
-        LivingCreatureCanvas(
-            auraColor = AuraColor.MOONBEAM,
-            mood = if (isSigningIn || !showChrome) CompanionMood.BLISSFUL else CompanionMood.CALM,
+        AuthPreviewOrbCanvas(
             timePhase = timePhase,
-            isNapping = false,
-            activeMode = SanctuaryMode.HOME,
-            selectedToy = PlayToy.LIGHT_BALL,
-            pendingTreat = null,
-            onPetCompleted = {},
-            onWakeFromNap = {},
-            onTreatConsumed = {},
-            onPlayAction = {},
-            previewOnly = true,
+            auraColor = AuraColor.MOONBEAM,
+            isBlissful = isSigningIn || !showChrome,
             lunarPhase = lunarPhase,
             modifier = Modifier.fillMaxSize()
         )
