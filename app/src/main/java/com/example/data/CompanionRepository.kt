@@ -19,10 +19,56 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
+interface CompanionStore {
+    fun observeCompanion(userId: String): Flow<CompanionProfile?>
+    fun observeMemories(userId: String): Flow<List<MemoryEntry>>
+    fun observeKeepsakes(userId: String): Flow<List<KeepsakeEntry>>
+    fun allocateKeepsakeId(userId: String): String
+    suspend fun ensureCompanionExists(userId: String): Result<Unit>
+    suspend fun recordCareAction(
+        userId: String,
+        newFullness: Int,
+        newHappiness: Int,
+        newBondExp: Long,
+        newBondLevel: Long,
+        newPetCount: Long,
+        newFeedCount: Long,
+        newPlayCount: Long,
+        newAffectionTrait: Long? = null,
+        newCuriosityTrait: Long? = null,
+        newCalmTrait: Long? = null,
+        newFavoriteTreat: String? = null,
+        newUsualVisitPhase: String? = null
+    ): Result<Unit>
+    suspend fun updateProfile(
+        userId: String,
+        name: String,
+        auraColor: AuraColor
+    ): Result<Unit>
+    suspend fun updateCharm(
+        userId: String,
+        charm: LightCharm
+    ): Result<Unit>
+    suspend fun addMemory(
+        userId: String,
+        category: MemoryCategory,
+        message: String
+    ): Result<Unit>
+    suspend fun deleteMemory(userId: String, memoryId: String): Result<Unit>
+    suspend fun addKeepsake(
+        userId: String,
+        kind: KeepsakeKind,
+        seed: Long,
+        tonePitchIndex: Long,
+        documentId: String? = null
+    ): Result<String>
+    suspend fun deleteKeepsake(userId: String, keepsakeId: String): Result<Unit>
+}
+
 class CompanionRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth
-) {
+) : CompanionStore {
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id)
@@ -48,7 +94,7 @@ class CompanionRepository(
         db.collection("users").document(userId)
             .collection("keepsakes")
 
-    fun observeCompanion(userId: String): Flow<CompanionProfile?> = flow {
+    override fun observeCompanion(userId: String): Flow<CompanionProfile?> = flow {
         val uid = requireSignedInOwner(userId)
         val path = "users/$uid/companions/$MAIN_COMPANION_DOC_ID"
         emitAll(
@@ -75,7 +121,7 @@ class CompanionRepository(
         )
     }
 
-    fun observeMemories(userId: String): Flow<List<MemoryEntry>> = flow {
+    override fun observeMemories(userId: String): Flow<List<MemoryEntry>> = flow {
         val uid = requireSignedInOwner(userId)
         val path = "users/$uid/memories"
         emitAll(
@@ -103,7 +149,7 @@ class CompanionRepository(
         )
     }
 
-    fun observeKeepsakes(userId: String): Flow<List<KeepsakeEntry>> = flow {
+    override fun observeKeepsakes(userId: String): Flow<List<KeepsakeEntry>> = flow {
         val uid = requireSignedInOwner(userId)
         val path = "users/$uid/keepsakes"
         emitAll(
@@ -131,10 +177,10 @@ class CompanionRepository(
         )
     }
 
-    fun allocateKeepsakeId(userId: String): String =
+    override fun allocateKeepsakeId(userId: String): String =
         keepsakesCollection(userId).document().id
 
-    suspend fun ensureCompanionExists(userId: String): Result<Unit> {
+    override suspend fun ensureCompanionExists(userId: String): Result<Unit> {
         val docPath = "users/$userId/companions/$MAIN_COMPANION_DOC_ID"
         return try {
             val uid = requireSignedInOwner(userId)
@@ -182,7 +228,7 @@ class CompanionRepository(
         }
     }
 
-    suspend fun recordCareAction(
+    override suspend fun recordCareAction(
         userId: String,
         newFullness: Int,
         newHappiness: Int,
@@ -191,11 +237,11 @@ class CompanionRepository(
         newPetCount: Long,
         newFeedCount: Long,
         newPlayCount: Long,
-        newAffectionTrait: Long? = null,
-        newCuriosityTrait: Long? = null,
-        newCalmTrait: Long? = null,
-        newFavoriteTreat: String? = null,
-        newUsualVisitPhase: String? = null
+        newAffectionTrait: Long?,
+        newCuriosityTrait: Long?,
+        newCalmTrait: Long?,
+        newFavoriteTreat: String?,
+        newUsualVisitPhase: String?
     ): Result<Unit> {
         val docPath = "users/$userId/companions/$MAIN_COMPANION_DOC_ID"
         return try {
@@ -245,7 +291,7 @@ class CompanionRepository(
         }
     }
 
-    suspend fun updateProfile(
+    override suspend fun updateProfile(
         userId: String,
         name: String,
         auraColor: AuraColor
@@ -271,7 +317,7 @@ class CompanionRepository(
         }
     }
 
-    suspend fun updateCharm(
+    override suspend fun updateCharm(
         userId: String,
         charm: LightCharm
     ): Result<Unit> {
@@ -293,7 +339,7 @@ class CompanionRepository(
         }
     }
 
-    suspend fun addMemory(
+    override suspend fun addMemory(
         userId: String,
         category: MemoryCategory,
         message: String
@@ -320,7 +366,7 @@ class CompanionRepository(
         }
     }
 
-    suspend fun deleteMemory(userId: String, memoryId: String): Result<Unit> {
+    override suspend fun deleteMemory(userId: String, memoryId: String): Result<Unit> {
         val docPath = "users/$userId/memories/$memoryId"
         return try {
             val uid = requireSignedInOwner(userId)
@@ -335,12 +381,12 @@ class CompanionRepository(
         }
     }
 
-    suspend fun addKeepsake(
+    override suspend fun addKeepsake(
         userId: String,
         kind: KeepsakeKind,
         seed: Long,
         tonePitchIndex: Long,
-        documentId: String? = null
+        documentId: String?
     ): Result<String> {
         val colPath = "users/$userId/keepsakes"
         return try {
@@ -369,7 +415,7 @@ class CompanionRepository(
         }
     }
 
-    suspend fun deleteKeepsake(userId: String, keepsakeId: String): Result<Unit> {
+    override suspend fun deleteKeepsake(userId: String, keepsakeId: String): Result<Unit> {
         val docPath = "users/$userId/keepsakes/$keepsakeId"
         return try {
             val uid = requireSignedInOwner(userId)

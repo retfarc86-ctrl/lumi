@@ -92,6 +92,7 @@ private fun LumiTerrariumState.stepHoldAndHug(dt: Float, radius: Float) {
         if (holdCharge.elapsedSec >= HOLD_CHARGE_DURATION_SEC) {
             holdCharge.latched = true
             triggerHaptic(HapticCue.PURR_TICK)
+            sensoryEngine?.playSound(SoundCue.TREAT_CHARGE_READY)
         }
     }
 

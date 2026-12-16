@@ -12,6 +12,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -21,8 +23,6 @@ import com.example.data.AuraColor
 import com.example.data.GrowthStage
 import com.example.data.PersonalityArchetype
 import com.example.data.TimeOfDayPhase
-import com.example.sensory.LunarPhaseInfo
-import com.example.sensory.computeLunarPhase
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -51,25 +51,11 @@ private class AuthPreviewOrbState {
     var doubleBlinkPending: Boolean = false
     var blushIntensity: Float = 0f
 
-    val bokehOrbs: List<BokehOrb> = createDefaultBokehOrbs()
     val internalMotes: List<InternalOrbMote> = createDefaultInternalMotes()
-    val shootingStar: ShootingStarState = ShootingStarState()
-    val ambientMotes: List<AmbientMote> = List(24) { idx ->
-        val rng = Random(idx * 97 + 13)
-        AmbientMote(
-            normX = rng.nextFloat(),
-            normY = rng.nextFloat(),
-            speed = 0.4f + rng.nextFloat() * 0.9f,
-            phase = rng.nextFloat() * twoPi(),
-            sizeDp = 1.2f + rng.nextFloat() * 2.2f
-        )
-    }
 
-    fun step(dt: Float, frameNanos: Long, isNight: Boolean, isBlissful: Boolean) {
+    fun step(dt: Float, frameNanos: Long, isBlissful: Boolean) {
         timeSec += dt
         frameTick = frameNanos
-
-        shootingStar.update(dt, isNight)
 
         // Slow, gentle micro-saccades for calm living presence
         saccadeTimer -= dt
@@ -132,31 +118,30 @@ private class AuthPreviewOrbState {
 }
 
 /**
- * Dedicated lightweight preview-only orb Composable for the sign-in screen.
- * Reproduces Lumi's translucent Moonbeam orb, circadian sky backdrop, gentle breathing,
- * slow gaze movement, and subtle drifting light motes without mounting full terrarium
- * physics, habitat AI, glass condensation, weather engines, or gesture detectors.
+ * Dedicated lightweight, transparent orb-only Composable for the sign-in screen.
+ * Renders strictly Lumi's soft atmospheric bloom and floating translucent Moonbeam body
+ * over the shared [CircadianSkyBackdrop] layer so the sky stays continuous with zero
+ * duplicate full-screen sky overdraw.
  */
 @Composable
 fun AuthPreviewOrbCanvas(
     timePhase: TimeOfDayPhase,
     auraColor: AuraColor = AuraColor.MOONBEAM,
     isBlissful: Boolean = false,
-    lunarPhase: LunarPhaseInfo = remember { computeLunarPhase() },
     modifier: Modifier = Modifier
 ) {
     val state = remember { AuthPreviewOrbState() }
     val canvasCd = stringResource(R.string.cd_lumi_canvas)
+    val isNightSky = timePhase == TimeOfDayPhase.NIGHT
 
-    LaunchedEffect(timePhase, isBlissful) {
+    LaunchedEffect(isBlissful) {
         var lastNanos = 0L
-        val isNight = timePhase == TimeOfDayPhase.NIGHT
         while (true) {
             withFrameNanos { frameNanos ->
                 val dt = if (lastNanos == 0L) 0.016f
                 else ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
                 lastNanos = frameNanos
-                state.step(dt = dt, frameNanos = frameNanos, isNight = isNight, isBlissful = isBlissful)
+                state.step(dt = dt, frameNanos = frameNanos, isBlissful = isBlissful)
             }
         }
     }
@@ -184,17 +169,20 @@ fun AuthPreviewOrbCanvas(
         val scaleX = breath + blinkMicroDip
         val scaleY = (2f - breath) - blinkMicroDip
 
-        drawPoeticCircadianSky(
-            aura = auraColor,
-            timePhase = timePhase,
-            isNapping = false,
-            timeSec = state.timeSec,
-            motes = state.ambientMotes,
-            bokehOrbs = state.bokehOrbs,
-            creatureCenter = center,
-            floorY = floorY,
-            shootingStar = state.shootingStar,
-            lunarPhase = lunarPhase
+        // Soft local creature bloom harmonized with the shared circadian sky underneath
+        val bloomRadius = (size.minDimension * (if (isNightSky) 0.68f else 0.58f)).coerceAtLeast(1f)
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    auraColor.haloGlow.copy(alpha = if (isNightSky) 0.30f else 0.14f),
+                    auraColor.bodyEdge.copy(alpha = if (isNightSky) 0.12f else 0.05f),
+                    Color.Transparent
+                ),
+                center = center,
+                radius = bloomRadius
+            ),
+            radius = bloomRadius,
+            center = center
         )
 
         drawDigitalCreature(

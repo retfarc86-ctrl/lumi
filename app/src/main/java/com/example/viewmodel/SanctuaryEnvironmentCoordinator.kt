@@ -3,7 +3,7 @@ package com.example.viewmodel
 import android.util.Log
 import com.example.data.CompanionMood
 import com.example.data.CompanionProfile
-import com.example.data.CompanionRepository
+import com.example.data.CompanionStore
 import com.example.data.EpisodicEventKind
 import com.example.data.GroundKeepsakeDrop
 import com.example.data.KeepsakeKind
@@ -30,7 +30,7 @@ import kotlinx.coroutines.launch
  * charging power transitions, and autonomous charm mood selection.
  */
 internal class SanctuaryEnvironmentCoordinator(
-    private val repository: CompanionRepository,
+    private val repository: CompanionStore,
     private val currentUserId: String,
     private val localPrefs: LocalPreferencesStore,
     private val scope: CoroutineScope,

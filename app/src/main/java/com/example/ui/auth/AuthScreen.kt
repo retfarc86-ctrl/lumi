@@ -14,6 +14,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,7 +45,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -51,12 +57,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.AuraColor
 import com.example.data.TimeOfDayPhase
 import com.example.data.onGoogleSignInClicked
-import com.example.sensory.LunarPhaseInfo
-import com.example.sensory.computeLunarPhase
 import com.example.ui.creature.AuthPreviewOrbCanvas
 import com.example.ui.theme.LocalSanctuaryAtmosphere
 import com.example.ui.theme.lumiPressScale
@@ -71,25 +76,36 @@ import com.example.ui.theme.lumiPressScale
  * - When authentication succeeds (showChrome = false), logo & button dissolve like mist over 550ms
  *   so Lumi seamlessly awakens into the main Sanctuary without a loading screen cut.
  */
+private const val DEBUG_GUEST_LONG_PRESS_MS = 1500L
+
 @Composable
 fun AuthScreen(
     timePhase: TimeOfDayPhase,
-    lunarPhase: LunarPhaseInfo = remember { computeLunarPhase() },
     showChrome: Boolean = true,
     onAuthSuccess: () -> Unit,
+    onDebugGuestLaunch: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
     val atmo = LocalSanctuaryAtmosphere.current
+    val latestOnDebugGuestLaunch by rememberUpdatedState(onDebugGuestLaunch)
 
     var isSigningIn by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var entranceVisible by remember { mutableStateOf(false) }
+    var debugGuestTriggered by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         entranceVisible = true
+    }
+
+    LaunchedEffect(showChrome) {
+        if (showChrome) {
+            debugGuestTriggered = false
+        }
     }
 
     val layerAlpha by animateFloatAsState(
@@ -144,7 +160,6 @@ fun AuthScreen(
             timePhase = timePhase,
             auraColor = AuraColor.MOONBEAM,
             isBlissful = isSigningIn || !showChrome,
-            lunarPhase = lunarPhase,
             modifier = Modifier.fillMaxSize()
         )
 
@@ -171,11 +186,59 @@ fun AuthScreen(
         }
 
         // Top whitespace: minimal Lumi logo ONLY
+        // In BuildConfig.DEBUG builds, holding the logo for ~1.5s enters local guest mode.
+        val debugLogoGestureModifier = if (BuildConfig.DEBUG) {
+            Modifier.pointerInput(showChrome, isSigningIn) {
+                if (!showChrome || isSigningIn) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    down.consume()
+                    val touchSlop = viewConfiguration.touchSlop
+                    val startPosition = down.position
+                    var pointerStillHeld = true
+
+                    val endedEarly = withTimeoutOrNull(DEBUG_GUEST_LONG_PRESS_MS) {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                            if (change == null || !change.pressed || change.isConsumed) {
+                                pointerStillHeld = false
+                                break
+                            }
+                            if ((change.position - startPosition).getDistance() > touchSlop) {
+                                pointerStillHeld = false
+                                break
+                            }
+                            change.consume()
+                        }
+                        Unit
+                    }
+
+                    if (endedEarly == null && pointerStillHeld && !debugGuestTriggered) {
+                        debugGuestTriggered = true
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        latestOnDebugGuestLaunch()
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                            change?.consume()
+                            if (change == null || !change.pressed) break
+                        }
+                    }
+                }
+            }
+        } else {
+            Modifier
+        }
+
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(top = 56.dp, start = 24.dp, end = 24.dp)
+                .padding(top = 44.dp, start = 8.dp, end = 8.dp)
+                .then(debugLogoGestureModifier)
+                .padding(top = 12.dp, bottom = 12.dp, start = 16.dp, end = 16.dp)
+                .testTag("auth_lumi_logo")
                 .graphicsLayer {
                     alpha = chromeAlpha
                     translationY = (1f - chromeAlpha) * -10f

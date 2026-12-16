@@ -6,7 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AuraColor
 import com.example.data.CompanionProfile
-import com.example.data.CompanionRepository
+import com.example.data.CompanionStore
 import com.example.data.EpisodicEventKind
 import com.example.data.FavoriteNookProfile
 import com.example.data.GestureTriggerEvent
@@ -61,7 +61,7 @@ data class PendingTreatEvent(
  */
 class SanctuaryViewModel(
     private val appContext: Context,
-    private val repository: CompanionRepository,
+    private val repository: CompanionStore,
     private val currentUserId: String,
     private val localPrefs: LocalPreferencesStore = LocalPreferencesStore(appContext),
     private val mindEngine: LumiMindEngine = LumiMindEngine()

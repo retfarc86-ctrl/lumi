@@ -26,6 +26,8 @@ import kotlin.random.Random
  * 3. Direct body touch (hug, omnidirectional mochi stretch, petting stroke, double-tap, poke/tickle)
  * 4. Open glass space (0.65s hold-to-charge treat, light trail / fog wipe, double-knock beckon, single tap)
  */
+private const val PET_SOUND_STROKE_THRESHOLD_PX = 48f
+
 internal suspend fun PointerInputScope.detectLumiTerrariumGestures(state: LumiTerrariumState) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
@@ -266,6 +268,7 @@ private fun LumiTerrariumState.beginBodyTouch(downPos: Offset, downTimeMs: Long)
         velY -= 125f
         strainVelE1 -= 2.8f
         triggerHaptic(HapticCue.POKE_BOUNCE)
+        sensoryEngine?.playSound(SoundCue.MOCHI_BOUNCE)
     }
     activeFinger = downPos
     dragStartPos = downPos
@@ -275,6 +278,7 @@ private fun LumiTerrariumState.beginBodyTouch(downPos: Offset, downTimeMs: Long)
     bodyHoldMoved = false
     bodyHugTriggered = false
     petStrokeAccum = 0f
+    petSoundStrokeAccum = 0f
     carryingBody = false
     lastStretchHapticLevel = 0
 }
@@ -290,6 +294,7 @@ private fun LumiTerrariumState.handleBodyRelease(
         strainVelE2 -= strainE2 * 7.8f
         carryingBody = false
         triggerHaptic(HapticCue.POKE_BOUNCE)
+        sensoryEngine?.playSound(SoundCue.MOCHI_RELEASE)
         spawnRipple(Offset(posX, posY), radius * 1.85f, aura.haloGlow, 0.45f)
         spawnSymbols(Offset(posX, posY), 5, aura.haloGlow, ParticleShape.SPARKLE)
     } else if (!movedBeyondBodySlop && !bodyHugTriggered) {
@@ -305,6 +310,7 @@ private fun LumiTerrariumState.handleBodyRelease(
             spawnSymbols(pt, 7, aura.cheekBlush, ParticleShape.NOTE)
             spawnSymbols(Offset(posX, posY - radius * 0.6f), 4, aura.cheekBlush, ParticleShape.HEART)
             triggerHaptic(HapticCue.GIGGLE_BURST)
+            sensoryEngine?.playSound(SoundCue.SOFT_GIGGLE_FLUTTER)
         } else {
             val sideDir = if (pt.x >= posX) -1f else 1f
             velX += sideDir * 190f
@@ -316,6 +322,7 @@ private fun LumiTerrariumState.handleBodyRelease(
             spawnRipple(Offset(posX, posY), radius * 1.75f, aura.haloGlow, 0.45f)
             spawnSymbols(pt, 7, aura.cheekBlush, ParticleShape.HEART)
             triggerHaptic(HapticCue.POKE_BOUNCE)
+            sensoryEngine?.playSound(SoundCue.MOCHI_BOUNCE)
         }
     } else if (petStrokeAccum > 140f) {
         callbacks.onPetCompleted(false)
@@ -411,6 +418,7 @@ private fun LumiTerrariumState.handleOpenSpaceRelease(
         }
         spawnRipple(pt, 58f, aura.haloGlow, 0.36f)
         spawnSymbols(pt, 3, aura.haloGlow, ParticleShape.SPARKLE)
+        sensoryEngine?.playSound(SoundCue.GLASS_TOUCH)
     }
 }
 
@@ -458,6 +466,11 @@ private fun LumiTerrariumState.handleBodyMove(
     } else if (distFromBody <= radius * 1.45f) {
         val strokeDist = hypot(delta.x, delta.y)
         petStrokeAccum += strokeDist
+        petSoundStrokeAccum += strokeDist
+        if (petSoundStrokeAccum >= PET_SOUND_STROKE_THRESHOLD_PX) {
+            petSoundStrokeAccum = 0f
+            sensoryEngine?.playSound(SoundCue.SOFT_PET_RUSTLE)
+        }
         petHappyTimer = 1.45f
         squashX = 1.11f + sin(timeSec * 36f) * 0.025f
         squashY = 0.90f - sin(timeSec * 36f) * 0.025f
@@ -534,6 +547,7 @@ private fun LumiTerrariumState.wipeCondensationFogIfPresent(pt: Offset, checkPee
     if (wiped <= 0.15f) return
 
     triggerHaptic(HapticCue.FOG_WIPE_TICK)
+    sensoryEngine?.playSound(SoundCue.FOG_WIPE_SIGH)
     if (checkPeephole) {
         val totalWiped = glassState.weatherFog.wipedAmountCumulative
         if (totalWiped - lastWipeNoticeMass >= 14f) {
@@ -557,6 +571,7 @@ private fun LumiTerrariumState.resetActivePointerState() {
     isDraggingLightTrail = false
     lastStretchHapticLevel = 0
     petStrokeAccum = 0f
+    petSoundStrokeAccum = 0f
     holdCharge.reset()
     innerLifeEngine.onDirectTouchEnded()
 }

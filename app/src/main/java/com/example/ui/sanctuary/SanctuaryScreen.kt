@@ -52,10 +52,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.BuildConfig
 import com.example.R
 import com.example.ambient.LumiLiveWallpaperService
 import com.example.data.AuraColor
 import com.example.data.CompanionRepository
+import com.example.data.CompanionStore
+import com.example.data.DebugGuestCompanionRepository
 import com.example.data.EpisodicEventKind
 import com.example.data.PlayToy
 import com.example.data.QuirkKind
@@ -91,6 +94,7 @@ fun SanctuaryScreen(
     @Suppress("UNUSED_PARAMETER") userEmail: String?,
     onSignedOut: () -> Unit,
     modifier: Modifier = Modifier,
+    isDebugGuest: Boolean = false,
     splashSettledNonce: Int = 0,
     onContentReadyChanged: (Boolean) -> Unit = {}
 ) {
@@ -98,6 +102,7 @@ fun SanctuaryScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
+    val effectiveGuestMode = BuildConfig.DEBUG && isDebugGuest
 
     val viewModel: SanctuaryViewModel = viewModel(
         key = currentUserId,
@@ -106,11 +111,16 @@ fun SanctuaryScreen(
                 val app = checkNotNull(this[APPLICATION_KEY]) {
                     "APPLICATION_KEY missing from CreationExtras"
                 }
-                val databaseId = app.getString(R.string.firestore_database_id)
-                val db = FirebaseFirestore.getInstance(databaseId)
+                val repository: CompanionStore = if (effectiveGuestMode) {
+                    DebugGuestCompanionRepository(guestUserId = currentUserId)
+                } else {
+                    val databaseId = app.getString(R.string.firestore_database_id)
+                    val db = FirebaseFirestore.getInstance(databaseId)
+                    CompanionRepository(db)
+                }
                 SanctuaryViewModel(
                     appContext = app,
-                    repository = CompanionRepository(db),
+                    repository = repository,
                     currentUserId = currentUserId
                 )
             }
@@ -320,11 +330,15 @@ fun SanctuaryScreen(
     }
 
     val performSignOut: () -> Unit = {
-        signOutUser(
-            credentialManager = credentialManager,
-            scope = scope,
-            onSignOutComplete = onSignedOut
-        )
+        if (effectiveGuestMode) {
+            onSignedOut()
+        } else {
+            signOutUser(
+                credentialManager = credentialManager,
+                scope = scope,
+                onSignOutComplete = onSignedOut
+            )
+        }
     }
 
     val activeAura = (companionState as? UiState.Success)?.data?.resolvedAura() ?: AuraColor.MOONBEAM

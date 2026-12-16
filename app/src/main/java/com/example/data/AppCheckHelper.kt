@@ -38,13 +38,18 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                     "$DEBUG_STORE_PREFIX$persistenceKey",
                     Context.MODE_PRIVATE
                 )
-                // MUST use synchronous commit() before installing DebugAppCheckProviderFactory.
-                prefs.edit()
-                    .putString(DEBUG_SECRET_KEY, debugToken)
-                    .commit()
-                metaPrefs.edit()
-                    .putBoolean(KEY_HAS_HARNESS_TOKEN, true)
-                    .commit()
+                // MUST use synchronous commit() before installing DebugAppCheckProviderFactory,
+                // but skip disk fsync if the identical token is already persisted.
+                if (prefs.getString(DEBUG_SECRET_KEY, null) != debugToken) {
+                    prefs.edit()
+                        .putString(DEBUG_SECRET_KEY, debugToken)
+                        .commit()
+                }
+                if (!metaPrefs.getBoolean(KEY_HAS_HARNESS_TOKEN, false)) {
+                    metaPrefs.edit()
+                        .putBoolean(KEY_HAS_HARNESS_TOKEN, true)
+                        .commit()
+                }
                 Log.d(TAG, "App Check debug secret configured successfully.")
                 FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                     DebugAppCheckProviderFactory.getInstance()

@@ -54,13 +54,15 @@ enum class SoundCue {
     TREAT_NIBBLE,
     BUBBLE_POP,
     SOFT_WOOD_BOUNCE,
-
-    // Subtracted Routine Physical Touches (intentionally silent — haptics only)
     GLASS_TOUCH,
     MOCHI_BOUNCE,
+    MOCHI_RELEASE,
     SOFT_PET_RUSTLE,
     FOG_WIPE_SIGH,
     SOFT_GIGGLE_FLUTTER,
+    TREAT_CHARGE_READY,
+
+    // Subtracted Ambient / Device Motion Cues (intentionally silent — haptics only)
     DEW_SETTLE,
     DIZZY_SWIRL,
     BUBBLE_FLOAT,
@@ -93,7 +95,9 @@ internal enum class AcousticAsset(val resId: Int) {
     WATER_DROP(R.raw.lumi_water_drop),
     MARIMBA_WARM_LOW(R.raw.lumi_marimba_warm_low),
     MARIMBA_WARM_MID(R.raw.lumi_marimba_warm_mid),
-    WOOD_POP(R.raw.lumi_wood_pop)
+    WOOD_POP(R.raw.lumi_wood_pop),
+    PET_RUSTLE(R.raw.lumi_pet_rustle),
+    FOG_WIPE(R.raw.lumi_fog_wipe)
 }
 
 internal data class AcousticNote(
@@ -103,6 +107,63 @@ internal data class AcousticNote(
     val delayMs: Long = 0L,
     val jitterFraction: Float = 0.02f
 )
+
+/**
+ * Pure-Kotlin cooldown coordinator separating continuous/tactile cue throttling from milestone
+ * resonance timing so petting, fog wiping, or single taps never block milestone cues like
+ * [SoundCue.WARM_CHORD] or [SoundCue.GLASS_KNOCK].
+ */
+internal class CueCooldownTracker {
+    private val lastIndependentCueMs = EnumMap<SoundCue, Long>(SoundCue::class.java)
+    private var lastMilestoneSoundMs: Long = Long.MIN_VALUE
+
+    @Synchronized
+    fun tryAcquire(cue: SoundCue, nowMs: Long): Boolean {
+        val independentCooldown = independentCooldownMsFor(cue)
+        if (independentCooldown != null) {
+            val prev = lastIndependentCueMs[cue]
+            if (prev != null && nowMs - prev < independentCooldown) {
+                return false
+            }
+            lastIndependentCueMs[cue] = nowMs
+            return true
+        }
+
+        val minGapMs = milestoneMinGapMsFor(cue)
+        if (lastMilestoneSoundMs != Long.MIN_VALUE && nowMs - lastMilestoneSoundMs < minGapMs) {
+            return false
+        }
+        lastMilestoneSoundMs = nowMs
+        return true
+    }
+
+    companion object {
+        internal fun independentCooldownMsFor(cue: SoundCue): Long? = when (cue) {
+            SoundCue.SOFT_PET_RUSTLE -> 560L
+            SoundCue.FOG_WIPE_SIGH -> 600L
+            SoundCue.GLASS_TOUCH -> 180L
+            SoundCue.MOCHI_BOUNCE -> 160L
+            SoundCue.MOCHI_RELEASE -> 180L
+            SoundCue.SOFT_GIGGLE_FLUTTER -> 340L
+            SoundCue.TREAT_CHARGE_READY -> 250L
+            else -> null
+        }
+
+        internal fun milestoneMinGapMsFor(cue: SoundCue): Long = when (cue) {
+            SoundCue.BUBBLE_POP, SoundCue.SOFT_WOOD_BOUNCE, SoundCue.WATER_DROP -> 75L
+            SoundCue.EVOLUTION_FANFARE,
+            SoundCue.FOCUS_COMPLETE_CHIME,
+            SoundCue.LAMP_IGNITE,
+            SoundCue.LAMP_EXTINGUISH,
+            SoundCue.GLASS_KNOCK,
+            SoundCue.WARM_CHORD -> 0L
+            else -> 115L
+        }
+
+        internal fun cooldownMsFor(cue: SoundCue): Long =
+            independentCooldownMsFor(cue) ?: milestoneMinGapMsFor(cue)
+    }
+}
 
 /**
  * Generates delicate non-verbal tactile waveforms and real acoustic SoundPool soundscapes.
@@ -134,13 +195,13 @@ class SensoryFeedbackEngine(context: Context) {
     @Volatile
     private var released: Boolean = false
 
-    private var lastSoundMs: Long = 0L
+    private val cooldownTracker = CueCooldownTracker()
     private var lastPreviewMs: Long = 0L
     private var lastPurrHapticMs: Long = 0L
     private var lastFogWipeHapticMs: Long = 0L
     private var lastKeepsakeToneMs: Long = 0L
 
-    private val soundIds = EnumMap<AcousticAsset, Int>(AcousticAsset::class.java)
+    private val soundIds = ConcurrentHashMap<AcousticAsset, Int>()
     private val loadedSampleIds = ConcurrentHashMap<Int, Boolean>()
 
     private val soundPool: SoundPool = SoundPool.Builder()
@@ -175,14 +236,17 @@ class SensoryFeedbackEngine(context: Context) {
                 Log.w(TAG, "SoundPool failed to load sampleId=$sampleId status=$status")
             }
         }
-        for (asset in AcousticAsset.entries) {
-            runCatching {
-                val id = soundPool.load(appContext, asset.resId, 1)
-                if (id != 0) {
-                    soundIds[asset] = id
+        scope.launch(Dispatchers.IO) {
+            for (asset in AcousticAsset.entries) {
+                if (released) return@launch
+                runCatching {
+                    val id = soundPool.load(appContext, asset.resId, 1)
+                    if (id != 0 && !released) {
+                        soundIds[asset] = id
+                    }
+                }.onFailure { err ->
+                    Log.w(TAG, "Failed to queue load for asset=$asset", err)
                 }
-            }.onFailure { err ->
-                Log.w(TAG, "Failed to queue load for asset=$asset", err)
             }
         }
     }
@@ -373,14 +437,7 @@ class SensoryFeedbackEngine(context: Context) {
         if (recipe.isEmpty()) return
 
         val now = System.currentTimeMillis()
-        val minGapMs = when (cue) {
-            SoundCue.BUBBLE_POP, SoundCue.SOFT_WOOD_BOUNCE, SoundCue.WATER_DROP -> 75L
-            SoundCue.EVOLUTION_FANFARE, SoundCue.FOCUS_COMPLETE_CHIME,
-            SoundCue.LAMP_IGNITE, SoundCue.LAMP_EXTINGUISH, SoundCue.GLASS_KNOCK -> 0L
-            else -> 115L
-        }
-        if (now - lastSoundMs < minGapMs) return
-        lastSoundMs = now
+        if (!cooldownTracker.tryAcquire(cue, now)) return
 
         playNotes(recipe)
     }
@@ -524,7 +581,7 @@ class SensoryFeedbackEngine(context: Context) {
         const val DEFAULT_SOUND_VOLUME = 0.78f
         internal const val QUIET_ENVIRONMENT_VOLUME_SCALE = 0.65f
         private const val MIN_AUDIBLE_VOLUME = 0.01f
-        private const val MAX_SOUND_STREAMS = 4
+        private const val MAX_SOUND_STREAMS = 6
         private const val MIN_SOUNDPOOL_RATE = 0.50f
         private const val MAX_SOUNDPOOL_RATE = 2.00f
 
@@ -533,6 +590,9 @@ class SensoryFeedbackEngine(context: Context) {
         private const val INTERVAL_PERFECT_4TH = 1.33484f
         private const val INTERVAL_PERFECT_5TH = 1.49831f
         private const val INTERVAL_DESC_WHOLE_TONE = 0.89090f
+
+        internal fun cooldownMsFor(cue: SoundCue): Long =
+            CueCooldownTracker.cooldownMsFor(cue)
 
         /**
          * Perceptual gain mapping for SoundPool volume (0.0f..1.0f):
@@ -556,20 +616,39 @@ class SensoryFeedbackEngine(context: Context) {
         }
 
         /**
-         * Maps each [SoundCue] to real studio SoundPool notes (or empty list for subtracted silent cues).
-         * Keeps routine physical interactions quiet while giving Keepsakes and Voice Responses slightly
-         * clearer presence for effortless listening.
+         * Maps each [SoundCue] to real studio SoundPool notes (or empty list for intentionally silent cues).
+         * Keeps tactile micro-interactions whisper-quiet while preserving clear presence for milestone,
+         * Keepsake, and Voice Response cues.
          */
         internal fun resolveCueRecipe(cue: SoundCue): List<AcousticNote> = when (cue) {
-            // Subtracted routine interactions (intentionally silent — haptics only)
-            SoundCue.GLASS_TOUCH,
-            SoundCue.MOCHI_BOUNCE,
-            SoundCue.SOFT_PET_RUSTLE,
-            SoundCue.FOG_WIPE_SIGH,
-            SoundCue.SOFT_GIGGLE_FLUTTER,
+            // Subtracted ambient / device motion cues (intentionally silent — haptics only)
             SoundCue.DEW_SETTLE,
             SoundCue.DIZZY_SWIRL,
             SoundCue.BUBBLE_FLOAT -> emptyList()
+
+            // Whisper-quiet tactile physical micro-interactions (independent cooldowns)
+            SoundCue.SOFT_PET_RUSTLE -> listOf(
+                AcousticNote(AcousticAsset.PET_RUSTLE, baseGain = 0.28f, baseRate = 0.89f, delayMs = 0L, jitterFraction = 0.030f)
+            )
+            SoundCue.FOG_WIPE_SIGH -> listOf(
+                AcousticNote(AcousticAsset.FOG_WIPE, baseGain = 0.20f, baseRate = 0.98f, delayMs = 0L, jitterFraction = 0.025f)
+            )
+            SoundCue.GLASS_TOUCH -> listOf(
+                AcousticNote(AcousticAsset.TAP_SOFT, baseGain = 0.18f, baseRate = 0.94f, delayMs = 0L, jitterFraction = 0.020f)
+            )
+            SoundCue.MOCHI_BOUNCE -> listOf(
+                AcousticNote(AcousticAsset.WOOD_POP, baseGain = 0.24f, baseRate = 0.80f, delayMs = 0L, jitterFraction = 0.025f)
+            )
+            SoundCue.MOCHI_RELEASE -> listOf(
+                AcousticNote(AcousticAsset.WOOD_POP, baseGain = 0.27f, baseRate = 0.88f, delayMs = 0L, jitterFraction = 0.025f)
+            )
+            SoundCue.SOFT_GIGGLE_FLUTTER -> listOf(
+                AcousticNote(AcousticAsset.WOOD_POP, baseGain = 0.21f, baseRate = 1.14f, delayMs = 0L, jitterFraction = 0.025f),
+                AcousticNote(AcousticAsset.WOOD_POP, baseGain = 0.16f, baseRate = 1.24f, delayMs = 62L, jitterFraction = 0.025f)
+            )
+            SoundCue.TREAT_CHARGE_READY -> listOf(
+                AcousticNote(AcousticAsset.TAP_SOFT, baseGain = 0.17f, baseRate = 1.08f, delayMs = 0L, jitterFraction = 0.015f)
+            )
 
             // Empty glass double knock: soft tap -> ~90ms later bright tap
             SoundCue.GLASS_KNOCK -> listOf(

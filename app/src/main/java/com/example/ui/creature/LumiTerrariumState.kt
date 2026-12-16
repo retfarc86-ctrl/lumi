@@ -120,6 +120,7 @@ internal class LumiTerrariumState(
     var lastPokeMillis: Long = 0L
     var pokeStreak: Int = 0
     var petStrokeAccum: Float = 0f
+    var petSoundStrokeAccum: Float = 0f
     var activeFinger: Offset? = null
     var dragStartPos: Offset? = null
     var stretchAnchor: Offset? = null

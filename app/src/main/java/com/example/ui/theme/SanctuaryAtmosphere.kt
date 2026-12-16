@@ -3,10 +3,6 @@ package com.example.ui.theme
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import android.graphics.Color as AndroidColor
-import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
-import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -230,8 +226,8 @@ fun ProvideSanctuaryAtmosphere(
 
 /**
  * Synchronizes Android status bar and navigation bar icon contrast with the active background
- * luminance. Re-applies on both SideEffect and LaunchedEffect (including after SplashScreen exit)
- * so system dark mode or splash teardown can never leave white icons on bright daytime skies.
+ * luminance without re-invoking enableEdgeToEdge (which mutates WindowManager layout params
+ * and triggers redundant SurfaceSyncGroup relayouts mid-animation).
  */
 @Composable
 fun SystemBarAppearanceSync(
@@ -246,21 +242,13 @@ fun SystemBarAppearanceSync(
             val activity = view.context.findActivityOrNull() ?: return@runCatching
             if (activity.isFinishing || activity.isDestroyed) return@runCatching
             val window = activity.window ?: return@runCatching
-            val componentActivity = activity as? ComponentActivity
-            if (componentActivity != null) {
-                val style = if (isLightBackground) {
-                    SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
-                } else {
-                    SystemBarStyle.dark(AndroidColor.TRANSPARENT)
-                }
-                componentActivity.enableEdgeToEdge(
-                    statusBarStyle = style,
-                    navigationBarStyle = style
-                )
-            }
             val controller = WindowCompat.getInsetsController(window, window.decorView)
-            controller.isAppearanceLightStatusBars = isLightBackground
-            controller.isAppearanceLightNavigationBars = isLightBackground
+            if (controller.isAppearanceLightStatusBars != isLightBackground) {
+                controller.isAppearanceLightStatusBars = isLightBackground
+            }
+            if (controller.isAppearanceLightNavigationBars != isLightBackground) {
+                controller.isAppearanceLightNavigationBars = isLightBackground
+            }
         }
     }
 }

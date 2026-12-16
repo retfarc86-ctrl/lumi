@@ -3,7 +3,7 @@ package com.example.viewmodel
 import android.content.Context
 import android.util.Log
 import com.example.data.CompanionProfile
-import com.example.data.CompanionRepository
+import com.example.data.CompanionStore
 import com.example.data.GestureTriggerEvent
 import com.example.data.LightCharm
 import com.example.data.LumiGesture
@@ -29,7 +29,7 @@ import kotlinx.coroutines.launch
  */
 internal class VoiceAndGestureCoordinator(
     private val appContext: Context,
-    private val repository: CompanionRepository,
+    private val repository: CompanionStore,
     private val currentUserId: String,
     private val mindEngine: LumiMindEngine,
     private val scope: CoroutineScope,
