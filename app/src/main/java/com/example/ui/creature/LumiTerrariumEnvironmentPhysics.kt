@@ -15,6 +15,7 @@ import com.example.data.WeatherAmbience
 import com.example.sensory.HapticCue
 import com.example.sensory.LiveWeatherCondition
 import com.example.sensory.SoundCue
+import com.example.sensory.SoundSpatialContext
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.sin
@@ -92,7 +93,10 @@ private fun LumiTerrariumState.stepHoldAndHug(dt: Float, radius: Float) {
         if (holdCharge.elapsedSec >= HOLD_CHARGE_DURATION_SEC) {
             holdCharge.latched = true
             triggerHaptic(HapticCue.PURR_TICK)
-            sensoryEngine?.playSound(SoundCue.TREAT_CHARGE_READY)
+            sensoryEngine?.playSound(
+                SoundCue.TREAT_CHARGE_READY,
+                SoundSpatialContext(normX = normXOf(holdCharge.currentPos.x))
+            )
         }
     }
 
@@ -108,7 +112,10 @@ private fun LumiTerrariumState.stepHoldAndHug(dt: Float, radius: Float) {
             spawnRipple(Offset(posX, posY), radius * 1.9f, aura.cheekBlush, 0.52f)
             spawnSymbols(Offset(posX, posY), 10, aura.cheekBlush, ParticleShape.HEART, upwardDrift = 55f)
             triggerHaptic(HapticCue.HEARTBEAT, HapticFeedbackType.LongPress)
-            sensoryEngine?.playSound(SoundCue.WARM_CHORD)
+            sensoryEngine?.playSound(
+                SoundCue.WARM_CHORD,
+                SoundSpatialContext(normX = creatureNormX(), intensity = 0.72f)
+            )
             callbacks.onPetCompleted(true)
             callbacks.onRecordTactileNook(
                 posX / canvasSize.width.toFloat().coerceAtLeast(1f),
@@ -123,6 +130,10 @@ private fun LumiTerrariumState.stepHoldAndHug(dt: Float, radius: Float) {
             hugPulseTimer = 1.55f
             spawnRipple(Offset(posX, posY), radius * 2.15f, aura.cheekBlush, 0.36f)
             triggerHaptic(HapticCue.HEARTBEAT)
+            sensoryEngine?.playSound(
+                SoundCue.HUG_HEARTBEAT_WARM,
+                SoundSpatialContext(normX = creatureNormX(), intensity = 0.56f, closeToGlass = true)
+            )
         }
     }
 }
@@ -179,6 +190,11 @@ private fun LumiTerrariumState.stepAtmosphereAndGlass(dt: Float, radius: Float, 
         liveWeather = env.liveWeather,
         tiltX = env.deviceState.tiltX
     )
+    val fogDensity = glassState.weatherFog.currentDensityRatio()
+    if (abs(fogDensity - lastReportedFogDensity) >= 0.04f) {
+        lastReportedFogDensity = fogDensity
+        sensoryEngine?.updateFogDensity(fogDensity)
+    }
     if (glassState.stormBlinkTrigger && !env.isNapping) {
         blinkTimer = 0.02f
         doubleBlinkPending = true
@@ -283,6 +299,10 @@ private fun LumiTerrariumState.applyHabitatAndInnerSideEffects(
         squashX = 0.93f
         squashY = 1.10f
         triggerHaptic(HapticCue.PURR_TICK)
+        sensoryEngine?.playSound(
+            SoundCue.LUMI_VOICE_CHIRP,
+            SoundSpatialContext(normX = creatureNormX(), intensity = 0.38f)
+        )
     }
     if (innerEffect.emitSoftTapHaptic) triggerHaptic(HapticCue.PURR_TICK)
     if (innerEffect.forceDoubleBlink && !env.isNapping) {
@@ -303,6 +323,10 @@ private fun LumiTerrariumState.applyHabitatAndInnerSideEffects(
 
     habitatPose.emitGlassPeekBreathNorm?.let { breathNorm ->
         glassState.emitGlassPeekBreath(breathNorm.x, breathNorm.y)
+        sensoryEngine?.playSound(
+            SoundCue.LUMI_SOFT_EXHALE,
+            SoundSpatialContext(normX = breathNorm.x, intensity = 0.42f, closeToGlass = true)
+        )
     }
     val targetGlassScale = maxOf(habitatPose.glassScaleBoost, innerEffect.glassScaleBoost)
     glassScaleFactor += (targetGlassScale - glassScaleFactor) * (3.6f * dt).coerceAtMost(1f)
@@ -347,7 +371,8 @@ private fun LumiTerrariumState.applyHabitatAndInnerSideEffects(
         eatingTimer = 1.8f
         triggerHaptic(HapticCue.TREAT_CRUNCH, HapticFeedbackType.LongPress)
         sensoryEngine?.playSound(
-            if (eaten == TreatItem.WARM_MILK) SoundCue.TREAT_SIP else SoundCue.TREAT_NIBBLE
+            if (eaten == TreatItem.WARM_MILK) SoundCue.TREAT_SIP else SoundCue.TREAT_NIBBLE,
+            SoundSpatialContext(normX = creatureNormX(), intensity = 0.60f)
         )
         squashX = 1.24f
         squashY = 0.80f
@@ -567,7 +592,8 @@ private fun LumiTerrariumState.stepActiveTreatFlight(dt: Float, radius: Float) {
     eatingTimer = 1.8f
     triggerHaptic(HapticCue.TREAT_CRUNCH, HapticFeedbackType.LongPress)
     sensoryEngine?.playSound(
-        if (eaten == TreatItem.WARM_MILK) SoundCue.TREAT_SIP else SoundCue.TREAT_NIBBLE
+        if (eaten == TreatItem.WARM_MILK) SoundCue.TREAT_SIP else SoundCue.TREAT_NIBBLE,
+        SoundSpatialContext(normX = creatureNormX(), intensity = 0.60f)
     )
 
     when (eaten) {
@@ -627,6 +653,7 @@ private fun LumiTerrariumState.stepLightBallToy(dt: Float, radius: Float) {
     val dist = hypot(lightBall.x - posX, lightBall.y - posY)
     val hitDist = radius + lightBall.radius * 0.85f
     if (dist < hitDist && dist > 1f) {
+        val impactIntensity = (hypot(lightBall.vx, lightBall.vy) / 580f).coerceIn(0.36f, 1.0f)
         val nx = (lightBall.x - posX) / dist
         val ny = (lightBall.y - posY) / dist
         lightBall.x = posX + nx * (hitDist + 4f)
@@ -639,7 +666,10 @@ private fun LumiTerrariumState.stepLightBallToy(dt: Float, radius: Float) {
         spawnRipple(Offset(lightBall.x, lightBall.y), radius * 1.4f, appearance.auraColor.haloGlow, 0.45f)
         spawnSymbols(Offset(lightBall.x, lightBall.y), 8, appearance.auraColor.bodyCore, ParticleShape.SPARKLE)
         triggerHaptic(HapticCue.POKE_BOUNCE)
-        sensoryEngine?.playSound(SoundCue.SOFT_WOOD_BOUNCE)
+        sensoryEngine?.playSound(
+            SoundCue.SOFT_WOOD_BOUNCE,
+            SoundSpatialContext(normX = normXOf(lightBall.x), intensity = impactIntensity)
+        )
         callbacks.onPlayAction(PlayToy.LIGHT_BALL)
     }
 }
@@ -667,7 +697,10 @@ private fun LumiTerrariumState.stepFireflyToy(dt: Float, radius: Float) {
         spawnRipple(Offset(firefly.x, firefly.y), radius * 1.9f, Color(0xFFFFC95C), 0.55f)
         spawnSymbols(Offset(firefly.x, firefly.y), 10, Color(0xFFFFC95C), ParticleShape.SPARKLE)
         triggerHaptic(HapticCue.POKE_BOUNCE)
-        sensoryEngine?.playSound(SoundCue.SOFT_WOOD_BOUNCE)
+        sensoryEngine?.playSound(
+            SoundCue.SOFT_WOOD_BOUNCE,
+            SoundSpatialContext(normX = normXOf(firefly.x), intensity = 0.62f)
+        )
         firefly.targetX = canvasSize.width * (0.18f + Random.nextFloat() * 0.64f)
         firefly.targetY = canvasSize.height * (0.24f + Random.nextFloat() * 0.38f)
         callbacks.onPlayAction(PlayToy.FIREFLY_CHASE)

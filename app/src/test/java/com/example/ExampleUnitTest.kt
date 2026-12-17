@@ -45,14 +45,27 @@ class ExampleUnitTest {
             SoundCue.DIZZY_SWIRL,
             SoundCue.BUBBLE_FLOAT
         )
+        val expressiveLayerCues = setOf(
+            SoundCue.VOICE_WARM_HARP,
+            SoundCue.VOICE_PLAYFUL_MARIMBA,
+            SoundCue.VOICE_COMFORT_CHORD,
+            SoundCue.VOICE_LULLABY_TRIAD,
+            SoundCue.VOICE_CHEER_CHIME,
+            SoundCue.REUNION_BELL
+        )
         val restoredAndNewTactileCues = setOf(
             SoundCue.SOFT_PET_RUSTLE,
             SoundCue.FOG_WIPE_SIGH,
             SoundCue.GLASS_TOUCH,
             SoundCue.MOCHI_BOUNCE,
             SoundCue.MOCHI_RELEASE,
+            SoundCue.MOCHI_STRETCH_PULL,
             SoundCue.SOFT_GIGGLE_FLUTTER,
-            SoundCue.TREAT_CHARGE_READY
+            SoundCue.TREAT_CHARGE_READY,
+            SoundCue.HUG_HEARTBEAT_WARM,
+            SoundCue.LUMI_VOICE_COO,
+            SoundCue.LUMI_VOICE_CHIRP,
+            SoundCue.LUMI_SOFT_EXHALE
         )
         for (cue in restoredAndNewTactileCues) {
             val recipe = SensoryFeedbackEngine.resolveCueRecipe(cue)
@@ -62,7 +75,8 @@ class ExampleUnitTest {
         for (cue in SoundCue.entries) {
             if (cue in silentCues) continue
             val recipe = SensoryFeedbackEngine.resolveCueRecipe(cue)
-            assertTrue("$cue must emit 1 or 2 notes only (no arpeggios)", recipe.size in 1..2)
+            val maxAllowedNotes = if (cue in expressiveLayerCues) 3 else 2
+            assertTrue("$cue must emit 1..$maxAllowedNotes notes only (no arpeggios)", recipe.size in 1..maxAllowedNotes)
             for (note in recipe) {
                 assertTrue("$cue baseGain out of bounds: ${note.baseGain}", note.baseGain in 0.15f..1.0f)
                 assertTrue("$cue baseRate out of SoundPool bounds: ${note.baseRate}", note.baseRate in 0.50f..2.00f)
@@ -92,20 +106,28 @@ class ExampleUnitTest {
 
         val mochiBounce = SensoryFeedbackEngine.resolveCueRecipe(SoundCue.MOCHI_BOUNCE).single()
         val mochiRelease = SensoryFeedbackEngine.resolveCueRecipe(SoundCue.MOCHI_RELEASE).single()
-        assertEquals(AcousticAsset.WOOD_POP, mochiBounce.asset)
-        assertEquals(AcousticAsset.WOOD_POP, mochiRelease.asset)
+        val mochiStretch = SensoryFeedbackEngine.resolveCueRecipe(SoundCue.MOCHI_STRETCH_PULL).single()
+        assertEquals(AcousticAsset.MOCHI_SQUISH, mochiBounce.asset)
+        assertEquals(AcousticAsset.MOCHI_SQUISH, mochiRelease.asset)
+        assertEquals(AcousticAsset.MOCHI_SQUISH, mochiStretch.asset)
         assertTrue("MOCHI_RELEASE should bounce slightly higher than MOCHI_BOUNCE", mochiRelease.baseRate > mochiBounce.baseRate)
 
         val giggle = SensoryFeedbackEngine.resolveCueRecipe(SoundCue.SOFT_GIGGLE_FLUTTER)
         assertEquals(2, giggle.size)
-        assertEquals(AcousticAsset.WOOD_POP, giggle[0].asset)
-        assertEquals(AcousticAsset.WOOD_POP, giggle[1].asset)
-        assertEquals(62L, giggle[1].delayMs)
+        assertEquals(AcousticAsset.VOICE_CHIRP, giggle[0].asset)
+        assertEquals(AcousticAsset.MOCHI_SQUISH, giggle[1].asset)
+        assertEquals(68L, giggle[1].delayMs)
 
         val treatReady = SensoryFeedbackEngine.resolveCueRecipe(SoundCue.TREAT_CHARGE_READY).single()
         assertEquals(AcousticAsset.TAP_SOFT, treatReady.asset)
         assertEquals(0.17f, treatReady.baseGain, 1e-4f)
         assertEquals(1.08f, treatReady.baseRate, 1e-4f)
+
+        val hugPulse = SensoryFeedbackEngine.resolveCueRecipe(SoundCue.HUG_HEARTBEAT_WARM).single()
+        assertEquals(AcousticAsset.PURR_WARM, hugPulse.asset)
+        assertEquals(AcousticAsset.VOICE_COO, SensoryFeedbackEngine.resolveCueRecipe(SoundCue.LUMI_VOICE_COO).single().asset)
+        assertEquals(AcousticAsset.VOICE_CHIRP, SensoryFeedbackEngine.resolveCueRecipe(SoundCue.LUMI_VOICE_CHIRP).single().asset)
+        assertEquals(AcousticAsset.SOFT_SIGH, SensoryFeedbackEngine.resolveCueRecipe(SoundCue.LUMI_SOFT_EXHALE).single().asset)
     }
 
     @Test
@@ -166,14 +188,30 @@ class ExampleUnitTest {
         assertFalse(tracker.tryAcquire(SoundCue.GLASS_TOUCH, 3_100L))
         assertTrue(tracker.tryAcquire(SoundCue.GLASS_TOUCH, 3_180L))
 
-        // Verify exact configured cooldowns for all 7 tactile cues and WARM_CHORD priority
+        // Living creature & mochi stretch cues also run on independent cooldowns
+        assertTrue(tracker.tryAcquire(SoundCue.LUMI_VOICE_COO, 4_000L))
+        assertTrue(tracker.tryAcquire(SoundCue.WARM_CHORD, 4_020L))
+        assertFalse(tracker.tryAcquire(SoundCue.LUMI_VOICE_COO, 4_400L))
+        assertTrue(tracker.tryAcquire(SoundCue.LUMI_VOICE_COO, 4_680L))
+
+        assertTrue(tracker.tryAcquire(SoundCue.HUG_HEARTBEAT_WARM, 5_000L))
+        assertTrue(tracker.tryAcquire(SoundCue.GLASS_KNOCK, 5_020L))
+        assertFalse(tracker.tryAcquire(SoundCue.HUG_HEARTBEAT_WARM, 5_600L))
+        assertTrue(tracker.tryAcquire(SoundCue.HUG_HEARTBEAT_WARM, 6_100L))
+
+        // Verify exact configured cooldowns for tactile & living cues and WARM_CHORD priority
         assertEquals(560L, SensoryFeedbackEngine.cooldownMsFor(SoundCue.SOFT_PET_RUSTLE))
         assertEquals(600L, SensoryFeedbackEngine.cooldownMsFor(SoundCue.FOG_WIPE_SIGH))
         assertEquals(180L, SensoryFeedbackEngine.cooldownMsFor(SoundCue.GLASS_TOUCH))
         assertEquals(160L, SensoryFeedbackEngine.cooldownMsFor(SoundCue.MOCHI_BOUNCE))
         assertEquals(180L, SensoryFeedbackEngine.cooldownMsFor(SoundCue.MOCHI_RELEASE))
+        assertEquals(210L, SensoryFeedbackEngine.cooldownMsFor(SoundCue.MOCHI_STRETCH_PULL))
         assertEquals(340L, SensoryFeedbackEngine.cooldownMsFor(SoundCue.SOFT_GIGGLE_FLUTTER))
         assertEquals(250L, SensoryFeedbackEngine.cooldownMsFor(SoundCue.TREAT_CHARGE_READY))
+        assertEquals(1_100L, SensoryFeedbackEngine.cooldownMsFor(SoundCue.HUG_HEARTBEAT_WARM))
+        assertEquals(900L, SensoryFeedbackEngine.cooldownMsFor(SoundCue.LUMI_SOFT_EXHALE))
+        assertEquals(680L, SensoryFeedbackEngine.cooldownMsFor(SoundCue.LUMI_VOICE_COO))
+        assertEquals(420L, SensoryFeedbackEngine.cooldownMsFor(SoundCue.LUMI_VOICE_CHIRP))
         assertEquals(0L, SensoryFeedbackEngine.cooldownMsFor(SoundCue.WARM_CHORD))
     }
 

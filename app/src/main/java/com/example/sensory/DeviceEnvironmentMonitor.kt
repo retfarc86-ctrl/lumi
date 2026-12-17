@@ -8,6 +8,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
@@ -68,6 +69,7 @@ data class DeviceSensorState(
     val ambientDarkness: Float = 0f,
     val hasLightSensor: Boolean = false,
     val isMusicActive: Boolean = false,
+    val hasExternalAudioOutput: Boolean = false,
     val audioConnectedEventId: Long = 0L,
     val isMannerMode: Boolean = false,
     val volumeKeyEventId: Long = 0L,
@@ -91,12 +93,12 @@ fun rememberDeviceEnvironmentState(): State<DeviceSensorState> {
         }
     }
 
-    // Lightweight foreground-only check for AudioManager.isMusicActive (zero polling in background)
+    // Lightweight foreground-only check for external music playback (zero polling in background)
     LaunchedEffect(context, lifecycleOwner) {
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         while (isActive) {
             if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && audioManager != null) {
-                val active = runCatching { audioManager.isMusicActive }.getOrDefault(false)
+                val active = isExternalMusicPlaying(audioManager)
                 val cur = state.value
                 if (cur.isMusicActive != active) {
                     state.value = cur.copy(isMusicActive = active)
@@ -250,10 +252,14 @@ fun rememberDeviceEnvironmentState(): State<DeviceSensorState> {
 
         fun syncMusicActiveNow() {
             val am = audioManager ?: return
-            val active = runCatching { am.isMusicActive }.getOrDefault(false)
+            val active = isExternalMusicPlaying(am)
+            val extOut = hasExternalAudioOutputNow(am)
             val cur = state.value
-            if (cur.isMusicActive != active) {
-                state.value = cur.copy(isMusicActive = active)
+            if (cur.isMusicActive != active || cur.hasExternalAudioOutput != extOut) {
+                state.value = cur.copy(
+                    isMusicActive = active,
+                    hasExternalAudioOutput = extOut
+                )
             }
         }
 
@@ -265,6 +271,11 @@ fun rememberDeviceEnvironmentState(): State<DeviceSensorState> {
                 val nowMs = System.currentTimeMillis()
                 if ((nowMs - audioCallbackRegisteredAtMs) < 450L) {
                     externalSinks.forEach { knownExternalDeviceIds.add(it.id) }
+                    val extOut = audioManager?.let { hasExternalAudioOutputNow(it) } ?: false
+                    val cur = state.value
+                    if (cur.hasExternalAudioOutput != extOut) {
+                        state.value = cur.copy(hasExternalAudioOutput = extOut)
+                    }
                     return
                 }
                 var newlyConnected = false
@@ -275,12 +286,16 @@ fun rememberDeviceEnvironmentState(): State<DeviceSensorState> {
                 }
                 if (newlyConnected && (nowMs - lastAudioConnectEmitMs) >= 1_500L) {
                     lastAudioConnectEmitMs = nowMs
-                    val musicNow = runCatching { audioManager?.isMusicActive == true }.getOrDefault(false)
+                    val musicNow = audioManager?.let { isExternalMusicPlaying(it) } ?: false
+                    val extOut = audioManager?.let { hasExternalAudioOutputNow(it) } ?: true
                     val cur = state.value
                     state.value = cur.copy(
                         audioConnectedEventId = cur.audioConnectedEventId + 1L,
-                        isMusicActive = musicNow
+                        isMusicActive = musicNow,
+                        hasExternalAudioOutput = extOut
                     )
+                } else {
+                    syncMusicActiveNow()
                 }
             }
 
@@ -289,6 +304,7 @@ fun rememberDeviceEnvironmentState(): State<DeviceSensorState> {
                 for (device in list) {
                     knownExternalDeviceIds.remove(device.id)
                 }
+                syncMusicActiveNow()
                 mainHandler.postDelayed({ syncMusicActiveNow() }, 250L)
             }
         }
@@ -348,16 +364,19 @@ fun rememberDeviceEnvironmentState(): State<DeviceSensorState> {
                 }
             }
             if (audioManager != null) {
-                val musicNow = runCatching { audioManager.isMusicActive }.getOrDefault(false)
+                val musicNow = isExternalMusicPlaying(audioManager)
+                val extOutNow = hasExternalAudioOutputNow(audioManager)
                 val mannerNow = isRingerMannerMode(audioManager)
                 val mutedNow = isMediaVolumeZero(audioManager)
                 val cur = state.value
                 if (cur.isMusicActive != musicNow ||
+                    cur.hasExternalAudioOutput != extOutNow ||
                     cur.isMannerMode != mannerNow ||
                     cur.isVolumeMuted != mutedNow
                 ) {
                     state.value = cur.copy(
                         isMusicActive = musicNow,
+                        hasExternalAudioOutput = extOutNow,
                         isMannerMode = mannerNow,
                         isVolumeMuted = mutedNow
                     )
@@ -502,13 +521,37 @@ internal fun isExternalAudioOutputDevice(type: Int): Boolean {
     return false
 }
 
+internal fun hasExternalAudioOutputNow(audioManager: AudioManager): Boolean {
+    val devices = runCatching { audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS) }.getOrNull()
+        ?: return false
+    return devices.any { it.isSink && isExternalAudioOutputDevice(it.type) }
+}
+
+internal fun isExternalMusicPlaying(audioManager: AudioManager): Boolean {
+    if (!LumiAudioSessionRegistry.isAmbientStreamActive) {
+        return runCatching { audioManager.isMusicActive }.getOrDefault(false)
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        return runCatching {
+            val configs = audioManager.activePlaybackConfigurations
+            configs.any { cfg ->
+                val attr = cfg.audioAttributes
+                (attr.usage == AudioAttributes.USAGE_MEDIA || attr.usage == AudioAttributes.USAGE_GAME) &&
+                    attr.contentType != AudioAttributes.CONTENT_TYPE_SONIFICATION
+            }
+        }.getOrDefault(false)
+    }
+    return false
+}
+
 private fun readInitialDeviceState(context: Context): DeviceSensorState {
     val sticky = runCatching {
         context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
     }.getOrNull()
     val battery = if (sticky != null) extractBatterySnapshot(sticky) else BatterySnapshot(false, 85, 27.0f)
     val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-    val isMusic = runCatching { audioManager?.isMusicActive == true }.getOrDefault(false)
+    val isMusic = audioManager?.let { isExternalMusicPlaying(it) } ?: false
+    val hasExtOutput = audioManager?.let { hasExternalAudioOutputNow(it) } ?: false
     val isManner = audioManager?.let { isRingerMannerMode(it) } ?: false
     val isMuted = audioManager?.let { isMediaVolumeZero(it) } ?: false
     return DeviceSensorState(
@@ -516,6 +559,7 @@ private fun readInitialDeviceState(context: Context): DeviceSensorState {
         batteryPercent = battery.percent,
         batteryTempC = battery.tempC,
         isMusicActive = isMusic,
+        hasExternalAudioOutput = hasExtOutput,
         isMannerMode = isManner,
         isVolumeMuted = isMuted
     )

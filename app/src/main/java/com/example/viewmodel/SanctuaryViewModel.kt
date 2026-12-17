@@ -128,6 +128,7 @@ class SanctuaryViewModel(
     val startupAbsenceMinutes: StateFlow<Long> = preferencesCoordinator.startupAbsenceMinutes
     val soundEnabled: StateFlow<Boolean> = preferencesCoordinator.soundEnabled
     val soundVolume: StateFlow<Float> = preferencesCoordinator.soundVolume
+    val ambientSoundEnabled: StateFlow<Boolean> = preferencesCoordinator.ambientSoundEnabled
     val hapticsEnabled: StateFlow<Boolean> = preferencesCoordinator.hapticsEnabled
     val notificationPeekEnabled: StateFlow<Boolean> = preferencesCoordinator.notificationPeekEnabled
     val allowedPeekPackages: StateFlow<Set<String>> = preferencesCoordinator.allowedPeekPackages
@@ -287,6 +288,7 @@ class SanctuaryViewModel(
     fun onSessionBackgrounded() = preferencesCoordinator.onSessionBackgrounded()
     fun toggleSound() = preferencesCoordinator.toggleSound()
     fun setSoundVolume(volume: Float) = preferencesCoordinator.setSoundVolume(volume)
+    fun toggleAmbientSound() = preferencesCoordinator.toggleAmbientSound()
     fun toggleHaptics() = preferencesCoordinator.toggleHaptics()
     fun toggleNotificationPeek() = preferencesCoordinator.toggleNotificationPeek()
     fun toggleAllowedPeekPackage(packageName: String) = preferencesCoordinator.toggleAllowedPeekPackage(packageName)

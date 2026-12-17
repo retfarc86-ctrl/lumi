@@ -61,6 +61,12 @@ internal class SanctuaryPreferencesCoordinator(
         initialValue = LocalPreferencesStore.DEFAULT_SOUND_VOLUME
     )
 
+    val ambientSoundEnabled: StateFlow<Boolean> = localPrefs.ambientSoundEnabled.stateIn(
+        scope = scope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = true
+    )
+
     val hapticsEnabled: StateFlow<Boolean> = localPrefs.hapticsEnabled.stateIn(
         scope = scope,
         started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
@@ -151,6 +157,11 @@ internal class SanctuaryPreferencesCoordinator(
     fun setSoundVolume(volume: Float) {
         val clamped = volume.coerceIn(0f, 1f)
         scope.launch { localPrefs.setSoundVolume(clamped) }
+    }
+
+    fun toggleAmbientSound() {
+        val next = !ambientSoundEnabled.value
+        scope.launch { localPrefs.setAmbientSoundEnabled(next) }
     }
 
     fun toggleHaptics() {

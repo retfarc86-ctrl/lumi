@@ -191,6 +191,12 @@ class WeatherFogLayer {
         return removed
     }
 
+    fun currentDensityRatio(): Float {
+        if (!hasActiveFog || sessionWipedClear) return 0f
+        val remaining = (initialTotalMass - wipedAmountCumulative).coerceAtLeast(0f)
+        return (remaining / initialTotalMass.coerceAtLeast(1f) * clearingFadeMultiplier).coerceIn(0f, 1f)
+    }
+
     fun update(
         dt: Float,
         timePhase: TimeOfDayPhase,

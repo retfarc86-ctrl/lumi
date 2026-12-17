@@ -11,18 +11,28 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Log
 import com.example.R
+import com.example.data.CompanionMood
+import com.example.data.GrowthStage
 import com.example.data.KeepsakeKind
 import com.example.data.LumiGesture
+import com.example.data.PersonalityArchetype
+import com.example.data.SocialPosture
+import com.example.data.TimeOfDayPhase
 import com.example.data.VoiceEmotion
+import com.example.data.WeatherAmbience
 import java.util.EnumMap
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.random.Random
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlin.random.Random
 
 enum class HapticCue {
     HEARTBEAT,
@@ -57,15 +67,22 @@ enum class SoundCue {
     GLASS_TOUCH,
     MOCHI_BOUNCE,
     MOCHI_RELEASE,
+    MOCHI_STRETCH_PULL,
     SOFT_PET_RUSTLE,
     FOG_WIPE_SIGH,
     SOFT_GIGGLE_FLUTTER,
     TREAT_CHARGE_READY,
+    HUG_HEARTBEAT_WARM,
 
     // Subtracted Ambient / Device Motion Cues (intentionally silent — haptics only)
     DEW_SETTLE,
     DIZZY_SWIRL,
     BUBBLE_FLOAT,
+
+    // Living Non-Verbal Creature Voices
+    LUMI_VOICE_COO,
+    LUMI_VOICE_CHIRP,
+    LUMI_SOFT_EXHALE,
 
     // Emotional, Lamp, Voice & Companion Resonances
     LAMP_IGNITE,
@@ -89,6 +106,31 @@ enum class SoundCue {
     VOICE_CHEER_CHIME
 }
 
+data class SoundSpatialContext(
+    val normX: Float = 0.5f,
+    val intensity: Float = 0.5f,
+    val pitchScale: Float = 1.0f,
+    val closeToGlass: Boolean = false
+)
+
+data class LumiAcousticProfile(
+    val growthStage: GrowthStage = GrowthStage.SPROUT,
+    val personality: PersonalityArchetype = PersonalityArchetype.SPROUTING,
+    val mood: CompanionMood = CompanionMood.CALM,
+    val socialPosture: SocialPosture = SocialPosture.OPEN_WARM,
+    val serenity: Float = 0.56f,
+    val playfulness: Float = 0.48f,
+    val clinginess: Float = 0.48f,
+    val reserve: Float = 0.22f,
+    val timePhase: TimeOfDayPhase = TimeOfDayPhase.DAY
+)
+
+internal data class DynamicNoteModifiers(
+    val gainScale: Float = 1.0f,
+    val rateScale: Float = 1.0f,
+    val delayScale: Float = 1.0f
+)
+
 internal enum class AcousticAsset(val resId: Int) {
     TAP_SOFT(R.raw.lumi_tap_soft),
     TAP_BRIGHT(R.raw.lumi_tap_bright),
@@ -97,7 +139,12 @@ internal enum class AcousticAsset(val resId: Int) {
     MARIMBA_WARM_MID(R.raw.lumi_marimba_warm_mid),
     WOOD_POP(R.raw.lumi_wood_pop),
     PET_RUSTLE(R.raw.lumi_pet_rustle),
-    FOG_WIPE(R.raw.lumi_fog_wipe)
+    FOG_WIPE(R.raw.lumi_fog_wipe),
+    VOICE_COO(R.raw.lumi_voice_coo),
+    VOICE_CHIRP(R.raw.lumi_voice_chirp),
+    SOFT_SIGH(R.raw.lumi_soft_sigh),
+    PURR_WARM(R.raw.lumi_purr_warm),
+    MOCHI_SQUISH(R.raw.lumi_mochi_squish)
 }
 
 internal data class AcousticNote(
@@ -144,8 +191,13 @@ internal class CueCooldownTracker {
             SoundCue.GLASS_TOUCH -> 180L
             SoundCue.MOCHI_BOUNCE -> 160L
             SoundCue.MOCHI_RELEASE -> 180L
+            SoundCue.MOCHI_STRETCH_PULL -> 210L
             SoundCue.SOFT_GIGGLE_FLUTTER -> 340L
             SoundCue.TREAT_CHARGE_READY -> 250L
+            SoundCue.HUG_HEARTBEAT_WARM -> 1_100L
+            SoundCue.LUMI_SOFT_EXHALE -> 900L
+            SoundCue.LUMI_VOICE_COO -> 680L
+            SoundCue.LUMI_VOICE_CHIRP -> 420L
             else -> null
         }
 
@@ -166,34 +218,77 @@ internal class CueCooldownTracker {
 }
 
 /**
- * Generates delicate non-verbal tactile waveforms and real acoustic SoundPool soundscapes.
- * - Preloads 6 studio-trimmed 44.1kHz PCM WAV assets via [SoundPool] (USAGE_MEDIA, maxStreams = 4).
- * - Applies acoustic subtraction so routine physical touches remain silent (haptics only).
- * - Adds ±1.5–3% micro pitch jitter per strike for natural one-of-a-kind organic presence.
- * - Never requests Android AudioFocus so background music/podcasts keep playing untouched.
+ * Generates delicate non-verbal tactile waveforms, spatial SoundPool soundscapes, and
+ * weather/lamp-coupled procedural stereo ambient beds.
+ * - Preloads 13 studio-trimmed 44.1kHz PCM WAV assets via [SoundPool] (USAGE_MEDIA, maxStreams = 8).
+ * - Applies intimate constant-power stereo panning and velocity/stretch/mood dynamics.
+ * - Coordinates [TerrariumAmbientSoundscape] with zero AudioFocus stealing and automatic ducking.
  * - Respects silent/vibrate ringer mode over built-in speakers unless headphones/BT are connected.
  * - Automatically softens volume to ~65% when [quietEnvironment] is active (night / lamp).
  */
 class SensoryFeedbackEngine(context: Context) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val ambientSoundscape = TerrariumAmbientSoundscape()
 
     @Volatile
     var soundEnabled: Boolean = true
+        set(value) {
+            field = value
+            refreshAmbientTarget()
+        }
 
     /** User-adjustable master volume scalar (0.0 = silent, 1.0 = full gentle loudness). */
     @Volatile
     var soundVolume: Float = DEFAULT_SOUND_VOLUME
+        set(value) {
+            field = value.coerceIn(0f, 1f)
+            refreshAmbientTarget()
+        }
+
+    @Volatile
+    var ambientSoundEnabled: Boolean = true
+        set(value) {
+            field = value
+            refreshAmbientTarget()
+        }
 
     @Volatile
     var hapticsEnabled: Boolean = true
 
-    /** Set true during nighttime or lamp mode to softly attenuate playback to ~65%. */
+    /** Set true during nighttime or lamp mode to softly attenuate SoundPool playback to ~65%. */
     @Volatile
     var quietEnvironment: Boolean = false
 
     @Volatile
+    var acousticProfile: LumiAcousticProfile = LumiAcousticProfile()
+
+    @Volatile
     private var released: Boolean = false
+
+    @Volatile
+    private var foregroundResumed: Boolean = false
+
+    @Volatile
+    private var ambientWeather: WeatherAmbience = WeatherAmbience.CLEAR
+
+    @Volatile
+    private var ambientLiveWeather: LiveWeatherCondition? = null
+
+    @Volatile
+    private var ambientTimePhase: TimeOfDayPhase = TimeOfDayPhase.DAY
+
+    @Volatile
+    private var ambientLampActive: Boolean = false
+
+    @Volatile
+    private var ambientFogDensity: Float = 0f
+
+    @Volatile
+    private var voiceListeningActive: Boolean = false
+
+    @Volatile
+    private var externalMusicActive: Boolean = false
 
     private val cooldownTracker = CueCooldownTracker()
     private var lastPreviewMs: Long = 0L
@@ -251,79 +346,136 @@ class SensoryFeedbackEngine(context: Context) {
         }
     }
 
-    fun playVoiceEmotionReaction(emotion: VoiceEmotion) {
+    fun setForegroundResumed(resumed: Boolean) {
+        foregroundResumed = resumed
+        refreshAmbientTarget()
+    }
+
+    fun updateFogDensity(density: Float) {
+        ambientFogDensity = density.coerceIn(0f, 1f)
+        refreshAmbientTarget()
+    }
+
+    fun updateAmbientEnvironment(
+        weatherAmbience: WeatherAmbience,
+        liveWeatherCondition: LiveWeatherCondition?,
+        timePhase: TimeOfDayPhase,
+        lampActive: Boolean,
+        isVoiceListening: Boolean,
+        isExternalMusicActive: Boolean
+    ) {
+        ambientWeather = weatherAmbience
+        ambientLiveWeather = liveWeatherCondition
+        ambientTimePhase = timePhase
+        ambientLampActive = lampActive
+        voiceListeningActive = isVoiceListening
+        externalMusicActive = isExternalMusicActive
+        refreshAmbientTarget()
+    }
+
+    private fun refreshAmbientTarget() {
+        if (released) return
+        val shouldPlay = foregroundResumed &&
+            soundEnabled &&
+            ambientSoundEnabled &&
+            !voiceListeningActive &&
+            !externalMusicActive &&
+            soundVolume > MIN_AUDIBLE_VOLUME &&
+            canPlayThroughCurrentAudioRoute()
+
+        ambientSoundscape.updateTarget(
+            AmbientSoundscapeTarget(
+                weatherAmbience = ambientWeather,
+                liveWeatherCondition = ambientLiveWeather,
+                timePhase = ambientTimePhase,
+                lampActive = ambientLampActive,
+                fogDensity = ambientFogDensity,
+                masterVolume = soundVolume,
+                enabled = shouldPlay
+            )
+        )
+    }
+
+    fun playVoiceEmotionReaction(
+        emotion: VoiceEmotion,
+        spatial: SoundSpatialContext = SoundSpatialContext()
+    ) {
         when (emotion) {
             VoiceEmotion.WARM_AFFECTION -> {
                 playHaptic(HapticCue.WARM_AFFECTION_PULSE)
-                playSound(SoundCue.VOICE_WARM_HARP)
+                playSound(SoundCue.VOICE_WARM_HARP, spatial)
             }
             VoiceEmotion.CHEERFUL_PLAY -> {
                 playHaptic(HapticCue.PLAYFUL_TRIPLE_TAP)
-                playSound(SoundCue.VOICE_PLAYFUL_MARIMBA)
+                playSound(SoundCue.VOICE_PLAYFUL_MARIMBA, spatial)
             }
             VoiceEmotion.CURIOUS_WONDER -> {
                 playHaptic(HapticCue.CURIOUS_TICK)
-                playSound(SoundCue.VOICE_CURIOUS_FIFTH)
+                playSound(SoundCue.VOICE_CURIOUS_FIFTH, spatial)
             }
             VoiceEmotion.GENTLE_COMFORT -> {
                 playHaptic(HapticCue.COMFORT_EMBRACE)
-                playSound(SoundCue.VOICE_COMFORT_CHORD)
+                playSound(SoundCue.VOICE_COMFORT_CHORD, spatial)
             }
             VoiceEmotion.SLEEPY_SOOTHE -> {
                 playHaptic(HapticCue.SLEEPY_BREATH)
-                playSound(SoundCue.VOICE_LULLABY_TRIAD)
+                playSound(SoundCue.VOICE_LULLABY_TRIAD, spatial)
             }
             VoiceEmotion.SURPRISED_DELIGHT -> {
                 playHaptic(HapticCue.SURPRISE_POP)
-                playSound(SoundCue.VOICE_SURPRISE_SPARKLE)
+                playSound(SoundCue.VOICE_SURPRISE_SPARKLE, spatial)
             }
             VoiceEmotion.ENCOURAGE_CHEER -> {
                 playHaptic(HapticCue.CHEER_BOUNCE)
-                playSound(SoundCue.VOICE_CHEER_CHIME)
+                playSound(SoundCue.VOICE_CHEER_CHIME, spatial)
             }
         }
     }
 
-    fun playGestureReaction(gesture: LumiGesture, emotion: VoiceEmotion? = null) {
+    fun playGestureReaction(
+        gesture: LumiGesture,
+        emotion: VoiceEmotion? = null,
+        spatial: SoundSpatialContext = SoundSpatialContext()
+    ) {
         if (emotion != null) {
-            playVoiceEmotionReaction(emotion)
+            playVoiceEmotionReaction(emotion, spatial)
             return
         }
         when (gesture) {
             LumiGesture.CURIOUS_LEAN -> {
                 playHaptic(HapticCue.CURIOUS_TICK)
-                playSound(SoundCue.VOICE_CURIOUS_FIFTH)
+                playSound(SoundCue.VOICE_CURIOUS_FIFTH, spatial)
             }
             LumiGesture.NOD_YES -> {
                 playHaptic(HapticCue.PURR_TICK)
-                playSound(SoundCue.HAPPY_CHIME)
+                playSound(SoundCue.HAPPY_CHIME, spatial)
             }
             LumiGesture.SHY_SNUGGLE -> {
                 playHaptic(HapticCue.WARM_AFFECTION_PULSE)
-                playSound(SoundCue.VOICE_WARM_HARP)
+                playSound(SoundCue.VOICE_WARM_HARP, spatial)
             }
             LumiGesture.TWIRL_DANCE -> {
                 playHaptic(HapticCue.PLAYFUL_TRIPLE_TAP)
-                playSound(SoundCue.VOICE_PLAYFUL_MARIMBA)
+                playSound(SoundCue.VOICE_PLAYFUL_MARIMBA, spatial)
             }
             LumiGesture.STAR_HOP -> {
                 playHaptic(HapticCue.SURPRISE_POP)
-                playSound(SoundCue.VOICE_SURPRISE_SPARKLE)
+                playSound(SoundCue.VOICE_SURPRISE_SPARKLE, spatial)
             }
             LumiGesture.COMFORT_GLOW -> {
                 playHaptic(HapticCue.COMFORT_EMBRACE)
-                playSound(SoundCue.VOICE_COMFORT_CHORD)
+                playSound(SoundCue.VOICE_COMFORT_CHORD, spatial)
             }
             LumiGesture.CHEER_BOUNCE -> {
                 playHaptic(HapticCue.CHEER_BOUNCE)
-                playSound(SoundCue.VOICE_CHEER_CHIME)
+                playSound(SoundCue.VOICE_CHEER_CHIME, spatial)
             }
         }
     }
 
-    fun playEvolutionCelebration() {
+    fun playEvolutionCelebration(spatial: SoundSpatialContext = SoundSpatialContext()) {
         playHaptic(HapticCue.EVOLUTION_CRESCENDO)
-        playSound(SoundCue.EVOLUTION_FANFARE)
+        playSound(SoundCue.EVOLUTION_FANFARE, spatial)
     }
 
     fun playHaptic(cue: HapticCue) {
@@ -431,7 +583,10 @@ class SensoryFeedbackEngine(context: Context) {
         }
     }
 
-    fun playSound(cue: SoundCue) {
+    fun playSound(
+        cue: SoundCue,
+        spatial: SoundSpatialContext = SoundSpatialContext()
+    ) {
         if (released || !soundEnabled || soundVolume <= MIN_AUDIBLE_VOLUME || !canPlayThroughCurrentAudioRoute()) return
         val recipe = resolveCueRecipe(cue)
         if (recipe.isEmpty()) return
@@ -439,7 +594,8 @@ class SensoryFeedbackEngine(context: Context) {
         val now = System.currentTimeMillis()
         if (!cooldownTracker.tryAcquire(cue, now)) return
 
-        playNotes(recipe)
+        val mods = computeDynamicModifiers(cue = cue, spatial = spatial, profile = acousticProfile)
+        playNotes(notes = recipe, spatial = spatial, mods = mods)
     }
 
     /**
@@ -452,7 +608,7 @@ class SensoryFeedbackEngine(context: Context) {
         lastPreviewMs = now
 
         playNotes(
-            listOf(
+            notes = listOf(
                 AcousticNote(
                     asset = AcousticAsset.TAP_SOFT,
                     baseGain = 0.80f,
@@ -460,7 +616,9 @@ class SensoryFeedbackEngine(context: Context) {
                     delayMs = 0L,
                     jitterFraction = 0.015f
                 )
-            )
+            ),
+            spatial = SoundSpatialContext(),
+            mods = DynamicNoteModifiers()
         )
     }
 
@@ -472,12 +630,13 @@ class SensoryFeedbackEngine(context: Context) {
 
     /**
      * Plays a real acoustic material tone for a collected keepsake fragment,
-     * applying its [KeepsakeKind] sample and ±5% deterministic seed individuality.
+     * applying its [KeepsakeKind] sample, ±5% deterministic seed individuality, and stereo placement.
      */
     fun playKeepsakeTone(
         kind: KeepsakeKind,
         pitchIndex: Int,
-        seed: Long = 0L
+        seed: Long = 0L,
+        normX: Float = 0.5f
     ) {
         if (released || !soundEnabled || soundVolume <= MIN_AUDIBLE_VOLUME || !canPlayThroughCurrentAudioRoute()) return
         val now = System.currentTimeMillis()
@@ -485,7 +644,11 @@ class SensoryFeedbackEngine(context: Context) {
         lastKeepsakeToneMs = now
 
         val note = resolveKeepsakeNote(kind = kind, seed = seed, pitchIndex = pitchIndex)
-        playNotes(listOf(note))
+        playNotes(
+            notes = listOf(note),
+            spatial = SoundSpatialContext(normX = normX, intensity = 0.55f),
+            mods = DynamicNoteModifiers()
+        )
     }
 
     /** Backwards-compatible overload when only pitchIndex is supplied. */
@@ -495,46 +658,62 @@ class SensoryFeedbackEngine(context: Context) {
 
     fun release() {
         released = true
+        ambientSoundscape.release()
         scope.cancel()
         loadedSampleIds.clear()
         runCatching { soundPool.release() }
     }
 
-    private fun playNotes(notes: List<AcousticNote>) {
+    private fun playNotes(
+        notes: List<AcousticNote>,
+        spatial: SoundSpatialContext,
+        mods: DynamicNoteModifiers
+    ) {
         if (notes.isEmpty() || released) return
         val userVol = soundVolume
         val isQuiet = quietEnvironment
 
         for (note in notes) {
-            if (note.delayMs <= 0L) {
-                triggerSingleNote(note, userVol, isQuiet)
+            val scaledDelayMs = (note.delayMs * mods.delayScale).toLong().coerceAtLeast(0L)
+            if (scaledDelayMs <= 0L) {
+                triggerSingleNote(note, userVol, isQuiet, spatial, mods)
             } else {
                 scope.launch {
-                    delay(note.delayMs)
+                    delay(scaledDelayMs)
                     if (!released && soundEnabled && canPlayThroughCurrentAudioRoute()) {
-                        triggerSingleNote(note, soundVolume, quietEnvironment)
+                        triggerSingleNote(note, soundVolume, quietEnvironment, spatial, mods)
                     }
                 }
             }
         }
     }
 
-    private fun triggerSingleNote(note: AcousticNote, userVolume: Float, isQuiet: Boolean) {
+    private fun triggerSingleNote(
+        note: AcousticNote,
+        userVolume: Float,
+        isQuiet: Boolean,
+        spatial: SoundSpatialContext,
+        mods: DynamicNoteModifiers
+    ) {
         val sampleId = soundIds[note.asset] ?: return
         if (loadedSampleIds[sampleId] != true) return
 
+        val effectiveBaseGain = (note.baseGain * mods.gainScale).coerceIn(0f, 1f)
         val streamVolume = computeEffectiveStreamVolume(
             userVolume = userVolume,
-            baseGain = note.baseGain,
+            baseGain = effectiveBaseGain,
             quietEnvironment = isQuiet
         )
         if (streamVolume <= 0.005f) return
 
+        val (leftVol, rightVol) = computeStereoChannelVolumes(streamVolume = streamVolume, normX = spatial.normX)
+        if (maxOf(leftVol, rightVol) <= 0.005f) return
+
         val jitterScale = 1.0f + (Random.nextFloat() * 2.0f - 1.0f) * note.jitterFraction
-        val finalRate = (note.baseRate * jitterScale).coerceIn(MIN_SOUNDPOOL_RATE, MAX_SOUNDPOOL_RATE)
+        val finalRate = (note.baseRate * mods.rateScale * jitterScale).coerceIn(MIN_SOUNDPOOL_RATE, MAX_SOUNDPOOL_RATE)
 
         runCatching {
-            val streamId = soundPool.play(sampleId, streamVolume, streamVolume, 1, 0, finalRate)
+            val streamId = soundPool.play(sampleId, leftVol, rightVol, 1, 0, finalRate)
             if (streamId == 0) {
                 Log.w(TAG, "SoundPool.play returned 0 for asset=${note.asset}")
             }
@@ -580,10 +759,12 @@ class SensoryFeedbackEngine(context: Context) {
         private const val TAG = "SensoryFeedbackEngine"
         const val DEFAULT_SOUND_VOLUME = 0.78f
         internal const val QUIET_ENVIRONMENT_VOLUME_SCALE = 0.65f
+        internal const val MAX_STEREO_PAN_WIDTH = 0.46f
         private const val MIN_AUDIBLE_VOLUME = 0.01f
-        private const val MAX_SOUND_STREAMS = 6
+        private const val MAX_SOUND_STREAMS = 8
         private const val MIN_SOUNDPOOL_RATE = 0.50f
         private const val MAX_SOUNDPOOL_RATE = 2.00f
+        private const val SQRT_2 = 1.4142135f
 
         // Pure acoustic interval ratios (zero cliché pentatonic runs)
         private const val INTERVAL_MAJOR_2ND = 1.12246f
@@ -612,13 +793,137 @@ class SensoryFeedbackEngine(context: Context) {
             val master = computePerceptualVolumeGain(userVolume)
             if (master <= 0f) return 0f
             val quietScale = if (quietEnvironment) QUIET_ENVIRONMENT_VOLUME_SCALE else 1.0f
-            return (master * baseGain.coerceIn(0f, 1f) * quietScale).coerceIn(0f, 1.0f)
+            return (master * baseGain.coerceIn(0f, 1f) * quietScale).coerceIn(0f, 1f)
+        }
+
+        /**
+         * Constant-power intimate stereo panning across [-MAX_STEREO_PAN_WIDTH, +MAX_STEREO_PAN_WIDTH].
+         * Preserves exact L/R ratio even at 100% volume and guarantees center symmetry at normX = 0.5f.
+         */
+        internal fun computeStereoChannelVolumes(
+            streamVolume: Float,
+            normX: Float
+        ): Pair<Float, Float> {
+            val v = streamVolume.coerceIn(0f, 1f)
+            if (v <= 0f) return 0f to 0f
+            val clampedX = normX.coerceIn(0f, 1f)
+            val pan = ((clampedX - 0.5f) * 2f * MAX_STEREO_PAN_WIDTH)
+                .coerceIn(-MAX_STEREO_PAN_WIDTH, MAX_STEREO_PAN_WIDTH)
+            if (abs(pan) < 1e-4f) return v to v
+            val theta = (pan + 1f) * (PI.toFloat() * 0.25f)
+            val rawL = v * cos(theta) * SQRT_2
+            val rawR = v * sin(theta) * SQRT_2
+            val peak = maxOf(rawL, rawR)
+            return if (peak > 1f) {
+                val inv = 1f / peak
+                (rawL * inv).coerceIn(0f, 1f) to (rawR * inv).coerceIn(0f, 1f)
+            } else {
+                rawL.coerceIn(0f, 1f) to rawR.coerceIn(0f, 1f)
+            }
+        }
+
+        internal fun isCreatureExpressiveCue(cue: SoundCue): Boolean = when (cue) {
+            SoundCue.VOICE_WARM_HARP,
+            SoundCue.VOICE_PLAYFUL_MARIMBA,
+            SoundCue.VOICE_CURIOUS_FIFTH,
+            SoundCue.VOICE_COMFORT_CHORD,
+            SoundCue.VOICE_LULLABY_TRIAD,
+            SoundCue.VOICE_SURPRISE_SPARKLE,
+            SoundCue.VOICE_CHEER_CHIME,
+            SoundCue.LUMI_VOICE_COO,
+            SoundCue.LUMI_VOICE_CHIRP,
+            SoundCue.LUMI_SOFT_EXHALE,
+            SoundCue.MOCHI_BOUNCE,
+            SoundCue.MOCHI_RELEASE,
+            SoundCue.MOCHI_STRETCH_PULL,
+            SoundCue.SOFT_GIGGLE_FLUTTER,
+            SoundCue.HUG_HEARTBEAT_WARM,
+            SoundCue.WARM_CHORD,
+            SoundCue.REUNION_BELL,
+            SoundCue.HAPPY_CHIME,
+            SoundCue.CURIOUS_NOTE,
+            SoundCue.EVOLUTION_FANFARE -> true
+            else -> false
+        }
+
+        internal fun computeDynamicModifiers(
+            cue: SoundCue,
+            spatial: SoundSpatialContext,
+            profile: LumiAcousticProfile
+        ): DynamicNoteModifiers {
+            var gainScale = 0.68f + spatial.intensity.coerceIn(0f, 1f) * 0.60f
+            if (spatial.closeToGlass) {
+                gainScale *= 1.08f
+            }
+            var rateScale = spatial.pitchScale.coerceIn(0.80f, 1.25f)
+            var delayScale = 1.0f
+
+            if (isCreatureExpressiveCue(cue)) {
+                rateScale *= when (profile.growthStage) {
+                    GrowthStage.SPROUT -> 1.05f
+                    GrowthStage.GLOW -> 1.01f
+                    GrowthStage.RADIANT -> 0.98f
+                    GrowthStage.ASTRAL -> 0.94f
+                }
+
+                when (profile.personality) {
+                    PersonalityArchetype.AFFECTIONATE -> {
+                        gainScale *= 1.04f
+                        rateScale *= 0.99f
+                        delayScale *= 1.06f
+                    }
+                    PersonalityArchetype.CURIOUS -> {
+                        gainScale *= 1.02f
+                        rateScale *= 1.025f
+                        delayScale *= 0.92f
+                    }
+                    PersonalityArchetype.SERENE -> {
+                        gainScale *= 0.96f
+                        rateScale *= 0.98f
+                        delayScale *= 1.14f
+                    }
+                    PersonalityArchetype.HARMONIOUS -> {
+                        gainScale *= 1.01f
+                        rateScale *= 1.00f
+                        delayScale *= 1.04f
+                    }
+                    PersonalityArchetype.SPROUTING -> Unit
+                }
+
+                if (profile.mood == CompanionMood.SLEEPY || profile.timePhase == TimeOfDayPhase.NIGHT) {
+                    gainScale *= 0.86f
+                    rateScale *= 0.965f
+                    delayScale *= 1.16f
+                }
+
+                val isShyOrReserved = profile.socialPosture == SocialPosture.SOFT_SULK ||
+                    profile.socialPosture == SocialPosture.SHY_WAIT ||
+                    profile.reserve >= 0.45f
+                if (isShyOrReserved) {
+                    gainScale *= 0.82f
+                    rateScale *= 0.98f
+                    delayScale *= 1.14f
+                } else if (profile.mood == CompanionMood.BLISSFUL ||
+                    profile.mood == CompanionMood.PLAYFUL ||
+                    profile.socialPosture == SocialPosture.SEEKING_ATTENTION
+                ) {
+                    gainScale *= 1.06f
+                    rateScale *= 1.02f
+                    delayScale *= 0.96f
+                }
+            }
+
+            return DynamicNoteModifiers(
+                gainScale = gainScale.coerceIn(0.45f, 1.40f),
+                rateScale = rateScale.coerceIn(0.78f, 1.28f),
+                delayScale = delayScale.coerceIn(0.78f, 1.35f)
+            )
         }
 
         /**
          * Maps each [SoundCue] to real studio SoundPool notes (or empty list for intentionally silent cues).
          * Keeps tactile micro-interactions whisper-quiet while preserving clear presence for milestone,
-         * Keepsake, and Voice Response cues.
+         * Keepsake, living voice, and Voice Response cues.
          */
         internal fun resolveCueRecipe(cue: SoundCue): List<AcousticNote> = when (cue) {
             // Subtracted ambient / device motion cues (intentionally silent — haptics only)
@@ -637,17 +942,34 @@ class SensoryFeedbackEngine(context: Context) {
                 AcousticNote(AcousticAsset.TAP_SOFT, baseGain = 0.18f, baseRate = 0.94f, delayMs = 0L, jitterFraction = 0.020f)
             )
             SoundCue.MOCHI_BOUNCE -> listOf(
-                AcousticNote(AcousticAsset.WOOD_POP, baseGain = 0.24f, baseRate = 0.80f, delayMs = 0L, jitterFraction = 0.025f)
+                AcousticNote(AcousticAsset.MOCHI_SQUISH, baseGain = 0.28f, baseRate = 0.94f, delayMs = 0L, jitterFraction = 0.025f)
             )
             SoundCue.MOCHI_RELEASE -> listOf(
-                AcousticNote(AcousticAsset.WOOD_POP, baseGain = 0.27f, baseRate = 0.88f, delayMs = 0L, jitterFraction = 0.025f)
+                AcousticNote(AcousticAsset.MOCHI_SQUISH, baseGain = 0.32f, baseRate = 1.06f, delayMs = 0L, jitterFraction = 0.025f)
+            )
+            SoundCue.MOCHI_STRETCH_PULL -> listOf(
+                AcousticNote(AcousticAsset.MOCHI_SQUISH, baseGain = 0.21f, baseRate = 0.84f, delayMs = 0L, jitterFraction = 0.022f)
             )
             SoundCue.SOFT_GIGGLE_FLUTTER -> listOf(
-                AcousticNote(AcousticAsset.WOOD_POP, baseGain = 0.21f, baseRate = 1.14f, delayMs = 0L, jitterFraction = 0.025f),
-                AcousticNote(AcousticAsset.WOOD_POP, baseGain = 0.16f, baseRate = 1.24f, delayMs = 62L, jitterFraction = 0.025f)
+                AcousticNote(AcousticAsset.VOICE_CHIRP, baseGain = 0.28f, baseRate = 1.08f, delayMs = 0L, jitterFraction = 0.022f),
+                AcousticNote(AcousticAsset.MOCHI_SQUISH, baseGain = 0.22f, baseRate = 1.18f, delayMs = 68L, jitterFraction = 0.025f)
             )
             SoundCue.TREAT_CHARGE_READY -> listOf(
                 AcousticNote(AcousticAsset.TAP_SOFT, baseGain = 0.17f, baseRate = 1.08f, delayMs = 0L, jitterFraction = 0.015f)
+            )
+            SoundCue.HUG_HEARTBEAT_WARM -> listOf(
+                AcousticNote(AcousticAsset.PURR_WARM, baseGain = 0.24f, baseRate = 0.98f, delayMs = 0L, jitterFraction = 0.015f)
+            )
+
+            // Living non-verbal creature voices
+            SoundCue.LUMI_VOICE_COO -> listOf(
+                AcousticNote(AcousticAsset.VOICE_COO, baseGain = 0.40f, baseRate = 1.00f, delayMs = 0L, jitterFraction = 0.020f)
+            )
+            SoundCue.LUMI_VOICE_CHIRP -> listOf(
+                AcousticNote(AcousticAsset.VOICE_CHIRP, baseGain = 0.38f, baseRate = 1.00f, delayMs = 0L, jitterFraction = 0.022f)
+            )
+            SoundCue.LUMI_SOFT_EXHALE -> listOf(
+                AcousticNote(AcousticAsset.SOFT_SIGH, baseGain = 0.22f, baseRate = 0.98f, delayMs = 0L, jitterFraction = 0.020f)
             )
 
             // Empty glass double knock: soft tap -> ~90ms later bright tap
@@ -699,40 +1021,46 @@ class SensoryFeedbackEngine(context: Context) {
                 AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.36f, baseRate = 0.92f, jitterFraction = 0.015f)
             )
 
-            // Voice emotion responses (slightly clearer presence; strictly 1-2 notes, zero ascending arpeggio)
+            // Voice emotion responses (living vocal onset + acoustic resonance, strictly 2-3 notes, zero ascending arpeggio)
             SoundCue.VOICE_WARM_HARP -> listOf(
-                AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.80f, baseRate = 1.00f, delayMs = 0L, jitterFraction = 0.018f),
-                AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.64f, baseRate = INTERVAL_PERFECT_5TH, delayMs = 44L, jitterFraction = 0.018f)
+                AcousticNote(AcousticAsset.VOICE_COO, baseGain = 0.42f, baseRate = 1.00f, delayMs = 0L, jitterFraction = 0.018f),
+                AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.72f, baseRate = 1.00f, delayMs = 28L, jitterFraction = 0.018f),
+                AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.56f, baseRate = INTERVAL_PERFECT_5TH, delayMs = 74L, jitterFraction = 0.018f)
             )
             SoundCue.VOICE_PLAYFUL_MARIMBA -> listOf(
-                AcousticNote(AcousticAsset.MARIMBA_WARM_MID, baseGain = 0.78f, baseRate = 1.00f, delayMs = 0L, jitterFraction = 0.02f),
-                AcousticNote(AcousticAsset.TAP_SOFT, baseGain = 0.58f, baseRate = 1.00f, delayMs = 64L, jitterFraction = 0.02f)
+                AcousticNote(AcousticAsset.VOICE_CHIRP, baseGain = 0.40f, baseRate = 1.04f, delayMs = 0L, jitterFraction = 0.020f),
+                AcousticNote(AcousticAsset.MARIMBA_WARM_MID, baseGain = 0.72f, baseRate = 1.00f, delayMs = 32L, jitterFraction = 0.020f),
+                AcousticNote(AcousticAsset.TAP_SOFT, baseGain = 0.54f, baseRate = 1.00f, delayMs = 92L, jitterFraction = 0.020f)
             )
             SoundCue.VOICE_CURIOUS_FIFTH -> listOf(
-                AcousticNote(AcousticAsset.MARIMBA_WARM_MID, baseGain = 0.80f, baseRate = 1.00f, delayMs = 0L, jitterFraction = 0.018f),
-                AcousticNote(AcousticAsset.MARIMBA_WARM_MID, baseGain = 0.60f, baseRate = INTERVAL_MAJOR_2ND, delayMs = 48L, jitterFraction = 0.018f)
+                AcousticNote(AcousticAsset.VOICE_CHIRP, baseGain = 0.42f, baseRate = 1.00f, delayMs = 0L, jitterFraction = 0.018f),
+                AcousticNote(AcousticAsset.MARIMBA_WARM_MID, baseGain = 0.72f, baseRate = INTERVAL_MAJOR_2ND, delayMs = 52L, jitterFraction = 0.018f)
             )
             SoundCue.VOICE_COMFORT_CHORD -> listOf(
-                AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.82f, baseRate = 0.94f, delayMs = 0L, jitterFraction = 0.015f),
-                AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.62f, baseRate = 0.94f * INTERVAL_PERFECT_4TH, delayMs = 46L, jitterFraction = 0.015f)
+                AcousticNote(AcousticAsset.SOFT_SIGH, baseGain = 0.30f, baseRate = 0.95f, delayMs = 0L, jitterFraction = 0.015f),
+                AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.76f, baseRate = 0.94f, delayMs = 30L, jitterFraction = 0.015f),
+                AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.58f, baseRate = 0.94f * INTERVAL_PERFECT_4TH, delayMs = 82L, jitterFraction = 0.015f)
             )
             SoundCue.VOICE_LULLABY_TRIAD -> listOf(
-                AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.72f, baseRate = 1.00f, delayMs = 0L, jitterFraction = 0.015f),
-                AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.58f, baseRate = INTERVAL_DESC_WHOLE_TONE, delayMs = 88L, jitterFraction = 0.015f)
+                AcousticNote(AcousticAsset.SOFT_SIGH, baseGain = 0.28f, baseRate = 0.92f, delayMs = 0L, jitterFraction = 0.015f),
+                AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.68f, baseRate = 1.00f, delayMs = 40L, jitterFraction = 0.015f),
+                AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.52f, baseRate = INTERVAL_DESC_WHOLE_TONE, delayMs = 126L, jitterFraction = 0.015f)
             )
             SoundCue.VOICE_SURPRISE_SPARKLE -> listOf(
-                AcousticNote(AcousticAsset.TAP_SOFT, baseGain = 0.78f, baseRate = 1.00f, delayMs = 0L, jitterFraction = 0.02f),
-                AcousticNote(AcousticAsset.TAP_BRIGHT, baseGain = 0.62f, baseRate = 1.06f, delayMs = 42L, jitterFraction = 0.02f)
+                AcousticNote(AcousticAsset.VOICE_CHIRP, baseGain = 0.40f, baseRate = 1.12f, delayMs = 0L, jitterFraction = 0.020f),
+                AcousticNote(AcousticAsset.TAP_BRIGHT, baseGain = 0.60f, baseRate = 1.06f, delayMs = 44L, jitterFraction = 0.020f)
             )
             SoundCue.VOICE_CHEER_CHIME -> listOf(
-                AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.80f, baseRate = 1.00f, delayMs = 0L, jitterFraction = 0.02f),
-                AcousticNote(AcousticAsset.MARIMBA_WARM_MID, baseGain = 0.70f, baseRate = 1.00f, delayMs = 45L, jitterFraction = 0.02f)
+                AcousticNote(AcousticAsset.VOICE_CHIRP, baseGain = 0.40f, baseRate = 1.06f, delayMs = 0L, jitterFraction = 0.020f),
+                AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.74f, baseRate = 1.00f, delayMs = 28L, jitterFraction = 0.020f),
+                AcousticNote(AcousticAsset.MARIMBA_WARM_MID, baseGain = 0.64f, baseRate = 1.00f, delayMs = 74L, jitterFraction = 0.020f)
             )
 
-            // Reunion, evolution & focus milestones (serene 2-note resonances)
+            // Reunion, evolution & focus milestones (serene resonances)
             SoundCue.REUNION_BELL -> listOf(
-                AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.74f, baseRate = 1.00f, delayMs = 0L, jitterFraction = 0.018f),
-                AcousticNote(AcousticAsset.TAP_SOFT, baseGain = 0.58f, baseRate = 1.00f, delayMs = 52L, jitterFraction = 0.018f)
+                AcousticNote(AcousticAsset.VOICE_COO, baseGain = 0.38f, baseRate = 1.03f, delayMs = 0L, jitterFraction = 0.018f),
+                AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.70f, baseRate = 1.00f, delayMs = 34L, jitterFraction = 0.018f),
+                AcousticNote(AcousticAsset.TAP_SOFT, baseGain = 0.54f, baseRate = 1.00f, delayMs = 88L, jitterFraction = 0.018f)
             )
             SoundCue.EVOLUTION_FANFARE -> listOf(
                 AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.80f, baseRate = 1.00f, delayMs = 0L, jitterFraction = 0.015f),

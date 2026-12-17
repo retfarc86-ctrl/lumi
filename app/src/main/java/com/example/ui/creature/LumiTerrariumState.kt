@@ -29,6 +29,7 @@ import com.example.data.VoiceEmotion
 import com.example.sensory.HapticCue
 import com.example.sensory.SensoryFeedbackEngine
 import com.example.sensory.SoundCue
+import com.example.sensory.SoundSpatialContext
 import com.example.viewmodel.PendingTreatEvent
 import kotlin.math.PI
 import kotlin.random.Random
@@ -121,6 +122,8 @@ internal class LumiTerrariumState(
     var pokeStreak: Int = 0
     var petStrokeAccum: Float = 0f
     var petSoundStrokeAccum: Float = 0f
+    var lastPetMoveMs: Long = 0L
+    var smoothedPetSpeedPxPerSec: Float = 0f
     var activeFinger: Offset? = null
     var dragStartPos: Offset? = null
     var stretchAnchor: Offset? = null
@@ -172,6 +175,7 @@ internal class LumiTerrariumState(
     var lastEmptyTapMs: Long = 0L
     var lastEmptyTapPos: Offset? = null
     var lastWipeNoticeMass: Float = 0f
+    var lastReportedFogDensity: Float = -1f
     var glassScaleFactor: Float = 1f
     var calmStayAccumSec: Float = 0f
 
@@ -267,6 +271,13 @@ internal class LumiTerrariumState(
 
     fun currentOrigin(): Offset = if (posX == 0f && posY == 0f) homeCenter() else Offset(posX, posY)
 
+    fun normXOf(x: Float): Float {
+        val w = canvasSize.width.toFloat()
+        return if (w > 1f) (x / w).coerceIn(0f, 1f) else 0.5f
+    }
+
+    fun creatureNormX(): Float = normXOf(currentOrigin().x)
+
     fun spawnRipple(origin: Offset, maxRadius: Float, color: Color, initialAlpha: Float = 0.55f) {
         ripples.add(
             AuraRipple(
@@ -354,7 +365,10 @@ internal class LumiTerrariumState(
             autoStretchAngleRad = pickStretchAngleRad()
             autoBehaviorTimer = 1.45f
             spawnSymbols(Offset(posX, posY - creatureRadius() * 0.8f), 6, appearance.auraColor.haloGlow, ParticleShape.SPARKLE)
-            sensoryEngine?.playSound(SoundCue.CURIOUS_NOTE)
+            sensoryEngine?.playSound(
+                SoundCue.CURIOUS_NOTE,
+                SoundSpatialContext(normX = creatureNormX(), intensity = 0.50f)
+            )
         }
         prevNapping = isNapping
     }
@@ -381,7 +395,10 @@ internal class LumiTerrariumState(
             spawnRipple(Offset(posX, posY), creatureRadius() * 2.4f, Color(0xFFFFD873), 0.58f)
             spawnSymbols(Offset(posX, posY), 10, Color(0xFFFFD873), ParticleShape.SPARKLE, upwardDrift = 85f)
             triggerHaptic(HapticCue.CHARGE_GLOW, HapticFeedbackType.LongPress)
-            sensoryEngine?.playSound(SoundCue.WARM_CHORD)
+            sensoryEngine?.playSound(
+                SoundCue.WARM_CHORD,
+                SoundSpatialContext(normX = creatureNormX(), intensity = 0.65f)
+            )
         }
     }
 
@@ -395,7 +412,10 @@ internal class LumiTerrariumState(
             val origin = currentOrigin()
             spawnRipple(origin, creatureRadius() * 2.5f, appearance.auraColor.cheekBlush, 0.54f)
             spawnSymbols(origin, if (isLong) 12 else 7, appearance.auraColor.cheekBlush, ParticleShape.HEART, upwardDrift = 75f)
-            sensoryEngine?.playSound(SoundCue.REUNION_BELL)
+            sensoryEngine?.playSound(
+                SoundCue.REUNION_BELL,
+                SoundSpatialContext(normX = creatureNormX(), intensity = if (isLong) 0.85f else 0.58f)
+            )
         }
     }
 
@@ -428,7 +448,11 @@ internal class LumiTerrariumState(
         val accent = ev.emotion?.accentColor ?: aura.haloGlow
 
         if (session.evolutionCelebrationStage == null) {
-            sensoryEngine?.playGestureReaction(ev.gesture, ev.emotion)
+            sensoryEngine?.playGestureReaction(
+                gesture = ev.gesture,
+                emotion = ev.emotion,
+                spatial = SoundSpatialContext(normX = creatureNormX(), intensity = 0.68f)
+            )
         }
 
         when (ev.gesture) {
@@ -524,7 +548,9 @@ internal class LumiTerrariumState(
         spawnRipple(origin, r * 2.4f, aura.haloGlow, 0.62f)
         spawnSymbols(origin, 18, Color(0xFFFFD873), ParticleShape.SPARKLE, upwardDrift = 105f)
         spawnSymbols(origin, 8, aura.cheekBlush, ParticleShape.HEART, upwardDrift = 75f)
-        sensoryEngine?.playEvolutionCelebration()
+        sensoryEngine?.playEvolutionCelebration(
+            SoundSpatialContext(normX = creatureNormX(), intensity = 0.90f)
+        )
     }
 
     fun onPendingTreat(event: PendingTreatEvent?) {

@@ -36,7 +36,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -346,7 +346,8 @@ fun SilentKeepsakeShelfOverlay(
     localTimestamps: Map<String, Long>,
     onTapKeepsake: (KeepsakeEntry) -> Unit,
     onClose: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onTapKeepsakeSpatial: ((KeepsakeEntry, Float) -> Unit)? = null
 ) {
     val atmo = LocalSanctuaryAtmosphere.current
     val closeCd = stringResource(R.string.terrarium_cd_close)
@@ -407,12 +408,12 @@ fun SilentKeepsakeShelfOverlay(
                     horizontalArrangement = Arrangement.spacedBy(18.dp),
                     verticalArrangement = Arrangement.spacedBy(26.dp)
                 ) {
-                    items(
+                    itemsIndexed(
                         items = keepsakes,
-                        key = { entry ->
+                        key = { _, entry ->
                             entry.id.ifBlank { "${entry.kind}_${entry.seed}_${entry.tonePitchIndex}" }
                         }
-                    ) { entry ->
+                    ) { index, entry ->
                         val itemKey = entry.id.ifBlank { "${entry.kind}_${entry.seed}_${entry.tonePitchIndex}" }
                         val resolvedMillis = entry.resolvedCollectedMillis(
                             localTimestamps[entry.id] ?: fallbackNowMillis
@@ -445,7 +446,12 @@ fun SilentKeepsakeShelfOverlay(
                                     role = Role.Button,
                                     onClick = {
                                         tapGlowStartSec[itemKey] = shelfTimeSec
-                                        onTapKeepsake(entry)
+                                        val normX = ((index % columns) + 0.5f) / columns.toFloat()
+                                        if (onTapKeepsakeSpatial != null) {
+                                            onTapKeepsakeSpatial(entry, normX)
+                                        } else {
+                                            onTapKeepsake(entry)
+                                        }
                                     }
                                 )
                                 .padding(vertical = 4.dp),
@@ -487,20 +493,22 @@ fun SilentKeepsakeShelfOverlay(
 }
 
 /**
- * Quiet, card-less, border-less settings space containing strictly 5 essentials:
- * Sound, Haptics, Live Wallpaper, Companion Name, and Sign Out.
+ * Quiet, card-less, border-less settings space containing strictly essentials:
+ * Sound (volume & ambient soundscape), Haptics, Live Wallpaper, Companion Name, and Sign Out.
  */
 @Composable
 fun QuietSettingsOverlay(
     companionName: String,
     soundEnabled: Boolean,
     soundVolume: Float = 0.78f,
+    ambientSoundEnabled: Boolean = true,
     isMutedByRingerMode: Boolean = false,
     hapticsEnabled: Boolean,
     realWeatherEnabled: Boolean = false,
     onToggleSound: () -> Unit,
     onSoundVolumeChange: (Float) -> Unit = {},
     onSoundVolumeChangeFinished: () -> Unit = {},
+    onToggleAmbientSound: () -> Unit = {},
     onToggleHaptics: () -> Unit,
     onToggleRealWeather: () -> Unit = {},
     onOpenLiveWallpaperSetup: () -> Unit,
@@ -541,7 +549,7 @@ fun QuietSettingsOverlay(
                 .padding(top = 52.dp, bottom = 24.dp, start = 14.dp, end = 14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // 1. Sound + Hairline Volume Control
+            // 1. Sound + Hairline Volume Control + Ambient Soundscape
             QuietToggleRow(
                 label = stringResource(R.string.terrarium_setting_sound),
                 checked = soundEnabled,
@@ -561,6 +569,16 @@ fun QuietSettingsOverlay(
                 trackColor = lineColor,
                 onValueChange = onSoundVolumeChange,
                 onValueChangeFinished = onSoundVolumeChangeFinished
+            )
+            QuietToggleRow(
+                label = stringResource(R.string.terrarium_setting_ambient_sound),
+                checked = ambientSoundEnabled,
+                accentColor = atmo.accent,
+                textColor = atmo.textSecondary,
+                ringColor = lineColor,
+                testTag = "setting_toggle_ambient_sound",
+                enabled = soundEnabled,
+                onClick = onToggleAmbientSound
             )
             if (soundEnabled && isMutedByRingerMode) {
                 Text(
@@ -827,14 +845,17 @@ private fun QuietToggleRow(
     textColor: Color,
     ringColor: Color,
     testTag: String,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
+    val alphaFactor = if (enabled) 1f else 0.36f
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(58.dp)
             .testTag(testTag)
             .clickable(
+                enabled = enabled,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = ripple(color = textColor.copy(alpha = 0.14f)),
                 role = Role.Switch,
@@ -846,13 +867,13 @@ private fun QuietToggleRow(
         Text(
             text = label,
             style = MaterialTheme.typography.bodyLarge,
-            color = textColor
+            color = textColor.copy(alpha = textColor.alpha * alphaFactor)
         )
         Canvas(modifier = Modifier.size(22.dp)) {
             if (checked) {
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(accentColor.copy(alpha = 0.34f), Color.Transparent),
+                        colors = listOf(accentColor.copy(alpha = 0.34f * alphaFactor), Color.Transparent),
                         center = center,
                         radius = 11f * density
                     ),
@@ -860,13 +881,13 @@ private fun QuietToggleRow(
                     center = center
                 )
                 drawCircle(
-                    color = accentColor,
+                    color = accentColor.copy(alpha = accentColor.alpha * alphaFactor),
                     radius = 4.5f * density,
                     center = center
                 )
             } else {
                 drawCircle(
-                    color = ringColor.copy(alpha = 0.65f),
+                    color = ringColor.copy(alpha = 0.65f * alphaFactor),
                     radius = 4.5f * density,
                     center = center,
                     style = Stroke(width = 1.3f * density)

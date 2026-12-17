@@ -69,6 +69,7 @@ import com.example.data.UiState
 import com.example.data.WeatherAmbience
 import com.example.data.signOutUser
 import com.example.sensory.HapticCue
+import com.example.sensory.LumiAcousticProfile
 import com.example.sensory.SensoryFeedbackEngine
 import com.example.sensory.SoundCue
 import com.example.sensory.VoiceListenerController
@@ -135,6 +136,7 @@ fun SanctuaryScreen(
     val livingHabits by viewModel.livingHabits.collectAsStateWithLifecycle()
     val soundEnabled by viewModel.soundEnabled.collectAsStateWithLifecycle()
     val soundVolume by viewModel.soundVolume.collectAsStateWithLifecycle()
+    val ambientSoundEnabled by viewModel.ambientSoundEnabled.collectAsStateWithLifecycle()
     val hapticsEnabled by viewModel.hapticsEnabled.collectAsStateWithLifecycle()
     val realWeatherEnabled by viewModel.realWeatherEnabled.collectAsStateWithLifecycle()
     val liveWeather by viewModel.liveWeather.collectAsStateWithLifecycle()
@@ -195,12 +197,16 @@ fun SanctuaryScreen(
         onDispose { voiceController.release() }
     }
 
-    // Record exact background/exit timestamp & refresh foreground weather/lunar state on resume
-    DisposableEffect(lifecycleOwner, viewModel) {
+    // Record exact background/exit timestamp & refresh foreground weather/lunar/ambient state on resume
+    DisposableEffect(lifecycleOwner, viewModel, sensoryEngine) {
+        sensoryEngine.setForegroundResumed(
+            lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        )
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
                     ringerCheckNonce++
+                    sensoryEngine.setForegroundResumed(true)
                     lunarPhase = computeLunarPhase()
                     viewModel.refreshRealWeatherIfNeeded(force = false)
                     viewModel.requestSubconsciousReflectionIfEligible(
@@ -209,6 +215,7 @@ fun SanctuaryScreen(
                     )
                 }
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    sensoryEngine.setForegroundResumed(false)
                     viewModel.onSessionBackgrounded()
                 }
                 else -> Unit
@@ -217,6 +224,7 @@ fun SanctuaryScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            sensoryEngine.setForegroundResumed(false)
             viewModel.onSessionBackgrounded()
         }
     }
@@ -282,11 +290,52 @@ fun SanctuaryScreen(
         }
     }
 
-    LaunchedEffect(soundEnabled, soundVolume, hapticsEnabled, resolvedPhase, lampActive) {
+    LaunchedEffect(
+        soundEnabled,
+        soundVolume,
+        ambientSoundEnabled,
+        hapticsEnabled,
+        resolvedPhase,
+        resolvedWeather,
+        activeLiveWeather?.condition,
+        lampActive,
+        voiceListenState.isListening,
+        deviceState.isMusicActive,
+        deviceState.isMannerMode,
+        deviceState.hasExternalAudioOutput,
+        deviceState.audioConnectedEventId,
+        ringerCheckNonce
+    ) {
         sensoryEngine.soundEnabled = soundEnabled
         sensoryEngine.soundVolume = soundVolume
+        sensoryEngine.ambientSoundEnabled = ambientSoundEnabled
         sensoryEngine.hapticsEnabled = hapticsEnabled
         sensoryEngine.quietEnvironment = (resolvedPhase == TimeOfDayPhase.NIGHT || lampActive)
+        sensoryEngine.updateAmbientEnvironment(
+            weatherAmbience = resolvedWeather,
+            liveWeatherCondition = activeLiveWeather?.condition,
+            timePhase = resolvedPhase,
+            lampActive = lampActive,
+            isVoiceListening = voiceListenState.isListening,
+            isExternalMusicActive = deviceState.isMusicActive
+        )
+    }
+
+    val successProfile = (companionState as? UiState.Success)?.data
+    LaunchedEffect(successProfile, innerLifeState.mood, resolvedPhase) {
+        val profile = successProfile ?: return@LaunchedEffect
+        val innerMood = innerLifeState.mood
+        sensoryEngine.acousticProfile = LumiAcousticProfile(
+            growthStage = profile.growthStage(),
+            personality = profile.personalityArchetype(),
+            mood = profile.deriveMood(SanctuaryMode.HOME),
+            socialPosture = innerMood.posture,
+            serenity = innerMood.serenity,
+            playfulness = innerMood.playfulness,
+            clinginess = innerMood.clinginess,
+            reserve = innerMood.reserve,
+            timePhase = resolvedPhase
+        )
     }
 
     LaunchedEffect(deviceState.isCharging, deviceState.batteryPercent) {
@@ -532,6 +581,15 @@ fun SanctuaryScreen(
                                     seed = entry.seed
                                 )
                             },
+                            onTapKeepsakeSpatial = { entry, normX ->
+                                sensoryEngine.playHaptic(HapticCue.PURR_TICK)
+                                sensoryEngine.playKeepsakeTone(
+                                    kind = entry.resolvedKind(),
+                                    pitchIndex = entry.tonePitchIndex.toInt(),
+                                    seed = entry.seed,
+                                    normX = normX
+                                )
+                            },
                             onClose = { viewModel.closeSheet() }
                         )
                     }
@@ -550,6 +608,7 @@ fun SanctuaryScreen(
                             companionName = profile.name,
                             soundEnabled = soundEnabled,
                             soundVolume = soundVolume,
+                            ambientSoundEnabled = ambientSoundEnabled,
                             isMutedByRingerMode = isMutedByRinger,
                             hapticsEnabled = hapticsEnabled,
                             realWeatherEnabled = realWeatherEnabled,
@@ -568,6 +627,11 @@ fun SanctuaryScreen(
                             onSoundVolumeChangeFinished = {
                                 ringerCheckNonce++
                                 sensoryEngine.playVolumePreview()
+                            },
+                            onToggleAmbientSound = {
+                                val nextAmbient = !ambientSoundEnabled
+                                sensoryEngine.ambientSoundEnabled = nextAmbient
+                                viewModel.toggleAmbientSound()
                             },
                             onToggleHaptics = { viewModel.toggleHaptics() },
                             onToggleRealWeather = onToggleRealWeather,
