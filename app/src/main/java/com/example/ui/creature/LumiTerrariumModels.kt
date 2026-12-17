@@ -43,7 +43,10 @@ internal enum class AutonomousBehavior {
     SOFT_NOD,
     PLAYFUL_WINK,
     DROWSY_BOB,
-    MELT
+    MELT,
+    YAWN,
+    SHIVER_SHAKE,
+    COZY_ROLL
 }
 
 /**

@@ -10,6 +10,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.withTransform
 import com.example.data.AuraColor
 import com.example.data.GrowthStage
@@ -35,7 +36,11 @@ enum class FaceExpression {
     SLEEPY,
     SURPRISED,
     HUG_BLISS,
-    DIZZY
+    DIZZY,
+    YAWNING,
+    SHY_BLUSH,
+    SOFT_SULK,
+    CURIOUS_SPARKLE
 }
 
 enum class ParticleShape {
@@ -216,6 +221,243 @@ fun DrawScope.drawAuraRipples(ripples: List<AuraRipple>) {
     }
 }
 
+private fun buildOrganicContourPath(
+    radius: Float,
+    deformation: OrganicBodyDeformation
+): Path {
+    val segments = 32
+    val pts = Array(segments) { i ->
+        val angle = (i.toFloat() / segments.toFloat()) * (2f * PI.toFloat())
+        computeOrganicContourPoint(angle, radius, radius, deformation)
+    }
+    val path = Path()
+    val last = pts[segments - 1]
+    val first = pts[0]
+    path.moveTo((last.x + first.x) * 0.5f, (last.y + first.y) * 0.5f)
+    for (i in 0 until segments) {
+        val curr = pts[i]
+        val next = pts[(i + 1) % segments]
+        path.quadraticTo(
+            curr.x,
+            curr.y,
+            (curr.x + next.x) * 0.5f,
+            (curr.y + next.y) * 0.5f
+        )
+    }
+    path.close()
+    return path
+}
+
+private fun DrawScope.drawDigitalCreatureBodyContents(
+    baseRadius: Float,
+    effectiveCore: Color,
+    effectiveEdge: Color,
+    effectiveHalo: Color,
+    effectiveCheek: Color,
+    gazeOffset: Offset,
+    growthStage: GrowthStage,
+    personality: PersonalityArchetype,
+    timeSec: Float,
+    darkGlow: Float,
+    corePulseBoost: Float,
+    yawHighlightShiftXRatio: Float,
+    internalMotes: List<InternalOrbMote>,
+    tiltOffset: Offset,
+    lampRimDirection: Offset,
+    lampRimIntensity: Float,
+    organicDeform: OrganicBodyDeformation
+) {
+    val fillRadius = if (organicDeform.isActive) baseRadius * 1.24f else baseRadius
+    // Translucent luminous jelly-glass sphere
+    drawCircle(
+        brush = Brush.radialGradient(
+            colorStops = arrayOf(
+                0.0f to effectiveCore,
+                0.56f to effectiveCore.copy(alpha = 0.96f),
+                0.82f to effectiveEdge.copy(alpha = 0.92f),
+                0.96f to effectiveEdge.copy(alpha = 0.85f),
+                1.0f to effectiveHalo.copy(alpha = 0.78f)
+            ),
+            center = Offset(gazeOffset.x * baseRadius * 0.08f, baseRadius * 0.05f),
+            radius = baseRadius
+        ),
+        radius = fillRadius,
+        center = Offset.Zero
+    )
+
+    // Subsurface luminous core (always softly glowing, intensifies with evolution stage & audio pulses)
+    val corePulse = (0.88f + 0.12f * sin(timeSec * 2.4f)) * corePulseBoost
+    val coreRadius = baseRadius * when (growthStage) {
+        GrowthStage.SPROUT -> 0.36f
+        GrowthStage.GLOW -> 0.44f
+        GrowthStage.RADIANT -> 0.52f
+        GrowthStage.ASTRAL -> 0.60f
+    } * corePulse
+    val coreCenter = Offset(-gazeOffset.x * baseRadius * 0.08f, baseRadius * 0.22f)
+    val coreTint = when (personality) {
+        PersonalityArchetype.AFFECTIONATE -> effectiveCheek
+        PersonalityArchetype.CURIOUS -> Color(0xFFFFE58F)
+        PersonalityArchetype.SERENE -> Color(0xFFD5E4FF)
+        PersonalityArchetype.HARMONIOUS -> Color(0xFFE3D7FF)
+        PersonalityArchetype.SPROUTING -> Color.White
+    }
+    val baseCoreWhiteAlpha = when (growthStage) {
+        GrowthStage.SPROUT -> 0.22f
+        GrowthStage.GLOW -> 0.34f
+        GrowthStage.RADIANT -> 0.42f
+        GrowthStage.ASTRAL -> 0.50f
+    }
+    val pulseAlphaLift = (corePulseBoost - 1f).coerceAtLeast(0f) * 0.45f
+    val coreWhiteAlpha = (baseCoreWhiteAlpha + darkGlow * 0.10f + pulseAlphaLift).coerceAtMost(0.68f)
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = listOf(
+                Color.White.copy(alpha = coreWhiteAlpha),
+                coreTint.copy(alpha = ((if (growthStage.stageNumber >= 2) 0.24f else 0.14f) + darkGlow * 0.08f + pulseAlphaLift * 0.5f).coerceAtMost(0.44f)),
+                Color.Transparent
+            ),
+            center = coreCenter,
+            radius = coreRadius * (1f + darkGlow * 0.08f)
+        ),
+        radius = coreRadius * (1f + darkGlow * 0.08f),
+        center = coreCenter
+    )
+
+    // Drifting internal micro-sparkles suspended inside the translucent jelly body (gently sloshed by tilt)
+    if (internalMotes.isNotEmpty()) {
+        val tiltShiftX = (tiltOffset.x * baseRadius * 0.16f).coerceIn(-baseRadius * 0.20f, baseRadius * 0.20f)
+        val tiltShiftY = (tiltOffset.y * baseRadius * 0.12f).coerceIn(-baseRadius * 0.16f, baseRadius * 0.16f)
+        internalMotes.forEach { mote ->
+            val angle = mote.angleOffset + timeSec * mote.speed
+            val orbitR = baseRadius * mote.orbitRadiusRatio
+            val rawX = cos(angle) * orbitR - gazeOffset.x * baseRadius * 0.06f + tiltShiftX
+            val rawY = sin(angle) * orbitR * 0.82f + baseRadius * 0.08f - gazeOffset.y * baseRadius * 0.04f + tiltShiftY
+            val distFromOrigin = hypot(rawX, rawY)
+            val maxInnerR = baseRadius * 0.78f
+            val clampScale = if (distFromOrigin > maxInnerR && distFromOrigin > 0.01f) maxInnerR / distFromOrigin else 1f
+            val mx = rawX * clampScale
+            val my = rawY * clampScale
+            val twinkle = (0.26f + 0.52f * ((sin(timeSec * 2.2f + mote.phase) + 1f) * 0.5f) + darkGlow * 0.10f)
+                .coerceAtMost(0.88f)
+            val moteR = baseRadius * mote.sizeRatio
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = twinkle * 0.82f),
+                        effectiveHalo.copy(alpha = twinkle * 0.35f),
+                        Color.Transparent
+                    ),
+                    center = Offset(mx, my),
+                    radius = moteR * 2.3f
+                ),
+                radius = moteR * 2.3f,
+                center = Offset(mx, my)
+            )
+        }
+    }
+
+    // Subtle lower rim bounce-light reflected up from the luminous sanctuary floor
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.22f),
+                effectiveHalo.copy(alpha = 0.12f),
+                Color.Transparent
+            ),
+            center = Offset(gazeOffset.x * baseRadius * 0.08f, baseRadius * 0.68f),
+            radius = baseRadius * 0.56f
+        ),
+        radius = baseRadius * 0.96f,
+        center = Offset.Zero
+    )
+
+    // Soft diffused top dome highlight (tracks subtle 3D yaw highlight shift)
+    val hlShift = yawHighlightShiftXRatio * baseRadius
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.34f),
+                Color.White.copy(alpha = 0.07f),
+                Color.Transparent
+            ),
+            center = Offset(-baseRadius * 0.28f + hlShift, -baseRadius * 0.36f),
+            radius = baseRadius * 0.72f
+        ),
+        radius = fillRadius,
+        center = Offset.Zero
+    )
+
+    // Delicate glossy jelly specular crescent + gem glint on upper-left dome
+    val specShift = hlShift * 0.45f
+    val specPath = Path().apply {
+        moveTo(-baseRadius * 0.54f + specShift, -baseRadius * 0.26f)
+        quadraticTo(
+            -baseRadius * 0.42f + specShift, -baseRadius * 0.62f,
+            -baseRadius * 0.08f + specShift, -baseRadius * 0.66f
+        )
+    }
+    drawPath(
+        path = specPath,
+        brush = Brush.horizontalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.08f),
+                Color.White.copy(alpha = 0.52f),
+                Color.White.copy(alpha = 0.12f)
+            ),
+            startX = -baseRadius * 0.56f + specShift,
+            endX = -baseRadius * 0.06f + specShift
+        ),
+        style = Stroke(width = baseRadius * 0.068f, cap = StrokeCap.Round)
+    )
+    drawCircle(
+        color = Color.White.copy(alpha = 0.62f),
+        radius = baseRadius * 0.036f,
+        center = Offset(-baseRadius * 0.58f + specShift, -baseRadius * 0.14f)
+    )
+
+    // Subtle soft cheek-against-glass cushion contact glow during GLASS_PEEK
+    if (organicDeform.glassPressAmount > 0.05f) {
+        val dir = if (organicDeform.glassPressDirX >= 0f) 1f else -1f
+        val contactCenter = Offset(dir * baseRadius * 0.84f, baseRadius * 0.10f)
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.32f * organicDeform.glassPressAmount),
+                    effectiveCheek.copy(alpha = 0.18f * organicDeform.glassPressAmount),
+                    Color.Transparent
+                ),
+                center = contactCenter,
+                radius = baseRadius * 0.44f
+            ),
+            radius = baseRadius * 0.44f,
+            center = contactCenter
+        )
+    }
+
+    // Warm candlelight rim-light cast onto the side of Lumi facing the quiet lamp
+    if (lampRimIntensity > 0.01f && (lampRimDirection.x != 0f || lampRimDirection.y != 0f)) {
+        val flicker = 0.88f + 0.12f * sin(timeSec * 3.2f)
+        val rimAlpha = (lampRimIntensity * flicker).coerceIn(0f, 1f)
+        val rimCenter = Offset(
+            lampRimDirection.x * baseRadius * 0.72f,
+            lampRimDirection.y * baseRadius * 0.72f
+        )
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    Color(0xFFFFE7B0).copy(alpha = 0.34f * rimAlpha),
+                    Color(0xFFFFC178).copy(alpha = 0.14f * rimAlpha),
+                    Color.Transparent
+                ),
+                center = rimCenter,
+                radius = baseRadius * 0.82f
+            ),
+            radius = fillRadius,
+            center = Offset.Zero
+        )
+    }
+}
+
 fun DrawScope.drawDigitalCreature(
     center: Offset,
     baseRadius: Float,
@@ -245,7 +487,12 @@ fun DrawScope.drawDigitalCreature(
     lampRimDirection: Offset = Offset.Zero,
     lampRimIntensity: Float = 0f,
     meltAmount: Float = 0f,
-    mannerCalmFactor: Float = 0f
+    mannerCalmFactor: Float = 0f,
+    yawAngleDeg: Float = 0f,
+    faceLagOffset: Offset = Offset.Zero,
+    organicDeform: OrganicBodyDeformation = OrganicBodyDeformation.NONE,
+    corePulseBoost: Float = 1f,
+    yawnOpenAmount: Float = 0f
 ) {
     val darkGlow = (ambientDarkness.coerceIn(0f, 1f)) * (1f - mannerCalmFactor.coerceIn(0f, 1f) * 0.22f)
     val clampedMelt = meltAmount.coerceIn(0f, 1f)
@@ -253,6 +500,7 @@ fun DrawScope.drawDigitalCreature(
     val effectiveEdge = livingTint?.bodyEdge ?: aura.bodyEdge
     val effectiveHalo = livingTint?.haloGlow ?: aura.haloGlow
     val effectiveCheek = livingTint?.cheekBlush ?: aura.cheekBlush
+    val yawProj = computeYawFaceProjection(yawAngleDeg)
 
     // Directional soft-body stretch factors (volume-preserving along any 360-degree axis)
     val clampedStretch = stretchIntensity.coerceIn(0f, 0.62f)
@@ -316,7 +564,7 @@ fun DrawScope.drawDigitalCreature(
             GrowthStage.RADIANT -> 1.10f
             GrowthStage.ASTRAL -> 1.16f
         }
-        val pulse = 1f + sin(timeSec * 2.0f) * 0.03f
+        val pulse = (1f + sin(timeSec * 2.0f) * 0.03f) * (1f + (corePulseBoost - 1f) * 0.22f)
         val haloBoost = (if (expression == FaceExpression.HUG_BLISS) 1.38f else 1.24f) * stageHaloScale * (1f + darkGlow * 0.07f)
         val haloPrimaryAlpha = ((if (expression == FaceExpression.HUG_BLISS) 0.36f else 0.26f) + darkGlow * 0.08f).coerceAtMost(0.42f)
         val haloEdgeAlpha = (0.15f + darkGlow * 0.05f).coerceAtMost(0.24f)
@@ -334,192 +582,78 @@ fun DrawScope.drawDigitalCreature(
             center = Offset.Zero
         )
 
-        // 3. Translucent luminous jelly-glass sphere
-        drawCircle(
-            brush = Brush.radialGradient(
-                colorStops = arrayOf(
-                    0.0f to effectiveCore,
-                    0.56f to effectiveCore.copy(alpha = 0.96f),
-                    0.82f to effectiveEdge.copy(alpha = 0.92f),
-                    0.96f to effectiveEdge.copy(alpha = 0.85f),
-                    1.0f to effectiveHalo.copy(alpha = 0.78f)
-                ),
-                center = Offset(gazeOffset.x * baseRadius * 0.08f, baseRadius * 0.05f),
-                radius = baseRadius
-            ),
-            radius = baseRadius,
-            center = Offset.Zero
+        val rimBrush = Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = ((if (growthStage.stageNumber >= 3) 0.72f else 0.58f) + darkGlow * 0.06f).coerceAtMost(0.78f)),
+                effectiveEdge.copy(alpha = 0.34f + darkGlow * 0.08f),
+                Color.White.copy(alpha = 0.28f + darkGlow * 0.06f)
+            )
         )
+        val rimWidth = if (growthStage == GrowthStage.ASTRAL) 3.2f else 2.6f
 
-        // Subsurface luminous core (always softly glowing, intensifies with evolution stage)
-        val corePulse = 0.88f + 0.12f * sin(timeSec * 2.4f)
-        val coreRadius = baseRadius * when (growthStage) {
-            GrowthStage.SPROUT -> 0.36f
-            GrowthStage.GLOW -> 0.44f
-            GrowthStage.RADIANT -> 0.52f
-            GrowthStage.ASTRAL -> 0.60f
-        } * corePulse
-        val coreCenter = Offset(-gazeOffset.x * baseRadius * 0.08f, baseRadius * 0.22f)
-        val coreTint = when (personality) {
-            PersonalityArchetype.AFFECTIONATE -> effectiveCheek
-            PersonalityArchetype.CURIOUS -> Color(0xFFFFE58F)
-            PersonalityArchetype.SERENE -> Color(0xFFD5E4FF)
-            PersonalityArchetype.HARMONIOUS -> Color(0xFFE3D7FF)
-            PersonalityArchetype.SPROUTING -> Color.White
-        }
-        val baseCoreWhiteAlpha = when (growthStage) {
-            GrowthStage.SPROUT -> 0.22f
-            GrowthStage.GLOW -> 0.34f
-            GrowthStage.RADIANT -> 0.42f
-            GrowthStage.ASTRAL -> 0.50f
-        }
-        // Subtle non-glaring dark-room nightlight lift (capped at 0.56f so pitch-dark rooms stay soothing)
-        val coreWhiteAlpha = (baseCoreWhiteAlpha + darkGlow * 0.10f).coerceAtMost(0.56f)
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    Color.White.copy(alpha = coreWhiteAlpha),
-                    coreTint.copy(alpha = ((if (growthStage.stageNumber >= 2) 0.24f else 0.14f) + darkGlow * 0.08f).coerceAtMost(0.36f)),
-                    Color.Transparent
-                ),
-                center = coreCenter,
-                radius = coreRadius * (1f + darkGlow * 0.08f)
-            ),
-            radius = coreRadius * (1f + darkGlow * 0.08f),
-            center = coreCenter
-        )
-
-        // Drifting internal micro-sparkles suspended inside the translucent jelly body (gently sloshed by tilt)
-        if (internalMotes.isNotEmpty()) {
-            val tiltShiftX = (tiltOffset.x * baseRadius * 0.16f).coerceIn(-baseRadius * 0.20f, baseRadius * 0.20f)
-            val tiltShiftY = (tiltOffset.y * baseRadius * 0.12f).coerceIn(-baseRadius * 0.16f, baseRadius * 0.16f)
-            internalMotes.forEach { mote ->
-                val angle = mote.angleOffset + timeSec * mote.speed
-                val orbitR = baseRadius * mote.orbitRadiusRatio
-                val rawX = cos(angle) * orbitR - gazeOffset.x * baseRadius * 0.06f + tiltShiftX
-                val rawY = sin(angle) * orbitR * 0.82f + baseRadius * 0.08f - gazeOffset.y * baseRadius * 0.04f + tiltShiftY
-                val distFromOrigin = hypot(rawX, rawY)
-                val maxInnerR = baseRadius * 0.78f
-                val clampScale = if (distFromOrigin > maxInnerR && distFromOrigin > 0.01f) maxInnerR / distFromOrigin else 1f
-                val mx = rawX * clampScale
-                val my = rawY * clampScale
-                val twinkle = (0.26f + 0.52f * ((sin(timeSec * 2.2f + mote.phase) + 1f) * 0.5f) + darkGlow * 0.10f)
-                    .coerceAtMost(0.88f)
-                val moteR = baseRadius * mote.sizeRatio
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = twinkle * 0.82f),
-                            effectiveHalo.copy(alpha = twinkle * 0.35f),
-                            Color.Transparent
-                        ),
-                        center = Offset(mx, my),
-                        radius = moteR * 2.3f
-                    ),
-                    radius = moteR * 2.3f,
-                    center = Offset(mx, my)
+        if (organicDeform.isActive) {
+            val contourPath = buildOrganicContourPath(baseRadius, organicDeform)
+            clipPath(contourPath) {
+                drawDigitalCreatureBodyContents(
+                    baseRadius = baseRadius,
+                    effectiveCore = effectiveCore,
+                    effectiveEdge = effectiveEdge,
+                    effectiveHalo = effectiveHalo,
+                    effectiveCheek = effectiveCheek,
+                    gazeOffset = gazeOffset,
+                    growthStage = growthStage,
+                    personality = personality,
+                    timeSec = timeSec,
+                    darkGlow = darkGlow,
+                    corePulseBoost = corePulseBoost,
+                    yawHighlightShiftXRatio = yawProj.highlightShiftXRatio,
+                    internalMotes = internalMotes,
+                    tiltOffset = tiltOffset,
+                    lampRimDirection = lampRimDirection,
+                    lampRimIntensity = lampRimIntensity,
+                    organicDeform = organicDeform
                 )
             }
-        }
-
-        // Subtle lower rim bounce-light reflected up from the luminous sanctuary floor
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    Color.White.copy(alpha = 0.22f),
-                    effectiveHalo.copy(alpha = 0.12f),
-                    Color.Transparent
-                ),
-                center = Offset(gazeOffset.x * baseRadius * 0.08f, baseRadius * 0.68f),
-                radius = baseRadius * 0.56f
-            ),
-            radius = baseRadius * 0.96f,
-            center = Offset.Zero
-        )
-
-        // Soft diffused top dome highlight
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    Color.White.copy(alpha = 0.34f),
-                    Color.White.copy(alpha = 0.07f),
-                    Color.Transparent
-                ),
-                center = Offset(-baseRadius * 0.28f, -baseRadius * 0.36f),
-                radius = baseRadius * 0.72f
-            ),
-            radius = baseRadius,
-            center = Offset.Zero
-        )
-
-        // Delicate glossy jelly specular crescent + gem glint on upper-left dome
-        val specPath = Path().apply {
-            moveTo(-baseRadius * 0.54f, -baseRadius * 0.26f)
-            quadraticTo(
-                -baseRadius * 0.42f, -baseRadius * 0.62f,
-                -baseRadius * 0.08f, -baseRadius * 0.66f
+            drawPath(
+                path = contourPath,
+                brush = rimBrush,
+                style = Stroke(width = rimWidth)
             )
-        }
-        drawPath(
-            path = specPath,
-            brush = Brush.horizontalGradient(
-                colors = listOf(
-                    Color.White.copy(alpha = 0.08f),
-                    Color.White.copy(alpha = 0.52f),
-                    Color.White.copy(alpha = 0.12f)
-                ),
-                startX = -baseRadius * 0.56f,
-                endX = -baseRadius * 0.06f
-            ),
-            style = Stroke(width = baseRadius * 0.068f, cap = StrokeCap.Round)
-        )
-        drawCircle(
-            color = Color.White.copy(alpha = 0.62f),
-            radius = baseRadius * 0.036f,
-            center = Offset(-baseRadius * 0.58f, -baseRadius * 0.14f)
-        )
-
-        // Warm candlelight rim-light cast onto the side of Lumi facing the quiet lamp
-        if (lampRimIntensity > 0.01f && (lampRimDirection.x != 0f || lampRimDirection.y != 0f)) {
-            val flicker = 0.88f + 0.12f * sin(timeSec * 3.2f)
-            val rimAlpha = (lampRimIntensity * flicker).coerceIn(0f, 1f)
-            val rimCenter = Offset(
-                lampRimDirection.x * baseRadius * 0.72f,
-                lampRimDirection.y * baseRadius * 0.72f
+        } else {
+            drawDigitalCreatureBodyContents(
+                baseRadius = baseRadius,
+                effectiveCore = effectiveCore,
+                effectiveEdge = effectiveEdge,
+                effectiveHalo = effectiveHalo,
+                effectiveCheek = effectiveCheek,
+                gazeOffset = gazeOffset,
+                growthStage = growthStage,
+                personality = personality,
+                timeSec = timeSec,
+                darkGlow = darkGlow,
+                corePulseBoost = corePulseBoost,
+                yawHighlightShiftXRatio = yawProj.highlightShiftXRatio,
+                internalMotes = internalMotes,
+                tiltOffset = tiltOffset,
+                lampRimDirection = lampRimDirection,
+                lampRimIntensity = lampRimIntensity,
+                organicDeform = organicDeform
             )
             drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        Color(0xFFFFE7B0).copy(alpha = 0.34f * rimAlpha),
-                        Color(0xFFFFC178).copy(alpha = 0.14f * rimAlpha),
-                        Color.Transparent
-                    ),
-                    center = rimCenter,
-                    radius = baseRadius * 0.82f
-                ),
-                radius = baseRadius * 0.98f,
-                center = Offset.Zero
+                brush = rimBrush,
+                radius = baseRadius - 1.5f,
+                center = Offset.Zero,
+                style = Stroke(width = rimWidth)
             )
         }
-
-        // Crisp translucent outer rim sheen
-        drawCircle(
-            brush = Brush.verticalGradient(
-                colors = listOf(
-                    Color.White.copy(alpha = ((if (growthStage.stageNumber >= 3) 0.72f else 0.58f) + darkGlow * 0.06f).coerceAtMost(0.78f)),
-                    effectiveEdge.copy(alpha = 0.34f + darkGlow * 0.08f),
-                    Color.White.copy(alpha = 0.28f + darkGlow * 0.06f)
-                )
-            ),
-            radius = baseRadius - 1.5f,
-            center = Offset.Zero,
-            style = Stroke(width = if (growthStage == GrowthStage.ASTRAL) 3.2f else 2.6f)
-        )
     }
 
-    // 4. Spherical 3D face projection (follows soft-body pull with gentler stretch so eyes stay cute)
+    // 4. Spherical 3D face projection (follows soft-body pull & 2nd-order inertia while keeping eyes unified)
     withTransform({
-        translate(left = center.x + pullFaceShift.x, top = center.y + pullFaceShift.y)
+        translate(
+            left = center.x + pullFaceShift.x + faceLagOffset.x,
+            top = center.y + pullFaceShift.y + faceLagOffset.y
+        )
         rotate(degrees = tiltDeg, pivot = Offset.Zero)
         if (clampedStretch > 0.002f) {
             rotate(degrees = stretchAngleDeg, pivot = Offset.Zero)
@@ -534,25 +668,29 @@ fun DrawScope.drawDigitalCreature(
     }) {
         val clampedGazeX = gazeOffset.x.coerceIn(-1f, 1f)
         val clampedGazeY = gazeOffset.y.coerceIn(-1f, 1f)
-        val faceCenterX = clampedGazeX * baseRadius * 0.34f
+        val faceCenterX = (clampedGazeX * baseRadius * 0.24f + yawProj.faceCenterShiftXRatio * baseRadius)
+            .coerceIn(-baseRadius * 0.44f, baseRadius * 0.44f)
         val faceCenterY = clampedGazeY * baseRadius * 0.26f - baseRadius * 0.12f
 
-        val horizontalCompress = (1f - abs(clampedGazeX) * 0.20f).coerceIn(0.76f, 1f)
-        val eyeSpacing = baseRadius * 0.235f * horizontalCompress
-        val eyeCurveTilt = clampedGazeX * -9f
+        val horizontalCompress = (1f - abs(clampedGazeX) * 0.16f).coerceIn(0.80f, 1f)
+        val eyeSpacing = baseRadius * 0.235f * horizontalCompress * yawProj.featureSpacingScale
+        val eyeCurveTilt = clampedGazeX * -8f - yawProj.yawRad * 6f
 
-        // Gentle translucent blush glow on affectionate moments
+        // Gentle translucent blush glow on affectionate & shy moments
         val effectiveBlush = when (expression) {
+            FaceExpression.SHY_BLUSH -> maxOf(blushIntensity, 0.90f)
             FaceExpression.HAPPY_PET, FaceExpression.EATING, FaceExpression.HUG_BLISS -> maxOf(blushIntensity, 0.82f)
-            FaceExpression.EXCITED -> maxOf(blushIntensity, 0.34f)
+            FaceExpression.EXCITED, FaceExpression.YAWNING -> maxOf(blushIntensity, 0.34f)
             else -> blushIntensity * 0.45f
         }
         if (effectiveBlush > 0.08f) {
             val cheekY = faceCenterY + baseRadius * 0.26f
-            val cheekRadiusX = baseRadius * 0.20f
+            val baseCheekRX = baseRadius * 0.20f
             val cheekRadiusY = baseRadius * 0.12f
             listOf(-1f, 1f).forEach { dir ->
-                val cx = faceCenterX + dir * (eyeSpacing + baseRadius * 0.12f)
+                val dirScaleX = if (dir < 0f) yawProj.leftEyeScaleX else yawProj.rightEyeScaleX
+                val cheekRadiusX = baseCheekRX * dirScaleX
+                val cx = faceCenterX + dir * (eyeSpacing + baseRadius * 0.12f * dirScaleX)
                 drawOval(
                     brush = Brush.radialGradient(
                         colors = listOf(
@@ -572,9 +710,11 @@ fun DrawScope.drawDigitalCreature(
 
         when (expression) {
             FaceExpression.HAPPY_PET -> {
-                val arcWidth = baseRadius * 0.24f * horizontalCompress
+                val baseArcW = baseRadius * 0.24f * horizontalCompress
                 val arcHeight = baseRadius * 0.16f
                 listOf(-1f, 1f).forEach { dir ->
+                    val dirScaleX = if (dir < 0f) yawProj.leftEyeScaleX else yawProj.rightEyeScaleX
+                    val arcWidth = baseArcW * dirScaleX
                     val ex = faceCenterX + dir * eyeSpacing
                     val ey = faceCenterY + dir * clampedGazeX * baseRadius * 0.035f
                     val path = Path().apply {
@@ -591,9 +731,11 @@ fun DrawScope.drawDigitalCreature(
 
             FaceExpression.HUG_BLISS -> {
                 // Warm peaceful deeply-curved happy closed eyes
-                val arcWidth = baseRadius * 0.25f
+                val baseArcW = baseRadius * 0.25f
                 val arcHeight = baseRadius * 0.11f
                 listOf(-1f, 1f).forEach { dir ->
+                    val dirScaleX = if (dir < 0f) yawProj.leftEyeScaleX else yawProj.rightEyeScaleX
+                    val arcWidth = baseArcW * dirScaleX
                     val ex = faceCenterX + dir * eyeSpacing
                     val path = Path().apply {
                         moveTo(ex - arcWidth / 2f, faceCenterY)
@@ -608,9 +750,10 @@ fun DrawScope.drawDigitalCreature(
             }
 
             FaceExpression.EATING -> {
-                val w = baseRadius * 0.14f
+                val baseW = baseRadius * 0.14f
                 val h = baseRadius * 0.12f
                 listOf(-1f, 1f).forEach { dir ->
+                    val w = baseW * (if (dir < 0f) yawProj.leftEyeScaleX else yawProj.rightEyeScaleX)
                     val ex = faceCenterX + dir * eyeSpacing
                     val path = Path().apply {
                         if (dir < 0f) {
@@ -632,8 +775,9 @@ fun DrawScope.drawDigitalCreature(
             }
 
             FaceExpression.SLEEPY -> {
-                val w = baseRadius * 0.22f * horizontalCompress
+                val baseW = baseRadius * 0.22f * horizontalCompress
                 listOf(-1f, 1f).forEach { dir ->
+                    val w = baseW * (if (dir < 0f) yawProj.leftEyeScaleX else yawProj.rightEyeScaleX)
                     val ex = faceCenterX + dir * eyeSpacing
                     val path = Path().apply {
                         moveTo(ex - w / 2f, faceCenterY + baseRadius * 0.02f)
@@ -643,6 +787,49 @@ fun DrawScope.drawDigitalCreature(
                         path = path,
                         color = pureWhite.copy(alpha = 0.92f),
                         style = Stroke(width = baseRadius * 0.085f, cap = StrokeCap.Round)
+                    )
+                }
+            }
+
+            FaceExpression.YAWNING -> {
+                val baseArcW = baseRadius * 0.21f * horizontalCompress
+                val arcH = baseRadius * 0.11f
+                listOf(-1f, 1f).forEach { dir ->
+                    val dirScaleX = if (dir < 0f) yawProj.leftEyeScaleX else yawProj.rightEyeScaleX
+                    val arcW = baseArcW * dirScaleX
+                    val ex = faceCenterX + dir * eyeSpacing
+                    val ey = faceCenterY - baseRadius * 0.02f
+                    val eyeArc = Path().apply {
+                        moveTo(ex - arcW / 2f, ey + arcH * 0.28f)
+                        quadraticTo(ex, ey - arcH * 0.78f, ex + arcW / 2f, ey + arcH * 0.28f)
+                    }
+                    drawPath(
+                        path = eyeArc,
+                        color = pureWhite.copy(alpha = 0.94f),
+                        style = Stroke(width = baseRadius * 0.084f, cap = StrokeCap.Round)
+                    )
+                }
+                val open = yawnOpenAmount.coerceIn(0f, 1f)
+                if (open > 0.05f) {
+                    val mouthW = baseRadius * 0.125f * (0.45f + 0.55f * open) * yawProj.featureSpacingScale
+                    val mouthH = baseRadius * 0.155f * (0.20f + 0.80f * open)
+                    val mouthCenter = Offset(faceCenterX, faceCenterY + baseRadius * 0.26f)
+                    drawOval(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                pureWhite.copy(alpha = 0.42f * open),
+                                Color.Transparent
+                            ),
+                            center = mouthCenter,
+                            radius = maxOf(mouthW, mouthH) * 1.45f
+                        ),
+                        topLeft = Offset(mouthCenter.x - mouthW * 1.35f, mouthCenter.y - mouthH * 1.35f),
+                        size = Size(mouthW * 2.7f, mouthH * 2.7f)
+                    )
+                    drawOval(
+                        color = pureWhite.copy(alpha = 0.88f * open),
+                        topLeft = Offset(mouthCenter.x - mouthW * 0.5f, mouthCenter.y - mouthH * 0.5f),
+                        size = Size(mouthW, mouthH)
                     )
                 }
             }
@@ -676,30 +863,39 @@ fun DrawScope.drawDigitalCreature(
             else -> {
                 val basePillWidth = baseRadius * when (expression) {
                     FaceExpression.SURPRISED -> 0.22f
-                    FaceExpression.EXCITED -> 0.21f
+                    FaceExpression.EXCITED, FaceExpression.CURIOUS_SPARKLE -> 0.21f
+                    FaceExpression.SOFT_SULK -> 0.20f
+                    FaceExpression.SHY_BLUSH -> 0.185f
                     else -> 0.195f
                 }
                 val basePillHeight = baseRadius * when (expression) {
                     FaceExpression.SURPRISED -> 0.42f
+                    FaceExpression.CURIOUS_SPARKLE -> 0.40f
                     FaceExpression.EXCITED -> 0.39f
+                    FaceExpression.SHY_BLUSH -> 0.31f
+                    FaceExpression.SOFT_SULK -> 0.24f
                     else -> 0.36f
                 }
                 val isOneEyeWink = abs(leftBlinkProgress - rightBlinkProgress) > 0.42f
 
                 listOf(-1f, 1f).forEach { dir ->
+                    val dirScaleX = if (dir < 0f) yawProj.leftEyeScaleX else yawProj.rightEyeScaleX
+                    val dirScaleY = if (dir < 0f) yawProj.leftEyeScaleY else yawProj.rightEyeScaleY
                     val eyeBlink = if (dir < 0f) leftBlinkProgress else rightBlinkProgress
                     val combinedClosure = maxOf(eyeBlink, drowsyLidAmount * 0.62f).coerceIn(0f, 1f)
                     val openness = (1f - combinedClosure).coerceIn(0.08f, 1f)
-                    val pillHeight = basePillHeight * openness
+                    val pillHeight = basePillHeight * openness * dirScaleY
                     val ex = faceCenterX + dir * eyeSpacing
+                    val sulkShiftY = if (expression == FaceExpression.SOFT_SULK) baseRadius * 0.03f else 0f
                     val ey = faceCenterY - dir * clampedGazeX * baseRadius * 0.03f +
-                        drowsyLidAmount * baseRadius * 0.035f
+                        drowsyLidAmount * baseRadius * 0.035f + sulkShiftY
                     val edgeProximity = (abs(ex) / baseRadius).coerceIn(0f, 0.85f)
-                    val eyeWidth = basePillWidth * (1f - edgeProximity * 0.24f)
+                    val eyeWidth = basePillWidth * (1f - edgeProximity * 0.22f) * dirScaleX
+                    val perEyeTilt = eyeCurveTilt + if (expression == FaceExpression.SHY_BLUSH) dir * 5.5f else 0f
 
                     if (isOneEyeWink && eyeBlink > 0.68f) {
                         // Playful curved wink arc
-                        val arcW = baseRadius * 0.22f * horizontalCompress
+                        val arcW = baseRadius * 0.22f * horizontalCompress * dirScaleX
                         val arcH = baseRadius * 0.12f
                         val winkPath = Path().apply {
                             moveTo(ex - arcW / 2f, ey + arcH * 0.25f)
@@ -713,7 +909,7 @@ fun DrawScope.drawDigitalCreature(
                     } else {
                         withTransform({
                             translate(left = ex, top = ey)
-                            rotate(degrees = eyeCurveTilt, pivot = Offset.Zero)
+                            rotate(degrees = perEyeTilt, pivot = Offset.Zero)
                         }) {
                             drawRoundRect(
                                 color = pureWhite.copy(alpha = 0.26f),
@@ -727,17 +923,39 @@ fun DrawScope.drawDigitalCreature(
                                 size = Size(eyeWidth, pillHeight),
                                 cornerRadius = CornerRadius(eyeWidth / 2f, eyeWidth / 2f)
                             )
-                            // Delicate crystalline catch-light glint shifting subtly with gaze
-                            if (openness > 0.45f) {
-                                val glintAlpha = if (growthStage.stageNumber >= GrowthStage.GLOW.stageNumber) 0.34f else 0.20f
-                                drawCircle(
-                                    color = aura.bodyEdge.copy(alpha = glintAlpha),
-                                    radius = eyeWidth * 0.23f,
-                                    center = Offset(
-                                        -eyeWidth * 0.14f + clampedGazeX * eyeWidth * 0.08f,
-                                        -pillHeight * 0.23f + clampedGazeY * pillHeight * 0.05f
-                                    )
+                            if (expression == FaceExpression.SOFT_SULK && openness > 0.35f) {
+                                // Delicate relaxed upper eyelid line for an adorable soft sulk
+                                drawLine(
+                                    color = pureWhite.copy(alpha = 0.92f),
+                                    start = Offset(-eyeWidth * 0.54f, -pillHeight * 0.50f),
+                                    end = Offset(eyeWidth * 0.54f, -pillHeight * 0.50f - dir * baseRadius * 0.018f),
+                                    strokeWidth = baseRadius * 0.055f,
+                                    cap = StrokeCap.Round
                                 )
+                            }
+                            if (openness > 0.45f) {
+                                if (expression == FaceExpression.CURIOUS_SPARKLE) {
+                                    drawFourPointStar(
+                                        center = Offset(-eyeWidth * 0.12f + clampedGazeX * eyeWidth * 0.06f, -pillHeight * 0.18f),
+                                        size = eyeWidth * 0.38f,
+                                        color = effectiveEdge.copy(alpha = 0.44f)
+                                    )
+                                    drawFourPointStar(
+                                        center = Offset(eyeWidth * 0.34f, -pillHeight * 0.34f),
+                                        size = eyeWidth * 0.22f,
+                                        color = pureWhite.copy(alpha = 0.92f)
+                                    )
+                                } else {
+                                    val glintAlpha = if (growthStage.stageNumber >= GrowthStage.GLOW.stageNumber) 0.34f else 0.20f
+                                    drawCircle(
+                                        color = aura.bodyEdge.copy(alpha = glintAlpha),
+                                        radius = eyeWidth * 0.23f,
+                                        center = Offset(
+                                            -eyeWidth * 0.14f + clampedGazeX * eyeWidth * 0.08f,
+                                            -pillHeight * 0.23f + clampedGazeY * pillHeight * 0.05f
+                                        )
+                                    )
+                                }
                             }
                         }
                     }
@@ -1134,7 +1352,8 @@ fun DrawScope.drawLightCharm(
     timeSec: Float,
     inertiaOffset: Offset = Offset.Zero,
     stretchAngleDeg: Float = 0f,
-    stretchIntensity: Float = 0f
+    stretchIntensity: Float = 0f,
+    yawAngleDeg: Float = 0f
 ) {
     if (charm == LightCharm.NONE) return
     val bob = sin(timeSec * 2.8f) * (baseRadius * 0.045f)
@@ -1148,11 +1367,14 @@ fun DrawScope.drawLightCharm(
         1f
     }
     val domeRideY = -(verticalDomeExtent - 1f) * baseRadius * 0.75f
+    val yawRad = (yawAngleDeg.coerceIn(-55f, 55f) * PI / 180.0).toFloat()
+    val yawOrbitX = sin(yawRad) * baseRadius * 0.20f
+    val yawForeshortenX = cos(yawRad).coerceIn(0.68f, 1f)
 
     withTransform({
-        translate(left = center.x + inertiaOffset.x, top = center.y + inertiaOffset.y + domeRideY)
+        translate(left = center.x + inertiaOffset.x + yawOrbitX, top = center.y + inertiaOffset.y + domeRideY)
         rotate(degrees = tiltDeg * 0.75f, pivot = Offset.Zero)
-        scale(scaleX = (scaleX + 1f) * 0.5f, scaleY = (scaleY + 1f) * 0.5f, pivot = Offset.Zero)
+        scale(scaleX = ((scaleX + 1f) * 0.5f) * yawForeshortenX, scaleY = (scaleY + 1f) * 0.5f, pivot = Offset.Zero)
     }) {
         when (charm) {
             LightCharm.NONE -> Unit

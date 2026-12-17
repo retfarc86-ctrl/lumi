@@ -6,8 +6,10 @@ import com.example.data.HabitatActivity
 import com.example.data.LightCharm
 import com.example.data.WeatherAmbience
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.hypot
+import kotlin.math.sin
 
 /**
  * Modular Canvas drawing pipeline for [LivingCreatureCanvas].
@@ -203,6 +205,31 @@ private fun DrawScope.drawCreatureAndCharmLayer(
     val lampDist = hypot(lampDx, lampDy).coerceAtLeast(1f)
     val lampRimDir = Offset(lampDx / lampDist, lampDy / lampDist)
 
+    val localIndentAngle = state.touchIndentAngleRad - totalTiltDeg * (PI.toFloat() / 180f)
+    val organicDeform = OrganicBodyDeformation(
+        meltAmount = state.meltAmount,
+        floorSquishAmount = state.floorSquishAmount,
+        wallSquishAmount = state.wallSquishAmount,
+        wallSquishSide = state.wallSquishSide,
+        touchIndentAngleRad = localIndentAngle,
+        touchIndentStrength = state.touchIndentStrength,
+        glassPressAmount = state.glassPressAmount,
+        glassPressDirX = state.glassPressDirX,
+        jigglePhase = state.jigglePhase,
+        jiggleAmp = state.jiggleAmp,
+        crownPatFlatten = state.crownPatAmount
+    )
+    val yawnProgress = if (state.autoBehavior == AutonomousBehavior.YAWN && state.autoBehaviorTimer > 0f) {
+        (1f - (state.autoBehaviorTimer / 2.25f)).coerceIn(0f, 1f)
+    } else 0f
+    val yawnOpenAmount = sin(yawnProgress * PI.toFloat()).coerceIn(0f, 1f)
+    val corePulseBoost = computeCorePulseScale(
+        baseBreathPulse = 1f,
+        vocalPulseTimer = state.vocalPulseTimer,
+        heartbeatPulseTimer = state.heartbeatPulseTimer,
+        yawnProgress = yawnProgress
+    )
+
     drawDigitalCreature(
         center = center,
         baseRadius = radius,
@@ -216,7 +243,8 @@ private fun DrawScope.drawCreatureAndCharmLayer(
         blushIntensity = maxOf(
             (state.petHappyTimer / 1.45f).coerceIn(0f, 1f),
             (state.hugBlissTimer / 2.0f).coerceIn(0f, 1f),
-            if (env.weatherAmbience == WeatherAmbience.WINTER_SNOW) 0.24f else 0f
+            if (env.weatherAmbience == WeatherAmbience.WINTER_SNOW) 0.24f else 0f,
+            if (abs(state.cheekNuzzleDir) > 0.05f) 0.72f else 0f
         ),
         timeSec = state.timeSec,
         floorY = effectiveFloorY,
@@ -236,7 +264,12 @@ private fun DrawScope.drawCreatureAndCharmLayer(
         lampRimDirection = lampRimDir,
         lampRimIntensity = state.habitat.lampActiveIntensity,
         meltAmount = state.meltAmount,
-        mannerCalmFactor = state.mannerCalmFactor
+        mannerCalmFactor = state.mannerCalmFactor,
+        yawAngleDeg = state.yawAngleDeg,
+        faceLagOffset = Offset(state.faceLagX, state.faceLagY),
+        organicDeform = organicDeform,
+        corePulseBoost = corePulseBoost,
+        yawnOpenAmount = yawnOpenAmount
     )
 
     if (app.equippedCharm != LightCharm.NONE) {
@@ -251,7 +284,8 @@ private fun DrawScope.drawCreatureAndCharmLayer(
             timeSec = state.timeSec,
             inertiaOffset = Offset(secondaryLag.x * 0.85f, secondaryLag.y * 0.85f),
             stretchAngleDeg = localStretchAngleDeg,
-            stretchIntensity = currentStretchMag
+            stretchIntensity = currentStretchMag,
+            yawAngleDeg = state.yawAngleDeg
         )
     }
 }

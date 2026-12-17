@@ -28,6 +28,12 @@ import kotlinx.coroutines.launch
 internal object LumiAudioSessionRegistry {
     @Volatile
     var isAmbientStreamActive: Boolean = false
+
+    @Volatile
+    var isTactileStreamActive: Boolean = false
+
+    val isAnyInternalStreamActive: Boolean
+        get() = isAmbientStreamActive || isTactileStreamActive
 }
 
 data class AmbientSoundscapeTarget(

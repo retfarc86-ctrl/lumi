@@ -528,7 +528,7 @@ internal fun hasExternalAudioOutputNow(audioManager: AudioManager): Boolean {
 }
 
 internal fun isExternalMusicPlaying(audioManager: AudioManager): Boolean {
-    if (!LumiAudioSessionRegistry.isAmbientStreamActive) {
+    if (!LumiAudioSessionRegistry.isAnyInternalStreamActive) {
         return runCatching { audioManager.isMusicActive }.getOrDefault(false)
     }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

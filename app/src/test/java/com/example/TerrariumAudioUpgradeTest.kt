@@ -7,11 +7,14 @@ import com.example.data.SocialPosture
 import com.example.data.TimeOfDayPhase
 import com.example.data.WeatherAmbience
 import com.example.sensory.AmbientSoundscapeTarget
+import com.example.sensory.ContinuousTactileInput
 import com.example.sensory.LumiAcousticProfile
 import com.example.sensory.SensoryFeedbackEngine
 import com.example.sensory.SoundCue
 import com.example.sensory.SoundSpatialContext
+import com.example.sensory.TactileSurfaceMode
 import com.example.sensory.TerrariumAmbientSynthesizer
+import com.example.sensory.TerrariumContinuousTactileSynthesizer
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -352,5 +355,249 @@ class TerrariumAudioUpgradeTest {
             "Lamp ON warm low-end harmonic energy ($onEnergy) must exceed Lamp OFF ($offEnergy)",
             onEnergy > offEnergy * 2.0
         )
+    }
+
+    @Test
+    fun continuousTactileSynth_producesUnbrokenBoundedEnergyAcrossAllModes() {
+        val chunkFrames = 256
+        val buf = ShortArray(chunkFrames * 2)
+
+        for (mode in TactileSurfaceMode.entries) {
+            val synth = TerrariumContinuousTactileSynthesizer()
+            var seq = 1L
+            val rmsPerChunk = mutableListOf<Double>()
+
+            repeat(18) { step ->
+                val env = synth.renderStereoFrameBuffer(
+                    outInterleavedPcm = buf,
+                    frameCount = chunkFrames,
+                    input = ContinuousTactileInput(
+                        mode = mode,
+                        normX = 0.5f,
+                        speedNorm = 0.65f,
+                        intensity = 0.72f,
+                        tension = if (mode == TactileSurfaceMode.BODY_STRETCH) 0.6f else 0f,
+                        active = true,
+                        masterVolume = 0.85f,
+                        quietEnvironment = false,
+                        enabled = true,
+                        updateSeq = seq++
+                    )
+                )
+                if (step >= 6) {
+                    assertTrue("Envelope must remain active for $mode", env > 0.50f)
+                    var sumSq = 0.0
+                    for (s in buf) {
+                        val norm = s / 32768.0
+                        assertTrue("Sample bounded below full scale for $mode", abs(norm) < 0.99)
+                        sumSq += norm * norm
+                    }
+                    val chunkRms = sqrt(sumSq / buf.size)
+                    assertTrue("No dead silent gap allowed during continuous $mode stroke", chunkRms > 0.002)
+                    rmsPerChunk.add(chunkRms)
+                }
+            }
+
+            val minRms = rmsPerChunk.min()
+            val maxRms = rmsPerChunk.max()
+            assertTrue(
+                "Continuous $mode RMS should be smooth without burst dropouts (min=$minRms, max=$maxRms)",
+                minRms > maxRms * 0.28
+            )
+        }
+    }
+
+    @Test
+    fun continuousTactileSynth_scalesLoudnessAndBrightnessWithVelocity() {
+        val chunkFrames = 256
+        val buf = ShortArray(chunkFrames * 2)
+
+        fun measureSpeedStats(mode: TactileSurfaceMode, speedNorm: Float): Pair<Double, Double> {
+            val synth = TerrariumContinuousTactileSynthesizer()
+            var seq = 1L
+            var sumSq = 0.0
+            var hfDiffSq = 0.0
+            var samples = 0
+            repeat(20) { step ->
+                synth.renderStereoFrameBuffer(
+                    buf,
+                    chunkFrames,
+                    ContinuousTactileInput(
+                        mode = mode,
+                        normX = 0.5f,
+                        speedNorm = speedNorm,
+                        intensity = 0.45f + speedNorm * 0.45f,
+                        active = true,
+                        masterVolume = 0.85f,
+                        enabled = true,
+                        updateSeq = seq++
+                    )
+                )
+                if (step >= 8) {
+                    var prevL = 0.0
+                    for (i in 0 until chunkFrames) {
+                        val l = buf[i * 2] / 32768.0
+                        sumSq += l * l
+                        if (i > 0) {
+                            val d = l - prevL
+                            hfDiffSq += d * d
+                        }
+                        prevL = l
+                        samples++
+                    }
+                }
+            }
+            val rms = sqrt(sumSq / samples)
+            val normalizedHf = (hfDiffSq / samples) / (sumSq / samples + 1e-12)
+            return rms to normalizedHf
+        }
+
+        for (mode in listOf(TactileSurfaceMode.GLASS_LIGHT_TRAIL, TactileSurfaceMode.FOG_WIPE)) {
+            val (slowRms, slowBright) = measureSpeedStats(mode, speedNorm = 0.18f)
+            val (fastRms, fastBright) = measureSpeedStats(mode, speedNorm = 0.92f)
+            assertTrue("Fast swipe RMS ($fastRms) must exceed slow ($slowRms) for $mode", fastRms > slowRms * 1.4)
+            assertTrue("Fast swipe spectral slope ($fastBright) must exceed slow ($slowBright) for $mode", fastBright > slowBright)
+        }
+    }
+
+    @Test
+    fun continuousTactileSynth_tracksStereoPanAndFadesCleanlyWhenStationaryOrStopped() {
+        val chunkFrames = 256
+        val buf = ShortArray(chunkFrames * 2)
+
+        fun measureSideRms(normX: Float): Pair<Double, Double> {
+            val synth = TerrariumContinuousTactileSynthesizer()
+            var seq = 1L
+            var sumL2 = 0.0
+            var sumR2 = 0.0
+            repeat(18) { step ->
+                synth.renderStereoFrameBuffer(
+                    buf,
+                    chunkFrames,
+                    ContinuousTactileInput(
+                        mode = TactileSurfaceMode.GLASS_LIGHT_TRAIL,
+                        normX = normX,
+                        speedNorm = 0.70f,
+                        intensity = 0.75f,
+                        active = true,
+                        masterVolume = 0.85f,
+                        enabled = true,
+                        updateSeq = seq++
+                    )
+                )
+                if (step >= 8) {
+                    for (i in 0 until chunkFrames) {
+                        val l = buf[i * 2] / 32768.0
+                        val r = buf[i * 2 + 1] / 32768.0
+                        sumL2 += l * l
+                        sumR2 += r * r
+                    }
+                }
+            }
+            return sqrt(sumL2) to sqrt(sumR2)
+        }
+
+        val (leftL, leftR) = measureSideRms(0.08f)
+        assertTrue("Left pan L ($leftL) must exceed R ($leftR)", leftL > leftR * 1.15)
+
+        val (rightL, rightR) = measureSideRms(0.92f)
+        assertTrue("Right pan R ($rightR) must exceed L ($rightL)", rightR > rightL * 1.15)
+
+        // Stationary pointer timeout: frozen updateSeq past ~95ms fades smoothly toward zero
+        val synth = TerrariumContinuousTactileSynthesizer()
+        repeat(10) { step ->
+            synth.renderStereoFrameBuffer(
+                buf,
+                chunkFrames,
+                ContinuousTactileInput(
+                    mode = TactileSurfaceMode.FOG_WIPE,
+                    normX = 0.5f,
+                    speedNorm = 0.80f,
+                    intensity = 0.80f,
+                    active = true,
+                    masterVolume = 0.85f,
+                    enabled = true,
+                    updateSeq = step.toLong() + 1L
+                )
+            )
+        }
+        val activePeak = buf.maxOf { abs(it.toInt()) }
+        assertTrue("Active swipe peak ($activePeak) must be clearly audible", activePeak > 200)
+
+        var stationaryEnv = 1f
+        repeat(35) { // ~373ms with frozen updateSeq
+            stationaryEnv = synth.renderStereoFrameBuffer(
+                buf,
+                chunkFrames,
+                ContinuousTactileInput(
+                    mode = TactileSurfaceMode.FOG_WIPE,
+                    normX = 0.5f,
+                    speedNorm = 0.80f,
+                    intensity = 0.80f,
+                    active = true,
+                    masterVolume = 0.85f,
+                    enabled = true,
+                    updateSeq = 10L
+                )
+            )
+        }
+        assertTrue("Stationary timeout must decay envelope ($stationaryEnv < 0.02)", stationaryEnv < 0.02f)
+
+        // Lift / active=false fades completely to silent PCM
+        var liftEnv = 1f
+        repeat(50) {
+            liftEnv = synth.renderStereoFrameBuffer(
+                buf,
+                chunkFrames,
+                ContinuousTactileInput(
+                    mode = TactileSurfaceMode.FOG_WIPE,
+                    normX = 0.5f,
+                    speedNorm = 0f,
+                    intensity = 0f,
+                    active = false,
+                    masterVolume = 0.85f,
+                    enabled = true,
+                    updateSeq = 11L
+                )
+            )
+        }
+        assertTrue("Lifted finger envelope ($liftEnv) must drop below 0.0005f", liftEnv < 0.0005f)
+        val silentPeak = buf.maxOf { abs(it.toInt()) }
+        assertTrue("Released finger PCM ($silentPeak) must reach silence", silentPeak <= 2)
+    }
+
+    @Test
+    fun continuousTactileSynth_crossfadesModesCleanlyWithoutClicks() {
+        val chunkFrames = 256
+        val buf = ShortArray(chunkFrames * 2)
+        val synth = TerrariumContinuousTactileSynthesizer()
+        var seq = 1L
+        var prevSample = 0
+        var maxJump = 0
+
+        repeat(24) { step ->
+            val mode = if (step < 12) TactileSurfaceMode.FOG_WIPE else TactileSurfaceMode.GLASS_LIGHT_TRAIL
+            synth.renderStereoFrameBuffer(
+                buf,
+                chunkFrames,
+                ContinuousTactileInput(
+                    mode = mode,
+                    normX = 0.35f + step * 0.015f,
+                    speedNorm = 0.72f,
+                    intensity = 0.75f,
+                    active = true,
+                    masterVolume = 0.85f,
+                    enabled = true,
+                    updateSeq = seq++
+                )
+            )
+            for (i in 0 until chunkFrames) {
+                val sample = buf[i * 2].toInt()
+                val jump = abs(sample - prevSample)
+                if (jump > maxJump) maxJump = jump
+                prevSample = sample
+            }
+        }
+        assertTrue("Crossfade sample-to-sample jump ($maxJump) must stay smooth with zero click spikes", maxJump < 6500)
     }
 }

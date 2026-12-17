@@ -3,6 +3,7 @@ package com.example.ui.creature
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import com.example.data.CompanionMood
 import com.example.data.HabitatActivity
 import com.example.data.MemoryEchoCue
 import com.example.data.MindIntent
@@ -128,6 +129,8 @@ private fun LumiTerrariumState.stepHoldAndHug(dt: Float, radius: Float) {
         hugPulseTimer -= dt
         if (hugPulseTimer <= 0f) {
             hugPulseTimer = 1.55f
+            triggerHeartbeatPulse(0.62f)
+            triggerSurfaceJiggle(0.22f)
             spawnRipple(Offset(posX, posY), radius * 2.15f, aura.cheekBlush, 0.36f)
             triggerHaptic(HapticCue.HEARTBEAT)
             sensoryEngine?.playSound(
@@ -298,11 +301,13 @@ private fun LumiTerrariumState.applyHabitatAndInnerSideEffects(
         velY -= 95f
         squashX = 0.93f
         squashY = 1.10f
+        triggerSurfaceJiggle(0.28f)
         triggerHaptic(HapticCue.PURR_TICK)
         sensoryEngine?.playSound(
             SoundCue.LUMI_VOICE_CHIRP,
             SoundSpatialContext(normX = creatureNormX(), intensity = 0.38f)
         )
+        triggerVocalPulse(0.32f)
     }
     if (innerEffect.emitSoftTapHaptic) triggerHaptic(HapticCue.PURR_TICK)
     if (innerEffect.forceDoubleBlink && !env.isNapping) {
@@ -327,9 +332,23 @@ private fun LumiTerrariumState.applyHabitatAndInnerSideEffects(
             SoundCue.LUMI_SOFT_EXHALE,
             SoundSpatialContext(normX = breathNorm.x, intensity = 0.42f, closeToGlass = true)
         )
+        triggerVocalPulse(0.42f)
+        triggerSurfaceJiggle(0.22f)
     }
     val targetGlassScale = maxOf(habitatPose.glassScaleBoost, innerEffect.glassScaleBoost)
     glassScaleFactor += (targetGlassScale - glassScaleFactor) * (3.6f * dt).coerceAtMost(1f)
+    val isGlassPressing = habitat.activity == HabitatActivity.GLASS_PEEK && targetGlassScale > 1.04f
+    val targetGlassPress = if (isGlassPressing) {
+        ((targetGlassScale - 1f) / 0.14f).coerceIn(0.35f, 1f)
+    } else {
+        0f
+    }
+    val pressLerp = (4.2f * dt).coerceAtMost(1f)
+    glassPressAmount += (targetGlassPress - glassPressAmount) * pressLerp
+    if (isGlassPressing) {
+        val dir = if (creatureNormX() >= 0.5f) 1f else -1f
+        glassPressDirX += (dir - glassPressDirX) * (5.5f * dt).coerceAtMost(1f)
+    }
 
     if (activeFinger == null && !env.deviceState.isCharging &&
         (habitat.activity == HabitatActivity.WANDER_DRIFT || habitat.activity == HabitatActivity.CORNER_REST)
@@ -433,19 +452,29 @@ private fun LumiTerrariumState.stepAutonomousBehaviorAndMind(
     if (env.isNapping) {
         autoBehavior = AutonomousBehavior.DOZING
         autoBehaviorTimer = 1f
+        yawnSoundEmitted = false
+        shiverDropsEmitted = false
     } else if (busyWithInteraction) {
         if (autoBehavior == AutonomousBehavior.DOZING ||
             autoBehavior == AutonomousBehavior.CURIOUS_PEEK ||
             autoBehavior == AutonomousBehavior.DROWSY_BOB ||
-            autoBehavior == AutonomousBehavior.MELT
+            autoBehavior == AutonomousBehavior.MELT ||
+            autoBehavior == AutonomousBehavior.YAWN ||
+            autoBehavior == AutonomousBehavior.SHIVER_SHAKE ||
+            autoBehavior == AutonomousBehavior.COZY_ROLL
         ) {
             autoBehavior = AutonomousBehavior.NONE
             autoBehaviorTimer = 0f
+            yawnSoundEmitted = false
+            shiverDropsEmitted = false
         }
     } else if (autoBehaviorTimer > 0f) {
         autoBehaviorTimer = (autoBehaviorTimer - dt).coerceAtLeast(0f)
+        stepActiveAutonomousSideEffects(radius)
         if (autoBehaviorTimer == 0f) {
             autoBehavior = AutonomousBehavior.NONE
+            yawnSoundEmitted = false
+            shiverDropsEmitted = false
             nextAutoBehaviorIn = 3.2f + Random.nextFloat() * 3.8f
         }
     } else {
@@ -480,6 +509,45 @@ private fun LumiTerrariumState.stepAutonomousBehaviorAndMind(
     }
 }
 
+private fun LumiTerrariumState.stepActiveAutonomousSideEffects(radius: Float) {
+    val aura = appearance.auraColor
+    when (autoBehavior) {
+        AutonomousBehavior.YAWN -> {
+            val elapsed = (2.25f - autoBehaviorTimer).coerceAtLeast(0f)
+            if (elapsed >= 0.48f && !yawnSoundEmitted) {
+                yawnSoundEmitted = true
+                sensoryEngine?.playSound(
+                    SoundCue.LUMI_SOFT_EXHALE,
+                    SoundSpatialContext(normX = creatureNormX(), intensity = 0.34f)
+                )
+                triggerVocalPulse(0.45f)
+                triggerSurfaceJiggle(0.18f)
+                if (!environment.isNapping) {
+                    blinkTimer = minOf(blinkTimer, 0.55f)
+                    doubleBlinkPending = true
+                }
+            }
+        }
+        AutonomousBehavior.SHIVER_SHAKE -> {
+            val elapsed = (0.95f - autoBehaviorTimer).coerceAtLeast(0f)
+            if (elapsed >= 0.16f && !shiverDropsEmitted) {
+                shiverDropsEmitted = true
+                triggerSurfaceJiggle(0.68f)
+                triggerHaptic(HapticCue.PURR_TICK)
+                spawnSymbols(
+                    Offset(posX, posY - radius * 0.25f),
+                    5,
+                    aura.haloGlow,
+                    ParticleShape.SPARKLE,
+                    upwardDrift = 28f
+                )
+                spawnRipple(Offset(posX, posY), radius * 1.55f, aura.haloGlow, 0.28f)
+            }
+        }
+        else -> Unit
+    }
+}
+
 private fun LumiTerrariumState.pickNextAutonomousBehavior(radius: Float) {
     val env = environment
     val app = appearance
@@ -492,6 +560,18 @@ private fun LumiTerrariumState.pickNextAutonomousBehavior(radius: Float) {
     val isCalmPhase = env.timePhase == TimeOfDayPhase.DAY ||
         env.timePhase == TimeOfDayPhase.DUSK ||
         env.timePhase == TimeOfDayPhase.NIGHT
+    val isColdOrDamp = tempColdHuddleFactor > 0.24f ||
+        env.weatherAmbience == WeatherAmbience.GENTLE_RAIN ||
+        env.weatherAmbience == WeatherAmbience.WINTER_SNOW ||
+        env.liveWeather?.condition == LiveWeatherCondition.RAIN ||
+        env.liveWeather?.condition == LiveWeatherCondition.SNOW ||
+        env.liveWeather?.condition == LiveWeatherCondition.STORM ||
+        glassState.weatherFog.hasActiveFog
+    val isYawnMood = env.timePhase == TimeOfDayPhase.NIGHT ||
+        env.timePhase == TimeOfDayPhase.DUSK ||
+        env.timePhase == TimeOfDayPhase.MORNING ||
+        app.mood == CompanionMood.SLEEPY ||
+        calmBias > 0.10f
     val meltChance = when {
         env.deviceState.isMusicActive -> 0f
         isWarmDevice -> 0.44f + calmBias * 0.4f
@@ -499,16 +579,27 @@ private fun LumiTerrariumState.pickNextAutonomousBehavior(radius: Float) {
         else -> 0f
     }
 
+    yawnSoundEmitted = false
+    shiverDropsEmitted = false
+
     when {
         !env.deviceState.isCharging && roll < meltChance -> {
             autoBehavior = AutonomousBehavior.MELT
             autoBehaviorTimer = 7.5f + Random.nextFloat() * 4.8f
         }
-        (env.timePhase == TimeOfDayPhase.NIGHT || calmBias > 0.14f) && roll < (0.26f + calmBias * 0.6f) -> {
+        isColdOrDamp && roll < 0.32f -> {
+            autoBehavior = AutonomousBehavior.SHIVER_SHAKE
+            autoBehaviorTimer = 0.95f
+        }
+        isYawnMood && roll < (0.20f + calmBias * 0.35f) -> {
+            autoBehavior = AutonomousBehavior.YAWN
+            autoBehaviorTimer = 2.25f
+        }
+        (env.timePhase == TimeOfDayPhase.NIGHT || calmBias > 0.14f) && roll < (0.34f + calmBias * 0.55f) -> {
             autoBehavior = AutonomousBehavior.DROWSY_BOB
             autoBehaviorTimer = 2.6f
         }
-        (env.timePhase == TimeOfDayPhase.NIGHT || calmBias > 0.16f) && roll < (0.44f + calmBias) -> {
+        (env.timePhase == TimeOfDayPhase.NIGHT || calmBias > 0.16f) && roll < (0.48f + calmBias * 0.85f) -> {
             autoBehavior = AutonomousBehavior.DOZING
             autoBehaviorTimer = 4.2f
         }
@@ -526,7 +617,7 @@ private fun LumiTerrariumState.pickNextAutonomousBehavior(radius: Float) {
             winkSide = if (Random.nextBoolean()) 1 else -1
             autoBehaviorTimer = 0.85f
         }
-        roll < (0.62f + curiosityBias) -> {
+        roll < (0.60f + curiosityBias * 0.85f) -> {
             autoBehavior = AutonomousBehavior.CURIOUS_PEEK
             autoPeekDir = if (Random.nextBoolean()) 1f else -1f
             autoBehaviorTimer = 2.5f
@@ -538,15 +629,22 @@ private fun LumiTerrariumState.pickNextAutonomousBehavior(radius: Float) {
                 upwardDrift = 32f
             )
         }
-        roll < 0.82f -> {
+        roll < 0.76f && (isQuietIdle || app.mood == CompanionMood.CALM || app.mood == CompanionMood.BLISSFUL) -> {
+            autoBehavior = AutonomousBehavior.COZY_ROLL
+            cozyRollDir = if (Random.nextBoolean()) 1f else -1f
+            autoBehaviorTimer = 1.85f
+        }
+        roll < 0.86f -> {
             autoBehavior = AutonomousBehavior.STRETCH
             autoStretchAngleRad = pickStretchAngleRad()
             autoBehaviorTimer = 1.45f
         }
         else -> {
             autoBehavior = AutonomousBehavior.HAPPY_SPIN
-            autoBehaviorTimer = 0.95f
-            velY -= 260f
+            autoBehaviorTimer = 1.05f
+            triggerJumpWithAnticipation(impulseY = -260f)
+            triggerSurfaceJiggle(0.45f)
+            triggerVocalPulse(0.36f)
             spawnRipple(Offset(posX, posY), radius * 1.95f, aura.haloGlow, 0.42f)
             spawnSymbols(
                 Offset(posX, posY - radius * 0.7f),

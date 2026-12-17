@@ -10,9 +10,13 @@ import com.example.data.MindGazeTarget
 import com.example.data.MindIntent
 import com.example.data.PlayToy
 import com.example.data.SanctuaryMode
+import com.example.data.SocialPosture
 import com.example.data.TimeOfDayPhase
 import com.example.data.TreatItem
 import com.example.data.WeatherAmbience
+import com.example.sensory.HapticCue
+import com.example.sensory.SoundCue
+import com.example.sensory.SoundSpatialContext
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -20,6 +24,14 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
 import kotlin.random.Random
+
+private fun LumiTerrariumState.motionPersonality(): MotionPersonalityParams =
+    resolveMotionPersonality(
+        stage = appearance.growthStage,
+        archetype = appearance.personality,
+        mood = appearance.mood,
+        posture = session.innerLifeState.mood.posture
+    )
 
 /**
  * Kinematics, gaze, directional soft-body strain, gesture choreography, and blink physics
@@ -104,16 +116,17 @@ internal fun LumiTerrariumState.computeTargetPositionAndGaze(
         dev.isCharging -> 1.08f
         else -> 1f
     }
-    val floatSpeed = if (env.isNapping || autoBehavior == AutonomousBehavior.DOZING || env.isDeskMode) {
+    val personality = motionPersonality()
+    val floatSpeed = (if (env.isNapping || autoBehavior == AutonomousBehavior.DOZING || env.isDeskMode) {
         1.05f * powerSlowdown
     } else {
         (1.55f + mindEnergyBoost * 0.75f) * calmSlowdown * powerSlowdown
-    }
-    val floatAmp = if (env.isNapping || autoBehavior == AutonomousBehavior.DOZING) {
+    }) * personality.breathCadenceMultiplier
+    val floatAmp = (if (env.isNapping || autoBehavior == AutonomousBehavior.DOZING) {
         radius * 0.04f
     } else {
         radius * (0.07f + mindEnergyBoost * 0.03f) * if (isLowBattery) 0.75f else 1f
-    }
+    }) * personality.buoyancyAmplitudeMultiplier
     val tiltScale = when {
         env.isNapping -> 0.12f
         env.isDeskMode -> 0.22f
@@ -293,6 +306,27 @@ private fun LumiTerrariumState.resolveSecondaryTargetAndGaze(
             targetGazeX = 0f
             targetGazeY = droop * 0.44f
         }
+        autoBehavior == AutonomousBehavior.YAWN -> {
+            val yawnP = (1f - (autoBehaviorTimer / 2.25f)).coerceIn(0f, 1f)
+            val lift = sin(yawnP * PI.toFloat()).coerceIn(0f, 1f)
+            targetY -= lift * (radius * 0.055f)
+            targetGazeX = 0f
+            targetGazeY = -0.14f * lift
+        }
+        autoBehavior == AutonomousBehavior.SHIVER_SHAKE -> {
+            val shiverP = (1f - (autoBehaviorTimer / 0.95f)).coerceIn(0f, 1f)
+            val env = sin(shiverP * PI.toFloat()).coerceIn(0f, 1f)
+            targetX += sin(timeSec * 42f) * (radius * 0.055f * env)
+            targetGazeX = sin(timeSec * 42f) * 0.18f * env
+            targetGazeY = 0.08f
+        }
+        autoBehavior == AutonomousBehavior.COZY_ROLL -> {
+            val rollP = (1f - (autoBehaviorTimer / 1.85f)).coerceIn(0f, 1f)
+            val wave = sin(rollP * PI.toFloat()).coerceIn(0f, 1f)
+            targetX += cozyRollDir * radius * 0.14f * wave
+            targetGazeX = cozyRollDir * 0.35f * wave
+            targetGazeY = 0.14f * wave
+        }
         else -> updateIdleMicroSaccadeGaze(dt, radius)
     }
     return Offset(targetX, targetY)
@@ -379,23 +413,28 @@ private fun LumiTerrariumState.updateIdleMicroSaccadeGaze(dt: Float, radius: Flo
     } else {
         saccadeTimer -= dt
         if (saccadeTimer <= 0f) {
+            val prevIdleGazeX = idleGazeX
+            val cadenceScale = (1f / motionPersonality().microSaccadeRateMultiplier).coerceIn(0.68f, 1.55f)
             val roll = Random.nextFloat()
             when {
                 roll < 0.44f -> {
                     idleGazeX = (Random.nextFloat() - 0.5f) * 0.14f
                     idleGazeY = (Random.nextFloat() - 0.5f) * 0.10f
-                    saccadeTimer = 1.6f + Random.nextFloat() * 2.2f
+                    saccadeTimer = (1.6f + Random.nextFloat() * 2.2f) * cadenceScale
                 }
                 roll < 0.72f -> {
                     idleGazeX = (if (Random.nextBoolean()) 1f else -1f) * (0.34f + Random.nextFloat() * 0.34f)
                     idleGazeY = -0.14f - Random.nextFloat() * 0.26f
-                    saccadeTimer = 1.2f + Random.nextFloat() * 1.6f
+                    saccadeTimer = (1.2f + Random.nextFloat() * 1.6f) * cadenceScale
                 }
                 else -> {
                     idleGazeX = (Random.nextFloat() - 0.5f) * 0.32f
                     idleGazeY = 0.14f + Random.nextFloat() * 0.18f
-                    saccadeTimer = 1.3f + Random.nextFloat() * 1.5f
+                    saccadeTimer = (1.3f + Random.nextFloat() * 1.5f) * cadenceScale
                 }
+            }
+            if (abs(idleGazeX - prevIdleGazeX) > 0.36f && !env.isNapping) {
+                blinkTimer = minOf(blinkTimer, 0.03f)
             }
         }
         targetGazeX = idleGazeX
@@ -490,23 +529,48 @@ internal fun LumiTerrariumState.stepBodySpringsAndSquash(
     val env = environment
     val ses = session
     val dev = env.deviceState
+    val personality = motionPersonality()
     val tiltScale = when {
         env.isNapping -> 0.12f
         env.isDeskMode -> 0.22f
         else -> 1f
     }
 
-    val stiffness = when {
-        carryingBody -> 48f
-        ses.activeMode == SanctuaryMode.PLAY && ses.selectedToy == PlayToy.FIREFLY_CHASE -> 28f
-        innerEffect.overrideStiffness != null && activeFinger == null -> innerEffect.overrideStiffness
-        else -> habitatPose.followSpeedStiffness
+    if (jumpAnticipationPending) {
+        jumpAnticipationTimer -= dt
+        if (jumpAnticipationTimer <= 0f) {
+            jumpAnticipationPending = false
+            jumpAnticipationTimer = 0f
+            velX += jumpAnticipationVelX
+            velY += jumpAnticipationVelY
+            squashX = 0.89f
+            squashY = 1.15f
+            triggerSurfaceJiggle(0.40f)
+        }
     }
-    val damping = if (carryingBody) 9.5f else 5.8f
-    velX += ((target.x - posX) * stiffness - velX * damping) * dt
-    velY += ((target.y - posY) * stiffness - velY * damping) * dt
-    posX += velX * dt
-    posY += velY * dt
+
+    if (flickGlideTimer > 0f && !carryingBody && activeFinger == null) {
+        stepFlickGlideWithWallBounce(dt, radius)
+    } else {
+        if (carryingBody || activeFinger != null) flickGlideTimer = 0f
+        val stiffness = when {
+            carryingBody -> 48f
+            ses.activeMode == SanctuaryMode.PLAY && ses.selectedToy == PlayToy.FIREFLY_CHASE -> 28f
+            innerEffect.overrideStiffness != null && activeFinger == null -> innerEffect.overrideStiffness
+            else -> habitatPose.followSpeedStiffness
+        }
+        val damping = if (carryingBody) 9.5f else 5.8f
+        velX += ((target.x - posX) * stiffness - velX * damping) * dt
+        velY += ((target.y - posY) * stiffness - velY * damping) * dt
+        posX += velX * dt
+        posY += velY * dt
+    }
+
+    if (!carryingBody && prevVelY > 150f && velY < prevVelY * 0.55f && posY >= canvasSize.height * 0.56f) {
+        floorSquishAmount = maxOf(floorSquishAmount, (prevVelY / 520f).coerceIn(0.20f, 0.72f))
+        triggerSurfaceJiggle(0.28f)
+    }
+    prevVelY = velY
 
     followVelX += ((posX - followX) * 28f - followVelX * 7.2f) * dt
     followVelY += ((posY - followY) * 28f - followVelY * 7.2f) * dt
@@ -518,11 +582,91 @@ internal fun LumiTerrariumState.stepBodySpringsAndSquash(
     parallaxX += (targetParallaxX - parallaxX) * (5.5f * dt).coerceAtMost(1f)
     parallaxY += (targetParallaxY - parallaxY) * (5.5f * dt).coerceAtMost(1f)
 
+    stepFaceLagAndSoftBodyDecays(dt, radius)
+
     val (desiredSX, desiredSY) = computeDesiredSquash(innerEffect)
-    squashVelX += ((desiredSX - squashX) * 115f - squashVelX * 13.5f) * dt
-    squashVelY += ((desiredSY - squashY) * 115f - squashVelY * 13.5f) * dt
+    val squashStiff = 115f / personality.squishSoftnessMultiplier.coerceIn(0.85f, 1.25f)
+    val squashDamp = 13.5f
+    squashVelX += ((desiredSX - squashX) * squashStiff - squashVelX * squashDamp) * dt
+    squashVelY += ((desiredSY - squashY) * squashStiff - squashVelY * squashDamp) * dt
     squashX = (squashX + squashVelX * dt).coerceIn(0.66f, 1.44f)
     squashY = (squashY + squashVelY * dt).coerceIn(0.64f, 1.38f)
+}
+
+private fun LumiTerrariumState.stepFlickGlideWithWallBounce(dt: Float, radius: Float) {
+    flickGlideTimer = (flickGlideTimer - dt).coerceAtLeast(0f)
+    velX *= (1f - 1.85f * dt).coerceAtLeast(0f)
+    velY += 160f * dt
+    velY *= (1f - 1.45f * dt).coerceAtLeast(0f)
+    posX += velX * dt
+    posY += velY * dt
+
+    val wF = canvasSize.width.toFloat().coerceAtLeast(radius * 2.5f)
+    val hF = canvasSize.height.toFloat().coerceAtLeast(radius * 3f)
+    val minX = radius * 1.05f
+    val maxX = wF - radius * 1.05f
+    val minY = hF * 0.14f
+    val maxY = hF * 0.73f - radius * 0.30f
+
+    if (posX <= minX || posX >= maxX) {
+        posX = posX.coerceIn(minX, maxX)
+        if (abs(velX) > 110f) {
+            wallSquishSide = if (posX >= maxX) 1f else -1f
+            wallSquishAmount = maxOf(wallSquishAmount, (abs(velX) / 520f).coerceIn(0.32f, 0.90f))
+            triggerSurfaceJiggle(0.54f)
+            triggerHaptic(HapticCue.POKE_BOUNCE)
+            spawnRipple(
+                Offset(posX + wallSquishSide * radius * 0.75f, posY),
+                radius * 1.5f,
+                appearance.auraColor.haloGlow,
+                0.36f
+            )
+            sensoryEngine?.playSound(
+                SoundCue.MOCHI_BOUNCE,
+                SoundSpatialContext(
+                    normX = creatureNormX(),
+                    intensity = (abs(velX) / 560f).coerceIn(0.30f, 0.78f),
+                    closeToGlass = true
+                )
+            )
+        }
+        velX = -velX * 0.58f
+    }
+    if (posY >= maxY) {
+        posY = maxY
+        if (velY > 120f) {
+            floorSquishAmount = maxOf(floorSquishAmount, (velY / 460f).coerceIn(0.28f, 0.85f))
+            triggerSurfaceJiggle(0.40f)
+        }
+        velY = -velY * 0.42f
+    } else if (posY <= minY) {
+        posY = minY
+        velY = -velY * 0.45f
+    }
+}
+
+private fun LumiTerrariumState.stepFaceLagAndSoftBodyDecays(dt: Float, radius: Float) {
+    val targetLagX = (-velX * 0.015f).coerceIn(-radius * 0.10f, radius * 0.10f)
+    val targetLagY = (-velY * 0.013f).coerceIn(-radius * 0.085f, radius * 0.085f)
+    val maxLag = radius * 0.13f
+    faceLagVelX += ((targetLagX - faceLagX) * 56f - faceLagVelX * 9.0f) * dt
+    faceLagVelY += ((targetLagY - faceLagY) * 56f - faceLagVelY * 9.0f) * dt
+    faceLagX = (faceLagX + faceLagVelX * dt).coerceIn(-maxLag, maxLag)
+    faceLagY = (faceLagY + faceLagVelY * dt).coerceIn(-maxLag, maxLag)
+
+    floorSquishAmount = (floorSquishAmount - dt * 3.8f).coerceAtLeast(0f)
+    wallSquishAmount = (wallSquishAmount - dt * 4.0f).coerceAtLeast(0f)
+    crownPatAmount = (crownPatAmount - dt * 4.2f).coerceAtLeast(0f)
+    jigglePhase = (jigglePhase + dt * 16.5f) % twoPi()
+    jiggleAmp = (jiggleAmp - dt * 2.8f).coerceAtLeast(0f)
+    if (jiggleAmp < 0.004f) jiggleAmp = 0f
+
+    if (activeFinger == null) {
+        touchIndentStrength = (touchIndentStrength - dt * 6.5f).coerceAtLeast(0f)
+        cheekNuzzleDir = if (abs(cheekNuzzleDir) < 0.01f) 0f else cheekNuzzleDir * (1f - (3.0f * dt).coerceAtMost(0.9f))
+    }
+    if (vocalPulseTimer > 0f) vocalPulseTimer = (vocalPulseTimer - dt).coerceAtLeast(0f)
+    if (heartbeatPulseTimer > 0f) heartbeatPulseTimer = (heartbeatPulseTimer - dt).coerceAtLeast(0f)
 }
 
 private fun LumiTerrariumState.computeDesiredSquash(innerEffect: InnerLifeFrameEffect): Pair<Float, Float> {
@@ -534,7 +678,8 @@ private fun LumiTerrariumState.computeDesiredSquash(innerEffect: InnerLifeFrameE
     } else 0f
 
     val slowCalmBreath = env.isNapping || autoBehavior == AutonomousBehavior.DOZING || habitatCozyCurl
-    val breathRate = if (slowCalmBreath) 1.15f else 2.05f
+    val personality = motionPersonality()
+    val breathRate = (if (slowCalmBreath) 1.15f else 2.05f) * personality.breathCadenceMultiplier
     val breathAmp = if (slowCalmBreath) 0.044f else 0.025f
     val breathWave = sin(timeSec * breathRate) + 0.24f * sin(timeSec * breathRate * 2f - 0.65f)
     val breath = 1f + breathWave * breathAmp
@@ -546,6 +691,10 @@ private fun LumiTerrariumState.computeDesiredSquash(innerEffect: InnerLifeFrameE
         carryingBody -> {
             desiredSX = 1f
             desiredSY = 1f
+        }
+        jumpAnticipationPending && jumpAnticipationTimer > 0f -> {
+            desiredSX = 1.11f
+            desiredSY = 0.89f
         }
         env.isDeskMode && env.rhythmTab == CompanionRhythmTab.BREATHE && env.breathingState.isRunning -> {
             val eased = 0.5f - 0.5f * cos(env.breathingState.phaseProgress.coerceIn(0f, 1f) * PI.toFloat())
@@ -585,6 +734,21 @@ private fun LumiTerrariumState.computeDesiredSquash(innerEffect: InnerLifeFrameE
             val slowBreath = sin(timeSec * 1.05f) * 0.018f
             desiredSX = 1f + meltAmount * 0.31f + slowBreath
             desiredSY = 1f - meltAmount * 0.27f - slowBreath
+        }
+        autoBehavior == AutonomousBehavior.YAWN && autoBehaviorTimer > 0f -> {
+            val yawnP = (1f - (autoBehaviorTimer / 2.25f)).coerceIn(0f, 1f)
+            val s = sin(yawnP * PI.toFloat()).coerceIn(0f, 1f) * 0.075f
+            desiredSX = 1f - s * 0.55f
+            desiredSY = 1f + s
+        }
+        autoBehavior == AutonomousBehavior.SHIVER_SHAKE && autoBehaviorTimer > 0f -> {
+            val shiv = sin(timeSec * 44f) * 0.045f
+            desiredSX = 1f + shiv
+            desiredSY = 1f - shiv
+        }
+        autoBehavior == AutonomousBehavior.COZY_ROLL && autoBehaviorTimer > 0f -> {
+            desiredSX = 1.07f
+            desiredSY = 0.94f
         }
         autoBehavior == AutonomousBehavior.SOFT_NOD -> {
             val nodP = (1f - (autoBehaviorTimer / 1.15f)).coerceIn(0f, 1f)
@@ -643,6 +807,10 @@ private fun LumiTerrariumState.computeDesiredSquash(innerEffect: InnerLifeFrameE
     val huddleShrink = 1f - (tempColdHuddleFactor * 0.065f + quietMuteCurlFactor * 0.075f).coerceAtMost(0.11f)
     desiredSX *= huddleShrink * glassScaleFactor * innerEffect.extraScaleX
     desiredSY *= huddleShrink * glassScaleFactor * innerEffect.extraScaleY
+    if (!carryingBody) {
+        desiredSX += floorSquishAmount * 0.09f - wallSquishAmount * 0.08f + crownPatAmount * 0.07f
+        desiredSY += -floorSquishAmount * 0.08f + wallSquishAmount * 0.07f - crownPatAmount * 0.07f
+    }
     if (innerEffect.warmMeltBonus > 0f && !carryingBody) {
         desiredSX += innerEffect.warmMeltBonus * 0.32f
         desiredSY -= innerEffect.warmMeltBonus * 0.24f
@@ -732,25 +900,62 @@ internal fun LumiTerrariumState.stepDirectionalStrainAndTilt(
         (1f - (gestureTimer / gestureDuration)).coerceIn(0f, 1f)
     } else 0f
 
-    spinAngleDeg = when {
-        gestureNow == LumiGesture.TWIRL_DANCE && gestureTimer > 0f -> gestureProgress * 360f
-        autoBehavior == AutonomousBehavior.HAPPY_SPIN && autoBehaviorTimer > 0f ->
-            ((1f - (autoBehaviorTimer / 0.95f)).coerceIn(0f, 1f)) * 360f
-        else -> 0f
+    spinAngleDeg = 0f
+
+    val personality = motionPersonality()
+    val targetYawDeg = when {
+        gestureNow == LumiGesture.TWIRL_DANCE && gestureTimer > 0f ->
+            sin(gestureProgress * twoPi()) * 46f
+        autoBehavior == AutonomousBehavior.HAPPY_SPIN && autoBehaviorTimer > 0f -> {
+            val sp = (1f - (autoBehaviorTimer / 1.05f)).coerceIn(0f, 1f)
+            sin(sp * twoPi()) * 44f
+        }
+        autoBehavior == AutonomousBehavior.COZY_ROLL && autoBehaviorTimer > 0f -> {
+            val rp = (1f - (autoBehaviorTimer / 1.85f)).coerceIn(0f, 1f)
+            sin(rp * PI.toFloat()) * 34f * cozyRollDir
+        }
+        autoBehavior == AutonomousBehavior.SHIVER_SHAKE && autoBehaviorTimer > 0f -> {
+            val sp = (1f - (autoBehaviorTimer / 0.95f)).coerceIn(0f, 1f)
+            sin(timeSec * 36f) * 14f * sin(sp * PI.toFloat())
+        }
+        glassPressAmount > 0.05f -> glassPressDirX * 26f * glassPressAmount
+        abs(cheekNuzzleDir) > 0.05f -> cheekNuzzleDir * 18f
+        ses.innerLifeState.mood.posture == SocialPosture.SOFT_SULK && !carryingBody && activeFinger == null ->
+            (if (posX < home.x) -1f else 1f) * 20f
+        else -> (gazeX * 24f + (velX * 0.020f).coerceIn(-12f, 12f)) * personality.yawTurnRangeMultiplier
     }
+    yawAngleDeg = (yawAngleDeg + (targetYawDeg - yawAngleDeg) * (6.8f * dt).coerceAtMost(1f)).coerceIn(-52f, 52f)
 
     val currentThought = (ses.mindState as? LumiMindUiState.Active)?.thought
     val extraTilt = when {
         dizzyTimer > 0f -> sin(timeSec * 19f) * 18f * (dizzyTimer / 1.65f).coerceIn(0.25f, 1f)
         gestureNow == LumiGesture.CURIOUS_LEAN && gestureTimer > 0f -> 18f * sin(gestureProgress * PI.toFloat())
         gestureNow == LumiGesture.SHY_SNUGGLE && gestureTimer > 0f -> sin(gestureProgress * twoPi() * 2.5f) * 15f
+        gestureNow == LumiGesture.TWIRL_DANCE && gestureTimer > 0f -> sin(gestureProgress * twoPi()) * 9.5f
         gestureNow == LumiGesture.COMFORT_GLOW && gestureTimer > 0f -> sin(gestureProgress * twoPi()) * 7f
         gestureNow == LumiGesture.CHEER_BOUNCE && gestureTimer > 0f -> sin(gestureProgress * twoPi() * 3f) * 13.5f
         reunionTimer > 0f -> sin(timeSec * 11f) * 10f
         tickleTimer > 0f -> sin(timeSec * 28f) * 14f
+        autoBehavior == AutonomousBehavior.HAPPY_SPIN && autoBehaviorTimer > 0f -> {
+            val sp = (1f - (autoBehaviorTimer / 1.05f)).coerceIn(0f, 1f)
+            sin(sp * twoPi()) * 8.5f
+        }
+        autoBehavior == AutonomousBehavior.YAWN && autoBehaviorTimer > 0f -> {
+            val yp = (1f - (autoBehaviorTimer / 2.25f)).coerceIn(0f, 1f)
+            sin(yp * PI.toFloat()) * 4.5f
+        }
+        autoBehavior == AutonomousBehavior.SHIVER_SHAKE && autoBehaviorTimer > 0f -> {
+            val sp = (1f - (autoBehaviorTimer / 0.95f)).coerceIn(0f, 1f)
+            sin(timeSec * 42f) * 7.5f * sin(sp * PI.toFloat())
+        }
+        autoBehavior == AutonomousBehavior.COZY_ROLL && autoBehaviorTimer > 0f -> {
+            val rp = (1f - (autoBehaviorTimer / 1.85f)).coerceIn(0f, 1f)
+            cozyRollDir * sin(rp * PI.toFloat()) * 11f
+        }
         autoBehavior == AutonomousBehavior.CURIOUS_PEEK -> autoPeekDir * 13f
         autoBehavior == AutonomousBehavior.PLAYFUL_WINK -> winkSide * 8.5f
         autoBehavior == AutonomousBehavior.DROWSY_BOB -> sin(timeSec * 1.4f) * 6.5f
+        abs(cheekNuzzleDir) > 0.05f -> cheekNuzzleDir * 8.5f
         eatingTimer > 0f && eatingTreatKind == TreatItem.PRISM_RAMUNE -> sin(timeSec * 16f) * 14f
         ses.isListeningVoice -> 7.5f + sin(timeSec * 4.5f) * (2.5f + ses.voiceLevel.coerceIn(0f, 1f) * 4.5f)
         volumeGlanceTimer > 0f && !env.isNapping -> 11.5f
@@ -770,8 +975,9 @@ internal fun LumiTerrariumState.stepDirectionalStrainAndTilt(
     if (shyGlance != 0f) {
         targetGazeX = (targetGazeX + shyGlance).coerceIn(-1f, 1f)
     }
-    gazeX += (targetGazeX - gazeX) * (15.5f * dt).coerceAtMost(1f)
-    gazeY += (targetGazeY - gazeY) * (15.5f * dt).coerceAtMost(1f)
+    val gazeLerp = (15.5f * personality.gazeResponsivenessMultiplier * dt).coerceAtMost(1f)
+    gazeX += (targetGazeX - gazeX) * gazeLerp
+    gazeY += (targetGazeY - gazeY) * gazeLerp
 
     val tiltScale = when {
         env.isNapping -> 0.12f

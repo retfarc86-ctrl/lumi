@@ -24,6 +24,7 @@ import com.example.data.LumiThought
 import com.example.data.MindIntent
 import com.example.data.PlayToy
 import com.example.data.SanctuaryMode
+import com.example.data.SocialPosture
 import com.example.data.TreatItem
 import com.example.data.VoiceEmotion
 import com.example.sensory.HapticCue
@@ -124,6 +125,8 @@ internal class LumiTerrariumState(
     var petSoundStrokeAccum: Float = 0f
     var lastPetMoveMs: Long = 0L
     var smoothedPetSpeedPxPerSec: Float = 0f
+    var lastOpenMoveMs: Long = 0L
+    var smoothedSwipeSpeedPxPerSec: Float = 0f
     var activeFinger: Offset? = null
     var dragStartPos: Offset? = null
     var stretchAnchor: Offset? = null
@@ -178,6 +181,38 @@ internal class LumiTerrariumState(
     var lastReportedFogDensity: Float = -1f
     var glassScaleFactor: Float = 1f
     var calmStayAccumSec: Float = 0f
+
+    // Organic living motion: 3D yaw, 2nd-order face inertia, jump anticipation, soft-body contour, pulses
+    var yawAngleDeg: Float = 0f
+    var faceLagX: Float = 0f
+    var faceLagY: Float = 0f
+    var faceLagVelX: Float = 0f
+    var faceLagVelY: Float = 0f
+    var jumpAnticipationTimer: Float = 0f
+    var jumpAnticipationVelX: Float = 0f
+    var jumpAnticipationVelY: Float = 0f
+    var jumpAnticipationPending: Boolean = false
+    var prevVelY: Float = 0f
+    var floorSquishAmount: Float = 0f
+    var wallSquishSide: Float = 0f
+    var wallSquishAmount: Float = 0f
+    var jigglePhase: Float = 0f
+    var jiggleAmp: Float = 0f
+    var activeTouchZone: BodyTouchZone = BodyTouchZone.BELLY
+    var touchIndentAngleRad: Float = 0f
+    var touchIndentStrength: Float = 0f
+    var crownPatAmount: Float = 0f
+    var cheekNuzzleDir: Float = 0f
+    var flickGlideTimer: Float = 0f
+    var lastPointerDragVelX: Float = 0f
+    var lastPointerDragVelY: Float = 0f
+    var glassPressAmount: Float = 0f
+    var glassPressDirX: Float = 0f
+    var vocalPulseTimer: Float = 0f
+    var heartbeatPulseTimer: Float = 0f
+    var yawnSoundEmitted: Boolean = false
+    var shiverDropsEmitted: Boolean = false
+    var cozyRollDir: Float = 1f
 
     // Living gesture choreography & voice-emotion glow timers
     var activeGesture: LumiGesture? = null
@@ -339,22 +374,62 @@ internal class LumiTerrariumState(
         else -> (if (Random.nextBoolean()) 1f else -1f) * (PI.toFloat() * 0.21f)
     }
 
+    fun triggerVocalPulse(durationSec: Float = 0.36f) {
+        vocalPulseTimer = maxOf(vocalPulseTimer, durationSec)
+    }
+
+    fun triggerHeartbeatPulse(durationSec: Float = 0.62f) {
+        heartbeatPulseTimer = maxOf(heartbeatPulseTimer, durationSec)
+    }
+
+    fun triggerSurfaceJiggle(amplitude: Float = 0.42f) {
+        jiggleAmp = maxOf(jiggleAmp, amplitude).coerceIn(0f, 1f)
+    }
+
+    fun triggerJumpWithAnticipation(
+        impulseY: Float,
+        impulseX: Float = 0f,
+        crouchSec: Float = 0.085f
+    ) {
+        if (!jumpAnticipationPending) {
+            jumpAnticipationTimer = crouchSec.coerceIn(0.05f, 0.14f)
+            jumpAnticipationVelX = impulseX
+            jumpAnticipationVelY = impulseY
+            jumpAnticipationPending = true
+        } else {
+            velX += impulseX
+            velY += impulseY
+            triggerSurfaceJiggle(0.42f)
+        }
+    }
+
     fun resolveCurrentExpression(): FaceExpression {
         val dev = environment.deviceState
         val isLowBatteryNow = !dev.isCharging && dev.batteryPercent < 20
         val isGuidedBreathingNow = environment.isDeskMode &&
             environment.rhythmTab == CompanionRhythmTab.BREATHE &&
             environment.breathingState.isRunning
+        val posture = session.innerLifeState.mood.posture
         return when {
             dizzyTimer > 0f -> FaceExpression.DIZZY
+            autoBehavior == AutonomousBehavior.YAWN && autoBehaviorTimer > 0f -> FaceExpression.YAWNING
             hugBlissTimer > 0f || isGuidedBreathingNow -> FaceExpression.HUG_BLISS
             eatingTimer > 0f -> if (eatingTreatKind == TreatItem.WARM_MILK) FaceExpression.HUG_BLISS else FaceExpression.EATING
+            activeGesture == LumiGesture.SHY_SNUGGLE && gestureTimer > 0f -> FaceExpression.SHY_BLUSH
             tickleTimer > 0f || petHappyTimer > 0f -> FaceExpression.HAPPY_PET
             carryingBody || surprisedTimer > 0f -> FaceExpression.SURPRISED
             excitedTimer > 0f || reunionTimer > 0f -> FaceExpression.EXCITED
+            (activeTouchZone == BodyTouchZone.CHEEK && touchIndentStrength > 0.12f) ||
+                innerLifeEngine.shyTuckTimer > 0f -> FaceExpression.SHY_BLUSH
             session.isListeningVoice -> FaceExpression.IDLE
             environment.isNapping || autoBehavior == AutonomousBehavior.DOZING ||
                 habitatSleepyEyes || appearance.mood == CompanionMood.SLEEPY || isLowBatteryNow -> FaceExpression.SLEEPY
+            posture == SocialPosture.SOFT_SULK -> FaceExpression.SOFT_SULK
+            posture == SocialPosture.SHY_WAIT && idleSinceLastInteractionSec < 5.5f -> FaceExpression.SHY_BLUSH
+            autoBehavior == AutonomousBehavior.CURIOUS_PEEK ||
+                clockCuriosityTimer > 0f ||
+                habitat.wipePeekTimer > 0f ||
+                (activeGesture == LumiGesture.CURIOUS_LEAN && gestureTimer > 0f) -> FaceExpression.CURIOUS_SPARKLE
             else -> FaceExpression.IDLE
         }
     }
@@ -406,9 +481,9 @@ internal class LumiTerrariumState(
         if (reunionEventId > 0L) {
             reunionTimer = if (isLong) 2.4f else 1.5f
             excitedTimer = maxOf(excitedTimer, 1.8f)
-            velY -= if (isLong) 310f else 220f
-            squashX = 1.20f
-            squashY = 0.82f
+            triggerJumpWithAnticipation(impulseY = if (isLong) -310f else -220f)
+            triggerSurfaceJiggle(if (isLong) 0.50f else 0.38f)
+            triggerVocalPulse(if (isLong) 0.44f else 0.36f)
             val origin = currentOrigin()
             spawnRipple(origin, creatureRadius() * 2.5f, appearance.auraColor.cheekBlush, 0.54f)
             spawnSymbols(origin, if (isLong) 12 else 7, appearance.auraColor.cheekBlush, ParticleShape.HEART, upwardDrift = 75f)
@@ -453,6 +528,7 @@ internal class LumiTerrariumState(
                 emotion = ev.emotion,
                 spatial = SoundSpatialContext(normX = creatureNormX(), intensity = 0.68f)
             )
+            triggerVocalPulse(0.38f)
         }
 
         when (ev.gesture) {
@@ -464,31 +540,34 @@ internal class LumiTerrariumState(
             LumiGesture.NOD_YES -> {
                 velY += 130f
                 petHappyTimer = maxOf(petHappyTimer, 1.1f)
+                triggerSurfaceJiggle(0.34f)
                 spawnRipple(origin, r * 1.8f, accent, 0.46f)
                 spawnSymbols(Offset(origin.x, origin.y - r * 0.6f), 5, accent, ParticleShape.SPARKLE, upwardDrift = 55f)
             }
             LumiGesture.SHY_SNUGGLE -> {
                 petHappyTimer = maxOf(petHappyTimer, 1.75f)
+                triggerSurfaceJiggle(0.28f)
                 spawnRipple(origin, r * 2.0f, aura.cheekBlush, 0.50f)
                 spawnSymbols(origin, 8, aura.cheekBlush, ParticleShape.HEART, upwardDrift = 58f)
             }
             LumiGesture.TWIRL_DANCE -> {
                 excitedTimer = maxOf(excitedTimer, 1.45f)
-                velY -= 260f
+                triggerJumpWithAnticipation(impulseY = -260f)
+                triggerSurfaceJiggle(0.45f)
                 spawnRipple(origin, r * 2.2f, accent, 0.52f)
                 spawnSymbols(origin, 9, accent, ParticleShape.NOTE, upwardDrift = 72f)
                 spawnSymbols(origin, 6, aura.haloGlow, ParticleShape.SPARKLE, upwardDrift = 65f)
             }
             LumiGesture.STAR_HOP -> {
                 excitedTimer = maxOf(excitedTimer, 1.55f)
-                velY -= 310f
-                squashX = 0.86f
-                squashY = 1.22f
+                triggerJumpWithAnticipation(impulseY = -310f)
+                triggerSurfaceJiggle(0.48f)
                 spawnRipple(origin, r * 2.3f, Color(0xFFFFD873), 0.56f)
                 spawnSymbols(origin, 12, Color(0xFFFFD873), ParticleShape.SPARKLE, upwardDrift = 92f)
             }
             LumiGesture.COMFORT_GLOW -> {
                 hugBlissTimer = maxOf(hugBlissTimer, 2.15f)
+                triggerHeartbeatPulse(0.62f)
                 spawnRipple(origin, r * 2.65f, accent, 0.56f)
                 spawnRipple(origin, r * 2.05f, aura.cheekBlush, 0.44f)
                 spawnSymbols(origin, 8, accent, ParticleShape.HEART, upwardDrift = 48f)
@@ -496,9 +575,8 @@ internal class LumiTerrariumState(
             LumiGesture.CHEER_BOUNCE -> {
                 cheerHopStage = 1
                 excitedTimer = maxOf(excitedTimer, 2.05f)
-                velY -= 265f
-                squashX = 0.85f
-                squashY = 1.21f
+                triggerJumpWithAnticipation(impulseY = -265f)
+                triggerSurfaceJiggle(0.46f)
                 spawnRipple(origin, r * 2.0f, Color(0xFFFFD86B), 0.54f)
                 spawnSymbols(origin, 9, Color(0xFFFFD86B), ParticleShape.SPARKLE, upwardDrift = 90f)
                 spawnSymbols(origin, 5, aura.haloGlow, ParticleShape.SPARKLE, upwardDrift = 72f)
@@ -543,7 +621,9 @@ internal class LumiTerrariumState(
         val r = creatureRadius()
         val aura = appearance.auraColor
         excitedTimer = maxOf(excitedTimer, 2.4f)
-        velY -= 280f
+        triggerJumpWithAnticipation(impulseY = -280f)
+        triggerSurfaceJiggle(0.52f)
+        triggerVocalPulse(0.48f)
         spawnRipple(origin, r * 3.1f, Color(0xFFFFD873), 0.68f)
         spawnRipple(origin, r * 2.4f, aura.haloGlow, 0.62f)
         spawnSymbols(origin, 18, Color(0xFFFFD873), ParticleShape.SPARKLE, upwardDrift = 105f)

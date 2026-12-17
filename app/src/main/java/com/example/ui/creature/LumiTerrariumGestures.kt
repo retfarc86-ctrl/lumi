@@ -14,6 +14,8 @@ import com.example.data.TactileHabitKind
 import com.example.sensory.HapticCue
 import com.example.sensory.SoundCue
 import com.example.sensory.SoundSpatialContext
+import com.example.sensory.TactileSurfaceMode
+import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.sin
 import kotlin.random.Random
@@ -27,7 +29,6 @@ import kotlin.random.Random
  * 3. Direct body touch (hug, omnidirectional mochi stretch, petting stroke, double-tap, poke/tickle)
  * 4. Open glass space (0.65s hold-to-charge treat, light trail / fog wipe, double-knock beckon, single tap)
  */
-private const val PET_SOUND_STROKE_THRESHOLD_PX = 48f
 
 internal suspend fun PointerInputScope.detectLumiTerrariumGestures(state: LumiTerrariumState) {
     awaitEachGesture {
@@ -83,6 +84,9 @@ internal suspend fun PointerInputScope.detectLumiTerrariumGestures(state: LumiTe
             state.holdCharge.currentPos = downPos
             state.holdCharge.elapsedSec = 0f
             state.holdCharge.latched = false
+            state.lastOpenMoveMs = downTimeMs
+            state.smoothedSwipeSpeedPxPerSec = 0f
+            state.sensoryEngine?.prepareContinuousTactile()
         }
 
         trackActiveGestureLoop(
@@ -294,6 +298,19 @@ private fun LumiTerrariumState.beginBodyTouch(downPos: Offset, downTimeMs: Long)
     smoothedPetSpeedPxPerSec = 0f
     carryingBody = false
     lastStretchHapticLevel = 0
+    val radius = creatureRadius()
+    activeTouchZone = classifyBodyTouchZone(downPos.x - posX, downPos.y - posY, radius)
+    touchIndentAngleRad = atan2(downPos.y - posY, downPos.x - posX)
+    touchIndentStrength = 0.65f
+    lastPointerDragVelX = 0f
+    lastPointerDragVelY = 0f
+    flickGlideTimer = 0f
+    when (activeTouchZone) {
+        BodyTouchZone.CROWN_HEAD -> crownPatAmount = maxOf(crownPatAmount, 0.42f)
+        BodyTouchZone.CHEEK -> cheekNuzzleDir = if (downPos.x >= posX) 1f else -1f
+        BodyTouchZone.BELLY -> Unit
+    }
+    sensoryEngine?.prepareContinuousTactile()
 }
 
 private fun LumiTerrariumState.handleBodyRelease(
@@ -303,10 +320,20 @@ private fun LumiTerrariumState.handleBodyRelease(
 ) {
     val aura = appearance.auraColor
     if (carryingBody) {
+        sensoryEngine?.stopContinuousTactile()
         val stretchFrac = (hypot(strainE1, strainE2) / 1.35f).coerceIn(0f, 1f)
         strainVelE1 -= strainE1 * 7.8f
         strainVelE2 -= strainE2 * 7.8f
         carryingBody = false
+        val flickSpeed = hypot(lastPointerDragVelX, lastPointerDragVelY)
+        if (flickSpeed >= 460f) {
+            velX = (lastPointerDragVelX * 0.42f).coerceIn(-680f, 680f)
+            velY = (lastPointerDragVelY * 0.42f).coerceIn(-620f, 520f)
+            flickGlideTimer = 0.72f
+            triggerSurfaceJiggle(0.46f)
+        } else {
+            triggerSurfaceJiggle(0.36f)
+        }
         triggerHaptic(HapticCue.POKE_BOUNCE)
         sensoryEngine?.playSound(
             SoundCue.MOCHI_RELEASE,
@@ -319,6 +346,7 @@ private fun LumiTerrariumState.handleBodyRelease(
         spawnRipple(Offset(posX, posY), radius * 1.85f, aura.haloGlow, 0.45f)
         spawnSymbols(Offset(posX, posY), 5, aura.haloGlow, ParticleShape.SPARKLE)
     } else if (!movedBeyondBodySlop && !bodyHugTriggered) {
+        sensoryEngine?.stopContinuousTactile()
         val now = System.currentTimeMillis()
         pokeStreak = if (now - lastPokeMillis < 550L) pokeStreak + 1 else 1
         lastPokeMillis = now
@@ -328,6 +356,8 @@ private fun LumiTerrariumState.handleBodyRelease(
             tickleTimer = 1.25f
             velY -= 210f
             velX += (if (pokeStreak % 2 == 0) 140f else -140f)
+            triggerSurfaceJiggle(0.45f)
+            triggerVocalPulse(0.36f)
             spawnSymbols(pt, 7, aura.cheekBlush, ParticleShape.NOTE)
             spawnSymbols(Offset(posX, posY - radius * 0.6f), 4, aura.cheekBlush, ParticleShape.HEART)
             triggerHaptic(HapticCue.GIGGLE_BURST)
@@ -339,22 +369,66 @@ private fun LumiTerrariumState.handleBodyRelease(
                 )
             )
         } else {
-            val sideDir = if (pt.x >= posX) -1f else 1f
-            velX += sideDir * 190f
-            velY -= 230f
-            squashX = 1.25f
-            squashY = 0.77f
-            surprisedTimer = 0.55f
-            petHappyTimer = 1.1f
-            spawnRipple(Offset(posX, posY), radius * 1.75f, aura.haloGlow, 0.45f)
-            spawnSymbols(pt, 7, aura.cheekBlush, ParticleShape.HEART)
-            triggerHaptic(HapticCue.POKE_BOUNCE)
-            sensoryEngine?.playSound(
-                SoundCue.MOCHI_BOUNCE,
-                SoundSpatialContext(normX = normXOf(pt.x), intensity = 0.55f)
-            )
+            when (activeTouchZone) {
+                BodyTouchZone.CROWN_HEAD -> {
+                    crownPatAmount = 0.85f
+                    velY += 65f
+                    squashX = 1.15f
+                    squashY = 0.86f
+                    petHappyTimer = maxOf(petHappyTimer, 1.35f)
+                    triggerSurfaceJiggle(0.30f)
+                    triggerVocalPulse(0.32f)
+                    spawnRipple(Offset(posX, posY), radius * 1.65f, aura.haloGlow, 0.40f)
+                    spawnSymbols(pt, 6, aura.cheekBlush, ParticleShape.HEART)
+                    triggerHaptic(HapticCue.PURR_TICK)
+                    sensoryEngine?.playSound(
+                        SoundCue.MOCHI_BOUNCE,
+                        SoundSpatialContext(normX = normXOf(pt.x), intensity = 0.36f, pitchScale = 0.90f)
+                    )
+                    sensoryEngine?.playSound(
+                        SoundCue.LUMI_VOICE_COO,
+                        SoundSpatialContext(normX = normXOf(pt.x), intensity = 0.36f)
+                    )
+                }
+                BodyTouchZone.CHEEK -> {
+                    val side = if (pt.x >= posX) 1f else -1f
+                    cheekNuzzleDir = side
+                    velX += side * 72f
+                    velY -= 90f
+                    squashX = 1.12f
+                    squashY = 0.90f
+                    petHappyTimer = maxOf(petHappyTimer, 1.25f)
+                    triggerSurfaceJiggle(0.32f)
+                    triggerVocalPulse(0.28f)
+                    spawnRipple(Offset(posX, posY), radius * 1.65f, aura.cheekBlush, 0.42f)
+                    spawnSymbols(pt, 6, aura.cheekBlush, ParticleShape.HEART)
+                    triggerHaptic(HapticCue.POKE_BOUNCE)
+                    sensoryEngine?.playSound(
+                        SoundCue.MOCHI_BOUNCE,
+                        SoundSpatialContext(normX = normXOf(pt.x), intensity = 0.44f, pitchScale = 1.07f)
+                    )
+                }
+                BodyTouchZone.BELLY -> {
+                    val sideDir = if (pt.x >= posX) -1f else 1f
+                    velX += sideDir * 165f
+                    velY -= 210f
+                    squashX = 1.20f
+                    squashY = 0.81f
+                    surprisedTimer = 0.48f
+                    petHappyTimer = 1.1f
+                    triggerSurfaceJiggle(0.44f)
+                    spawnRipple(Offset(posX, posY), radius * 1.75f, aura.haloGlow, 0.45f)
+                    spawnSymbols(pt, 7, aura.cheekBlush, ParticleShape.HEART)
+                    triggerHaptic(HapticCue.POKE_BOUNCE)
+                    sensoryEngine?.playSound(
+                        SoundCue.MOCHI_BOUNCE,
+                        SoundSpatialContext(normX = normXOf(pt.x), intensity = 0.58f, pitchScale = 0.98f)
+                    )
+                }
+            }
         }
     } else if (petStrokeAccum > 140f) {
+        sensoryEngine?.stopContinuousTactile()
         callbacks.onPetCompleted(false)
         callbacks.onRecordTactileNook(
             posX / canvasSize.width.toFloat().coerceAtLeast(1f),
@@ -484,6 +558,14 @@ private fun LumiTerrariumState.handleBodyMove(
     if (!movedBeyondSlop) return false
 
     change.consume()
+    val nowMs = System.currentTimeMillis()
+    val dtMs = if (lastPetMoveMs > 0L) (nowMs - lastPetMoveMs).coerceIn(8L, 120L) else 16L
+    lastPetMoveMs = nowMs
+    val instVx = delta.x * 1000f / dtMs.toFloat()
+    val instVy = delta.y * 1000f / dtMs.toFloat()
+    lastPointerDragVelX = lastPointerDragVelX * 0.60f + instVx * 0.40f
+    lastPointerDragVelY = lastPointerDragVelY * 0.60f + instVy * 0.40f
+
     val anchor = stretchAnchor ?: Offset(posX, posY)
     val distFromAnchor = hypot(pt.x - anchor.x, pt.y - anchor.y)
     val distFromBody = hypot(pt.x - posX, pt.y - posY)
@@ -493,16 +575,9 @@ private fun LumiTerrariumState.handleBodyMove(
 
     if (!carryingBody && (netPullFromStart > radius * 0.85f || distFromAnchor > radius * 1.30f)) {
         carryingBody = true
+        touchIndentStrength = 0f
         lastStretchHapticLevel = 1
         triggerHaptic(HapticCue.PURR_TICK)
-        sensoryEngine?.playSound(
-            SoundCue.MOCHI_STRETCH_PULL,
-            SoundSpatialContext(
-                normX = normXOf(pt.x),
-                intensity = 0.54f,
-                pitchScale = 0.95f
-            )
-        )
     }
 
     if (carryingBody) {
@@ -514,21 +589,20 @@ private fun LumiTerrariumState.handleBodyMove(
         if (stretchLevel > lastStretchHapticLevel) {
             lastStretchHapticLevel = stretchLevel
             triggerHaptic(HapticCue.PURR_TICK)
-            sensoryEngine?.playSound(
-                SoundCue.MOCHI_STRETCH_PULL,
-                SoundSpatialContext(
-                    normX = normXOf(pt.x),
-                    intensity = 0.32f + stretchLevel * 0.22f,
-                    pitchScale = 0.86f + stretchLevel * 0.09f
-                )
-            )
             spawnSymbols(pt, 2, aura.haloGlow, ParticleShape.SPARKLE)
         }
+        val stretchNorm = ((distFromAnchor - radius * 0.75f) / (radius * 1.75f)).coerceIn(0f, 1f)
+        val dragSpeed = hypot(lastPointerDragVelX, lastPointerDragVelY)
+        val dragSpeedNorm = ((dragSpeed - 25f) / 950f).coerceIn(0f, 1f)
+        sensoryEngine?.updateContinuousTactile(
+            mode = TactileSurfaceMode.BODY_STRETCH,
+            normX = normXOf(pt.x),
+            speedNorm = maxOf(dragSpeedNorm, stretchNorm * 0.20f),
+            intensity = 0.35f + stretchNorm * 0.65f,
+            tension = stretchNorm
+        )
     } else if (distFromBody <= radius * 1.45f) {
         val strokeDist = hypot(delta.x, delta.y)
-        val nowMs = System.currentTimeMillis()
-        val dtMs = if (lastPetMoveMs > 0L) (nowMs - lastPetMoveMs).coerceIn(8L, 120L) else 16L
-        lastPetMoveMs = nowMs
         val instSpeed = (strokeDist * 1000f) / dtMs.toFloat()
         smoothedPetSpeedPxPerSec = if (smoothedPetSpeedPxPerSec <= 1f) {
             instSpeed
@@ -536,18 +610,23 @@ private fun LumiTerrariumState.handleBodyMove(
             smoothedPetSpeedPxPerSec * 0.65f + instSpeed * 0.35f
         }
 
+        activeTouchZone = classifyBodyTouchZone(pt.x - posX, pt.y - posY, radius)
+        touchIndentAngleRad = atan2(pt.y - posY, pt.x - posX)
+        touchIndentStrength = 0.72f
+        when (activeTouchZone) {
+            BodyTouchZone.CROWN_HEAD -> crownPatAmount = maxOf(crownPatAmount, 0.55f)
+            BodyTouchZone.CHEEK -> cheekNuzzleDir = if (pt.x >= posX) 1f else -1f
+            BodyTouchZone.BELLY -> Unit
+        }
+
         petStrokeAccum += strokeDist
-        petSoundStrokeAccum += strokeDist
-        if (petSoundStrokeAccum >= PET_SOUND_STROKE_THRESHOLD_PX) {
-            petSoundStrokeAccum = 0f
-            val speedNorm = ((smoothedPetSpeedPxPerSec - 120f) / 1100f).coerceIn(0f, 1f)
-            sensoryEngine?.playSound(
-                SoundCue.SOFT_PET_RUSTLE,
-                SoundSpatialContext(
-                    normX = normXOf(pt.x),
-                    intensity = 0.26f + speedNorm * 0.66f,
-                    pitchScale = 0.93f + speedNorm * 0.14f
-                )
+        if (strokeDist > 1.0f) {
+            val petSpeedNorm = ((smoothedPetSpeedPxPerSec - 35f) / 1050f).coerceIn(0f, 1f)
+            sensoryEngine?.updateContinuousTactile(
+                mode = TactileSurfaceMode.BODY_PET,
+                normX = normXOf(pt.x),
+                speedNorm = petSpeedNorm,
+                intensity = 0.36f + petSpeedNorm * 0.64f
             )
         }
         petHappyTimer = 1.45f
@@ -565,6 +644,7 @@ private fun LumiTerrariumState.handleBodyMove(
                 SoundCue.LUMI_VOICE_COO,
                 SoundSpatialContext(normX = creatureNormX(), intensity = 0.44f)
             )
+            triggerVocalPulse(0.34f)
             callbacks.onPetCompleted(false)
             callbacks.onRecordTactileNook(
                 posX / canvasSize.width.toFloat().coerceAtLeast(1f),
@@ -585,6 +665,17 @@ private fun LumiTerrariumState.handleOpenSpaceMove(
     currentlyDraggingTrail: Boolean
 ): Boolean {
     val aura = appearance.auraColor
+    val nowMs = System.currentTimeMillis()
+    val dtMs = if (lastOpenMoveMs > 0L) (nowMs - lastOpenMoveMs).coerceIn(8L, 120L) else 16L
+    lastOpenMoveMs = nowMs
+    val strokeDist = hypot(delta.x, delta.y)
+    val instSwipeSpeed = (strokeDist * 1000f) / dtMs.toFloat()
+    smoothedSwipeSpeedPxPerSec = if (smoothedSwipeSpeedPxPerSec <= 1f) {
+        instSwipeSpeed
+    } else {
+        smoothedSwipeSpeedPxPerSec * 0.65f + instSwipeSpeed * 0.35f
+    }
+
     if (holdCharge.active && !holdCharge.latched) {
         holdCharge.currentPos = pt
         if (distFromDown > thresholds.holdChargeSlopPx) {
@@ -601,7 +692,22 @@ private fun LumiTerrariumState.handleOpenSpaceMove(
                 )
                 callbacks.onNotifyUserTouchPulse()
             }
-            wipeCondensationFogIfPresent(pt, checkPeephole = false, strokeSpeed = hypot(delta.x, delta.y))
+            val wiped = wipeCondensationFogIfPresent(pt, checkPeephole = false)
+            if (strokeDist > 1.2f) {
+                val speedNorm = ((smoothedSwipeSpeedPxPerSec - 40f) / 1400f).coerceIn(0f, 1f)
+                val mode = if (wiped > 0.05f) TactileSurfaceMode.FOG_WIPE else TactileSurfaceMode.GLASS_LIGHT_TRAIL
+                val intensity = if (mode == TactileSurfaceMode.FOG_WIPE) {
+                    0.45f + (wiped / 1.4f).coerceIn(0f, 0.55f)
+                } else {
+                    0.34f + speedNorm * 0.62f
+                }
+                sensoryEngine?.updateContinuousTactile(
+                    mode = mode,
+                    normX = normXOf(pt.x),
+                    speedNorm = speedNorm,
+                    intensity = intensity
+                )
+            }
             return true
         }
         return false
@@ -616,10 +722,24 @@ private fun LumiTerrariumState.handleOpenSpaceMove(
         change.consume()
         activeFinger = pt
         isDraggingLightTrail = true
-        val strokeSpeed = hypot(delta.x, delta.y)
-        if (strokeSpeed > 3.5f) {
-            habitat.addFingerTrailDot(pt, aura.haloGlow)
-            wipeCondensationFogIfPresent(pt, checkPeephole = true, strokeSpeed = strokeSpeed)
+        if (strokeDist > 1.2f) {
+            if (strokeDist > 3.5f) {
+                habitat.addFingerTrailDot(pt, aura.haloGlow)
+            }
+            val wiped = wipeCondensationFogIfPresent(pt, checkPeephole = true)
+            val speedNorm = ((smoothedSwipeSpeedPxPerSec - 40f) / 1400f).coerceIn(0f, 1f)
+            val mode = if (wiped > 0.05f) TactileSurfaceMode.FOG_WIPE else TactileSurfaceMode.GLASS_LIGHT_TRAIL
+            val intensity = if (mode == TactileSurfaceMode.FOG_WIPE) {
+                0.45f + (wiped / 1.4f).coerceIn(0f, 0.55f)
+            } else {
+                0.34f + speedNorm * 0.62f
+            }
+            sensoryEngine?.updateContinuousTactile(
+                mode = mode,
+                normX = normXOf(pt.x),
+                speedNorm = speedNorm,
+                intensity = intensity
+            )
         }
         return true
     }
@@ -628,24 +748,17 @@ private fun LumiTerrariumState.handleOpenSpaceMove(
 
 private fun LumiTerrariumState.wipeCondensationFogIfPresent(
     pt: Offset,
-    checkPeephole: Boolean,
-    strokeSpeed: Float = 12f
-) {
-    if (!glassState.weatherFog.hasActiveFog) return
+    checkPeephole: Boolean
+): Float {
+    if (!glassState.weatherFog.hasActiveFog) return 0f
     val wF = canvasSize.width.toFloat().coerceAtLeast(1f)
     val hF = canvasSize.height.toFloat().coerceAtLeast(1f)
     val wiped = glassState.weatherFog.wipeAt(pt.x / wF, pt.y / hF)
-    if (wiped <= 0.15f) return
+    if (wiped <= 0.05f) return 0f
 
-    triggerHaptic(HapticCue.FOG_WIPE_TICK)
-    sensoryEngine?.playSound(
-        SoundCue.FOG_WIPE_SIGH,
-        SoundSpatialContext(
-            normX = normXOf(pt.x),
-            intensity = (wiped / 1.4f).coerceIn(0.28f, 0.95f),
-            pitchScale = 0.94f + (strokeSpeed / 44f).coerceIn(0f, 0.14f)
-        )
-    )
+    if (wiped > 0.15f) {
+        triggerHaptic(HapticCue.FOG_WIPE_TICK)
+    }
     if (checkPeephole) {
         val totalWiped = glassState.weatherFog.wipedAmountCumulative
         if (totalWiped - lastWipeNoticeMass >= 14f) {
@@ -655,6 +768,7 @@ private fun LumiTerrariumState.wipeCondensationFogIfPresent(
             }
         }
     }
+    return wiped
 }
 
 private fun LumiTerrariumState.resetActivePointerState() {
@@ -672,6 +786,11 @@ private fun LumiTerrariumState.resetActivePointerState() {
     petSoundStrokeAccum = 0f
     lastPetMoveMs = 0L
     smoothedPetSpeedPxPerSec = 0f
+    lastOpenMoveMs = 0L
+    smoothedSwipeSpeedPxPerSec = 0f
+    lastPointerDragVelX = 0f
+    lastPointerDragVelY = 0f
     holdCharge.reset()
+    sensoryEngine?.stopContinuousTactile()
     innerLifeEngine.onDirectTouchEnded()
 }

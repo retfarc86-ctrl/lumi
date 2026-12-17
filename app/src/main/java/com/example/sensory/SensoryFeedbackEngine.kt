@@ -230,6 +230,7 @@ class SensoryFeedbackEngine(context: Context) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val ambientSoundscape = TerrariumAmbientSoundscape()
+    private val continuousTactileAudio = TerrariumContinuousTactileAudio()
 
     @Volatile
     var soundEnabled: Boolean = true
@@ -256,9 +257,13 @@ class SensoryFeedbackEngine(context: Context) {
     @Volatile
     var hapticsEnabled: Boolean = true
 
-    /** Set true during nighttime or lamp mode to softly attenuate SoundPool playback to ~65%. */
+    /** Set true during nighttime or lamp mode to softly attenuate SoundPool playback and tactile audio to ~65%. */
     @Volatile
     var quietEnvironment: Boolean = false
+        set(value) {
+            field = value
+            refreshAmbientTarget()
+        }
 
     @Volatile
     var acousticProfile: LumiAcousticProfile = LumiAcousticProfile()
@@ -375,14 +380,23 @@ class SensoryFeedbackEngine(context: Context) {
 
     private fun refreshAmbientTarget() {
         if (released) return
-        val shouldPlay = foregroundResumed &&
+        val routeOpen = foregroundResumed &&
             soundEnabled &&
-            ambientSoundEnabled &&
             !voiceListeningActive &&
             !externalMusicActive &&
             soundVolume > MIN_AUDIBLE_VOLUME &&
             canPlayThroughCurrentAudioRoute()
 
+        continuousTactileAudio.updateMasterConfig(
+            enabled = routeOpen,
+            masterVolume = soundVolume,
+            quietEnvironment = quietEnvironment
+        )
+        if (!routeOpen) {
+            continuousTactileAudio.stopMotion()
+        }
+
+        val shouldPlayAmbient = routeOpen && ambientSoundEnabled
         ambientSoundscape.updateTarget(
             AmbientSoundscapeTarget(
                 weatherAmbience = ambientWeather,
@@ -391,9 +405,39 @@ class SensoryFeedbackEngine(context: Context) {
                 lampActive = ambientLampActive,
                 fogDensity = ambientFogDensity,
                 masterVolume = soundVolume,
-                enabled = shouldPlay
+                enabled = shouldPlayAmbient
             )
         )
+    }
+
+    fun prepareContinuousTactile() {
+        if (released || !foregroundResumed || !soundEnabled || voiceListeningActive ||
+            externalMusicActive || soundVolume <= MIN_AUDIBLE_VOLUME || !canPlayThroughCurrentAudioRoute()
+        ) return
+        continuousTactileAudio.prepare()
+    }
+
+    fun updateContinuousTactile(
+        mode: TactileSurfaceMode,
+        normX: Float,
+        speedNorm: Float,
+        intensity: Float,
+        tension: Float = 0f
+    ) {
+        if (released || !foregroundResumed || !soundEnabled || voiceListeningActive ||
+            externalMusicActive || soundVolume <= MIN_AUDIBLE_VOLUME || !canPlayThroughCurrentAudioRoute()
+        ) return
+        continuousTactileAudio.updateMotion(
+            mode = mode,
+            normX = normX,
+            speedNorm = speedNorm,
+            intensity = intensity,
+            tension = tension
+        )
+    }
+
+    fun stopContinuousTactile() {
+        continuousTactileAudio.stopMotion()
     }
 
     fun playVoiceEmotionReaction(
@@ -659,6 +703,7 @@ class SensoryFeedbackEngine(context: Context) {
     fun release() {
         released = true
         ambientSoundscape.release()
+        continuousTactileAudio.release()
         scope.cancel()
         loadedSampleIds.clear()
         runCatching { soundPool.release() }
@@ -942,34 +987,34 @@ class SensoryFeedbackEngine(context: Context) {
                 AcousticNote(AcousticAsset.TAP_SOFT, baseGain = 0.18f, baseRate = 0.94f, delayMs = 0L, jitterFraction = 0.020f)
             )
             SoundCue.MOCHI_BOUNCE -> listOf(
-                AcousticNote(AcousticAsset.MOCHI_SQUISH, baseGain = 0.28f, baseRate = 0.94f, delayMs = 0L, jitterFraction = 0.025f)
+                AcousticNote(AcousticAsset.MOCHI_SQUISH, baseGain = 0.34f, baseRate = 0.96f, delayMs = 0L, jitterFraction = 0.025f)
             )
             SoundCue.MOCHI_RELEASE -> listOf(
-                AcousticNote(AcousticAsset.MOCHI_SQUISH, baseGain = 0.32f, baseRate = 1.06f, delayMs = 0L, jitterFraction = 0.025f)
+                AcousticNote(AcousticAsset.MOCHI_SQUISH, baseGain = 0.38f, baseRate = 1.08f, delayMs = 0L, jitterFraction = 0.025f)
             )
             SoundCue.MOCHI_STRETCH_PULL -> listOf(
-                AcousticNote(AcousticAsset.MOCHI_SQUISH, baseGain = 0.21f, baseRate = 0.84f, delayMs = 0L, jitterFraction = 0.022f)
+                AcousticNote(AcousticAsset.MOCHI_SQUISH, baseGain = 0.22f, baseRate = 0.88f, delayMs = 0L, jitterFraction = 0.022f)
             )
             SoundCue.SOFT_GIGGLE_FLUTTER -> listOf(
                 AcousticNote(AcousticAsset.VOICE_CHIRP, baseGain = 0.28f, baseRate = 1.08f, delayMs = 0L, jitterFraction = 0.022f),
-                AcousticNote(AcousticAsset.MOCHI_SQUISH, baseGain = 0.22f, baseRate = 1.18f, delayMs = 68L, jitterFraction = 0.025f)
+                AcousticNote(AcousticAsset.MOCHI_SQUISH, baseGain = 0.24f, baseRate = 1.18f, delayMs = 68L, jitterFraction = 0.025f)
             )
             SoundCue.TREAT_CHARGE_READY -> listOf(
                 AcousticNote(AcousticAsset.TAP_SOFT, baseGain = 0.17f, baseRate = 1.08f, delayMs = 0L, jitterFraction = 0.015f)
             )
             SoundCue.HUG_HEARTBEAT_WARM -> listOf(
-                AcousticNote(AcousticAsset.PURR_WARM, baseGain = 0.24f, baseRate = 0.98f, delayMs = 0L, jitterFraction = 0.015f)
+                AcousticNote(AcousticAsset.PURR_WARM, baseGain = 0.30f, baseRate = 0.98f, delayMs = 0L, jitterFraction = 0.015f)
             )
 
             // Living non-verbal creature voices
             SoundCue.LUMI_VOICE_COO -> listOf(
-                AcousticNote(AcousticAsset.VOICE_COO, baseGain = 0.40f, baseRate = 1.00f, delayMs = 0L, jitterFraction = 0.020f)
+                AcousticNote(AcousticAsset.VOICE_COO, baseGain = 0.42f, baseRate = 1.00f, delayMs = 0L, jitterFraction = 0.020f)
             )
             SoundCue.LUMI_VOICE_CHIRP -> listOf(
                 AcousticNote(AcousticAsset.VOICE_CHIRP, baseGain = 0.38f, baseRate = 1.00f, delayMs = 0L, jitterFraction = 0.022f)
             )
             SoundCue.LUMI_SOFT_EXHALE -> listOf(
-                AcousticNote(AcousticAsset.SOFT_SIGH, baseGain = 0.22f, baseRate = 0.98f, delayMs = 0L, jitterFraction = 0.020f)
+                AcousticNote(AcousticAsset.SOFT_SIGH, baseGain = 0.28f, baseRate = 0.98f, delayMs = 0L, jitterFraction = 0.020f)
             )
 
             // Empty glass double knock: soft tap -> ~90ms later bright tap
