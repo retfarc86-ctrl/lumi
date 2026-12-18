@@ -72,10 +72,10 @@ internal class TerrariumContinuousTactileSynthesizer(
     private var svfBLpL = 0f; private var svfBBpL = 0f
     private var svfBLpR = 0f; private var svfBBpR = 0f
 
-    // Gentle high-frequency ceiling LP (2650 Hz) + clean speaker DC/rumble HPF (170 Hz)
+    // Gentle high-frequency ceiling LP (3150 Hz) + clean speaker DC/rumble HPF (170 Hz)
     private var ceilLpL = 0f
     private var ceilLpR = 0f
-    private val ceilLpAlpha = invSampleRate / ((1f / (2f * PI.toFloat() * 2650f)) + invSampleRate)
+    private val ceilLpAlpha = invSampleRate / ((1f / (2f * PI.toFloat() * 3150f)) + invSampleRate)
     private var hpPrevL = 0f; private var hpOutL = 0f
     private var hpPrevR = 0f; private var hpOutR = 0f
     private val hpAlpha = (1f / (2f * PI.toFloat() * 170f)) / ((1f / (2f * PI.toFloat() * 170f)) + invSampleRate)
@@ -99,19 +99,18 @@ internal class TerrariumContinuousTactileSynthesizer(
     // Stationary-finger timeout tracking
     private var lastSeenSeq: Long = Long.MIN_VALUE
     private var samplesSinceUpdate: Int = 0
-    private val stationaryHoldSamples: Int = (0.095f * sampleRate).toInt().coerceAtLeast(1)
+    private val stationaryHoldSamples: Int = (0.120f * sampleRate).toInt().coerceAtLeast(1)
 
     // Smoothing filter coefficients
-    private val speedAttackAlpha = 1f - exp(-invSampleRate / 0.028f)
-    private val speedReleaseAlpha = 1f - exp(-invSampleRate / 0.055f)
+    private val speedAttackAlpha = 1f - exp(-invSampleRate / 0.045f)
+    private val speedReleaseAlpha = 1f - exp(-invSampleRate / 0.095f)
     private val panAlpha = 1f - exp(-invSampleRate / 0.025f)
-    private val modeAlpha = 1f - exp(-invSampleRate / 0.045f)
+    private val modeAlpha = 1f - exp(-invSampleRate / 0.065f)
     private val paramAlpha = 1f - exp(-invSampleRate / 0.035f)
-    private val envAlphaIn = 1f - exp(-invSampleRate / 0.022f)
-    private val envAlphaOut = 1f - exp(-invSampleRate / 0.055f)
+    private val envAlphaIn = 1f - exp(-invSampleRate / 0.038f)
+    private val envAlphaOut = 1f - exp(-invSampleRate / 0.058f)
 
-    // Organic micro-slip & subtle tonal phases
-    private var microSlipPhase = 0f
+    // Subtle tonal phases
     private var glassHarmPhase1 = 0f
     private var glassHarmPhase2 = 0f
     private var petPurrPhase1 = 0f
@@ -221,6 +220,9 @@ internal class TerrariumContinuousTactileSynthesizer(
             wPet = targetPet
             wStretch = targetStretch
             smoothPan = clampedNormX
+            if (masterScale > 0f) {
+                smoothMasterScale = masterScale
+            }
         }
 
         for (i in 0 until frameCount) {
@@ -239,8 +241,9 @@ internal class TerrariumContinuousTactileSynthesizer(
                 smoothSpeed = 0f
             }
 
-            val targetEnv = if (input.enabled && input.active && masterScale > 0f && effectiveTargetSpeed > 0.008f) {
-                0.35f + 0.65f * clampedIntensity
+            val hasMotion = effectiveTargetSpeed > 0.002f
+            val targetEnv = if (input.enabled && input.active && masterScale > 0f && !timedOutStationary && hasMotion) {
+                1f
             } else {
                 0f
             }
@@ -269,29 +272,24 @@ internal class TerrariumContinuousTactileSynthesizer(
                 continue
             }
 
-            val speedCurve = sqrt(smoothSpeed.coerceIn(0f, 1f))
-            val speedGain = speedCurve * (0.28f + 0.72f * smoothIntensity)
+            val clampedSpeed = smoothSpeed.coerceIn(0f, 1f)
+            val speedCurve = 0.55f * sqrt(clampedSpeed) + 0.45f * clampedSpeed
+            val speedGain = speedCurve * (0.55f + 0.45f * smoothIntensity)
 
-            // Organic fingertip micro-slip LFO (~6.4 Hz)
-            microSlipPhase += twoPi * (5.6f + 2.2f * speedCurve) * invSampleRate
-            if (microSlipPhase >= twoPi) microSlipPhase -= twoPi
-            val slipDepth = 0.09f * (wGlass + wFog) + 0.04f * (wPet + wStretch)
-            val slipMod = 1f + slipDepth * sin(microSlipPhase)
-
-            // Surface-specific center frequencies & Q damping (smoothly crossfaded)
-            val glassFreqA = 740f + speedCurve * 940f
-            val fogFreqA = 520f + speedCurve * 900f
-            val petFreqA = 360f + speedCurve * 480f
-            val stretchFreqA = 410f + speedCurve * 570f + smoothTension * 180f
+            // Surface-specific center frequencies & Q damping (purely velocity/tension modulated)
+            val glassFreqA = 560f + speedCurve * 1160f
+            val fogFreqA = 430f + speedCurve * 990f
+            val petFreqA = 340f + speedCurve * 480f
+            val stretchFreqA = 390f + speedCurve * 560f + smoothTension * 190f
 
             val baseCutoffA = wGlass * glassFreqA + wFog * fogFreqA + wPet * petFreqA + wStretch * stretchFreqA
-            val cutoffA = (baseCutoffA * slipMod).coerceIn(240f, 1850f)
-            val cutoffB = (cutoffA * 1.70f).coerceIn(320f, 2600f)
+            val cutoffA = baseCutoffA.coerceIn(240f, 1850f)
+            val cutoffB = (cutoffA * 1.72f).coerceIn(320f, 2900f)
 
             val qInvA = (wGlass * 0.72f + wFog * 0.80f + wPet * 0.92f + wStretch * 0.68f).coerceIn(0.55f, 1.05f)
             val qInvB = (qInvA * 1.08f).coerceIn(0.60f, 1.15f)
             val fA = (2f * sin(PI.toFloat() * cutoffA * invSampleRate)).coerceIn(0.02f, 0.56f)
-            val fB = (2f * sin(PI.toFloat() * cutoffB * invSampleRate)).coerceIn(0.03f, 0.74f)
+            val fB = (2f * sin(PI.toFloat() * cutoffB * invSampleRate)).coerceIn(0.03f, 0.78f)
 
             // 1. Decorrelated stereo pink noise
             val pinkL = nextPinkL(nextUniformL())
@@ -310,7 +308,7 @@ internal class TerrariumContinuousTactileSynthesizer(
             svfABpR += fA * hpAR
             svfALpR += fA * svfABpR
 
-            // 3. Chamberlin SVF Bandpass B (soft air sheen, muted on BODY_PET for velvet warmth)
+            // 3. Chamberlin SVF Bandpass B (velocity-scaled air sheen, muted on BODY_PET for velvet warmth)
             val hpBL = pinkL - svfBLpL - qInvB * svfBBpL
             svfBBpL += fB * hpBL
             svfBLpL += fB * svfBBpL
@@ -319,7 +317,7 @@ internal class TerrariumContinuousTactileSynthesizer(
             svfBBpR += fB * hpBR
             svfBLpR += fB * svfBBpR
 
-            val airWeight = (wGlass * 0.42f + wFog * 0.28f + wPet * 0.06f + wStretch * 0.18f)
+            val airWeight = (wGlass * 0.40f + wFog * 0.26f + wPet * 0.06f + wStretch * 0.16f) * (0.55f + 0.45f * speedCurve)
             val mistWeight = (wGlass * 0.10f + wFog * 0.36f + wPet * 0.44f + wStretch * 0.24f)
 
             var rawL = svfABpL * 0.88f + svfBBpL * airWeight + mistLpL * mistWeight
@@ -348,7 +346,7 @@ internal class TerrariumContinuousTactileSynthesizer(
                 glassHarmPhase2 += twoPi * 1046.50f * invSampleRate
                 if (glassHarmPhase2 >= twoPi) glassHarmPhase2 -= twoPi
                 val glassHarm = (sin(glassHarmPhase1) + 0.45f * sin(glassHarmPhase2)) *
-                    wGlass * (speedCurve * speedCurve) * 0.042f
+                    wGlass * (speedCurve * speedCurve) * 0.026f
                 tonalSample += glassHarm
             }
             if (wPet > 0.005f) {
@@ -371,17 +369,18 @@ internal class TerrariumContinuousTactileSynthesizer(
                 tonalSample += stretchTone
             }
 
-            rawL = rawL * 1.15f + tonalSample
-            rawR = rawR * 1.15f + tonalSample
+            val modeGain = wGlass * 0.74f + wFog * 0.86f + wPet * 1.02f + wStretch * 1.06f
+            rawL = rawL * 1.10f + tonalSample
+            rawR = rawR * 1.10f + tonalSample
 
-            val streamScale = envelopeGain * smoothMasterScale * speedGain
+            val streamScale = envelopeGain * smoothMasterScale * speedGain * modeGain
             val (panL, panR) = SensoryFeedbackEngine.computeStereoChannelVolumes(
                 streamVolume = streamScale.coerceIn(0f, 1f),
                 normX = smoothPan
             )
 
-            val outL = tanh((rawL * panL * 1.65f).coerceIn(-2.5f, 2.5f)).coerceIn(-0.98f, 0.98f)
-            val outR = tanh((rawR * panR * 1.65f).coerceIn(-2.5f, 2.5f)).coerceIn(-0.98f, 0.98f)
+            val outL = tanh((rawL * panL * 1.48f).coerceIn(-2.5f, 2.5f)).coerceIn(-0.98f, 0.98f)
+            val outR = tanh((rawR * panR * 1.48f).coerceIn(-2.5f, 2.5f)).coerceIn(-0.98f, 0.98f)
 
             val baseIdx = i shl 1
             outInterleavedPcm[baseIdx] = (outL * 32767f).toInt().coerceIn(-32767, 32767).toShort()
@@ -393,7 +392,7 @@ internal class TerrariumContinuousTactileSynthesizer(
 
     companion object {
         const val DEFAULT_SAMPLE_RATE = 24_000
-        private const val BASE_OUTPUT_HEADROOM = 0.72f
+        private const val BASE_OUTPUT_HEADROOM = 0.52f
     }
 }
 
@@ -516,6 +515,12 @@ internal class TerrariumContinuousTactileAudio {
             val pcmBuffer = ShortArray(FRAME_CHUNK * 2)
             var track: AudioTrack? = null
             var silentChunks = 0
+            val prevPriority = runCatching {
+                android.os.Process.getThreadPriority(android.os.Process.myTid())
+            }.getOrNull()
+            runCatching {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
+            }
 
             try {
                 val created = createAudioTrack() ?: return@launch
@@ -562,6 +567,9 @@ internal class TerrariumContinuousTactileAudio {
                         track.release()
                     }
                 }
+                prevPriority?.let { prio ->
+                    runCatching { android.os.Process.setThreadPriority(prio) }
+                }
                 synchronized(stateLock) {
                     val snapshot = currentInput
                     streamJob = null
@@ -581,7 +589,7 @@ internal class TerrariumContinuousTactileAudio {
                 AudioFormat.CHANNEL_OUT_STEREO,
                 AudioFormat.ENCODING_PCM_16BIT
             ).coerceAtLeast(FRAME_CHUNK * 4)
-            val bufferBytes = maxOf(minBuf, FRAME_CHUNK * 4 * 3)
+            val bufferBytes = maxOf(minBuf, FRAME_CHUNK * 4 * 4)
 
             AudioTrack.Builder()
                 .setAudioAttributes(

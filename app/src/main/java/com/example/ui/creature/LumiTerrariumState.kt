@@ -127,6 +127,7 @@ internal class LumiTerrariumState(
     var smoothedPetSpeedPxPerSec: Float = 0f
     var lastOpenMoveMs: Long = 0L
     var smoothedSwipeSpeedPxPerSec: Float = 0f
+    var lastFogWipeActiveMs: Long = 0L
     var activeFinger: Offset? = null
     var dragStartPos: Offset? = null
     var stretchAnchor: Offset? = null

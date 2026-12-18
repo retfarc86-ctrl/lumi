@@ -600,4 +600,103 @@ class TerrariumAudioUpgradeTest {
         }
         assertTrue("Crossfade sample-to-sample jump ($maxJump) must stay smooth with zero click spikes", maxJump < 6500)
     }
+
+    @Test
+    fun continuousTactileSynth_singleUnbrokenSwipeGlidesSmoothlyThroughSpeedChangesAndStaysDelicate() {
+        val chunkFrames = 256 // ~10.67 ms @ 24 kHz
+        val buf = ShortArray(chunkFrames * 2)
+        val synth = TerrariumContinuousTactileSynthesizer()
+        var seq = 1L
+
+        var prevSample = 0
+        var maxJump = 0
+
+        data class WindowAccum(var sumSq: Double = 0.0, var hfDiffSq: Double = 0.0, var samples: Int = 0) {
+            fun add(sampleNorm: Double, prevSampleNorm: Double?) {
+                sumSq += sampleNorm * sampleNorm
+                if (prevSampleNorm != null) {
+                    val d = sampleNorm - prevSampleNorm
+                    hfDiffSq += d * d
+                }
+                samples++
+            }
+
+            fun rms(): Double = sqrt(sumSq / samples.coerceAtLeast(1))
+            fun spectralSlope(): Double = (hfDiffSq / samples.coerceAtLeast(1)) / ((sumSq / samples.coerceAtLeast(1)) + 1e-12)
+        }
+
+        val slow1 = WindowAccum()
+        val fast = WindowAccum()
+        val slow2 = WindowAccum()
+        val medium = WindowAccum()
+
+        // 120 chunks (~1.28s): slow (0..29) -> fast (30..59) -> slow (60..89) -> medium (90..119)
+        for (step in 0 until 120) {
+            val speedNorm = when (step / 30) {
+                0 -> 0.16f
+                1 -> 0.90f
+                2 -> 0.18f
+                else -> 0.55f
+            }
+            val env = synth.renderStereoFrameBuffer(
+                outInterleavedPcm = buf,
+                frameCount = chunkFrames,
+                input = ContinuousTactileInput(
+                    mode = TactileSurfaceMode.GLASS_LIGHT_TRAIL,
+                    normX = (0.15f + (step / 120f) * 0.70f).coerceIn(0f, 1f),
+                    speedNorm = speedNorm,
+                    intensity = 0.42f + speedNorm * 0.58f,
+                    active = true,
+                    masterVolume = 0.85f,
+                    quietEnvironment = false,
+                    enabled = true,
+                    updateSeq = seq++
+                )
+            )
+
+            if (step >= 12) {
+                assertTrue(
+                    "Continuous swipe envelope must stay unbroken above 0.90f without dropouts/re-attacks (step=$step, env=$env)",
+                    env > 0.90f
+                )
+            }
+
+            val targetAccum = when (step) {
+                in 14..29 -> slow1
+                in 44..59 -> fast
+                in 74..89 -> slow2
+                in 104..119 -> medium
+                else -> null
+            }
+
+            var prevNormL: Double? = null
+            for (i in 0 until chunkFrames) {
+                val sampleInt = buf[i * 2].toInt()
+                val jump = abs(sampleInt - prevSample)
+                if (jump > maxJump) maxJump = jump
+                prevSample = sampleInt
+
+                val normL = sampleInt / 32768.0
+                targetAccum?.add(normL, prevNormL)
+                prevNormL = normL
+            }
+        }
+
+        val slow1Rms = slow1.rms()
+        val fastRms = fast.rms()
+        val slow2Rms = slow2.rms()
+        val mediumRms = medium.rms()
+
+        assertTrue("Slow swipe RMS ($slow1Rms) must stay soft and delicate (< 0.045)", slow1Rms < 0.045)
+        assertTrue("Second slow swipe RMS ($slow2Rms) must stay soft and delicate (< 0.045)", slow2Rms < 0.045)
+        assertTrue("Fast swipe RMS ($fastRms) must remain delicate without harsh loudness (< 0.14)", fastRms < 0.14)
+
+        assertTrue("Fast swipe RMS ($fastRms) must clearly exceed slow1 ($slow1Rms)", fastRms > slow1Rms * 1.8)
+        assertTrue("Decelerating to slow2 ($slow2Rms) must smoothly quiet down vs fast ($fastRms)", fastRms > slow2Rms * 1.8)
+        assertTrue("Medium swipe ($mediumRms) must sit smoothly between slow2 ($slow2Rms) and fast ($fastRms)", mediumRms > slow2Rms * 1.3 && mediumRms < fastRms * 0.85)
+
+        assertTrue("Fast swipe spectral slope (${fast.spectralSlope()}) must exceed slow1 (${slow1.spectralSlope()})", fast.spectralSlope() > slow1.spectralSlope())
+        assertTrue("Fast swipe spectral slope (${fast.spectralSlope()}) must exceed slow2 (${slow2.spectralSlope()})", fast.spectralSlope() > slow2.spectralSlope())
+        assertTrue("Smooth velocity-swept swipe max sample jump ($maxJump) must stay below 4500", maxJump < 4500)
+    }
 }
