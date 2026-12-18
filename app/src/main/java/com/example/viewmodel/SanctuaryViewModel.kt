@@ -11,6 +11,7 @@ import com.example.data.EpisodicEventKind
 import com.example.data.FavoriteNookProfile
 import com.example.data.GestureTriggerEvent
 import com.example.data.GroundKeepsakeDrop
+import com.example.data.GrowthStage
 import com.example.data.InitiativeBidKind
 import com.example.data.InnerLifeRuntimeState
 import com.example.data.KeepsakeEntry
@@ -18,6 +19,7 @@ import com.example.data.LivingHabitProfile
 import com.example.data.LivingTintProfile
 import com.example.data.LocalPreferencesStore
 import com.example.data.LumiMindEngine
+import com.example.data.PeekPreferencesCache
 import com.example.data.PlayToy
 import com.example.data.QuirkKind
 import com.example.data.TactileHabitKind
@@ -27,10 +29,13 @@ import com.example.data.UiState
 import com.example.data.VoiceEmotion
 import com.example.data.computeLivingHabits
 import com.example.data.computeLivingTint
+import com.example.data.formatRecentMemoriesForMind
 import com.example.sensory.LiveWeatherSnapshot
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -48,6 +53,17 @@ data class PendingTreatEvent(
     val id: Long = System.nanoTime(),
     val treat: TreatItem
 )
+
+data class ReunionCelebrationEvent(
+    val id: Long = System.nanoTime(),
+    val isLong: Boolean
+)
+
+internal fun resolveReunionEligibility(absenceMinutes: Long): Boolean? = when {
+    absenceMinutes >= 90L -> true
+    absenceMinutes >= 20L -> false
+    else -> null
+}
 
 /**
  * Slim top-level ViewModel facade for Lumi's non-verbal terrarium sanctuary.
@@ -68,13 +84,23 @@ class SanctuaryViewModel(
 ) : ViewModel() {
 
     private var hasEnsuredProfile = false
+    private var hasEvaluatedColdStartReunion = false
+    private var lastBackgroundedInSessionMillis = 0L
     private var lastPetSyncMillis = 0L
     private var lastPlaySyncMillis = 0L
     private var lastCelebratedStageNumber: Int? = null
+    private var evolutionClearJob: Job? = null
+    private var reunionClearJob: Job? = null
     private val companionRetryTrigger = MutableStateFlow(0)
 
     private val _activeSheet = MutableStateFlow(TerrariumSheet.NONE)
     val activeSheet: StateFlow<TerrariumSheet> = _activeSheet.asStateFlow()
+
+    private val _evolutionCelebrationStage = MutableStateFlow<GrowthStage?>(null)
+    val evolutionCelebrationStage: StateFlow<GrowthStage?> = _evolutionCelebrationStage.asStateFlow()
+
+    private val _reunionEvent = MutableStateFlow<ReunionCelebrationEvent?>(null)
+    val reunionEvent: StateFlow<ReunionCelebrationEvent?> = _reunionEvent.asStateFlow()
 
     private val preferencesCoordinator = SanctuaryPreferencesCoordinator(
         appContext = appContext,
@@ -89,7 +115,10 @@ class SanctuaryViewModel(
         scope = viewModelScope,
         startupAbsenceProvider = { preferencesCoordinator.startupAbsenceMinutes.value },
         weatherPreferenceProvider = { preferencesCoordinator.weatherPreference.value },
-        currentProfileProvider = { (companionState.value as? UiState.Success)?.data }
+        currentProfileProvider = { (companionState.value as? UiState.Success)?.data },
+        currentTimePhaseProvider = { preferencesCoordinator.currentTimePhase() },
+        currentWeatherAmbienceProvider = { preferencesCoordinator.currentWeatherAmbience() },
+        currentWeatherLabelProvider = { preferencesCoordinator.currentWeatherLabel() }
     )
 
     private val innerLifeCoordinator = InnerLifeCoordinator(
@@ -107,7 +136,8 @@ class SanctuaryViewModel(
             (companionState.value as? UiState.Success)?.data?.let { profile ->
                 syncAmbientSnapshot(profile)
             }
-        }
+        },
+        consumePendingPeekEyeContact = { PeekPreferencesCache.consumePendingPeekEyeContact(appContext) }
     )
 
     private val voiceAndGestureCoordinator = VoiceAndGestureCoordinator(
@@ -121,7 +151,14 @@ class SanctuaryViewModel(
         realWorldVisitPhaseProvider = { preferencesCoordinator.realWorldVisitPhase() },
         currentWeatherAmbienceProvider = { preferencesCoordinator.currentWeatherAmbience() },
         isChargingProvider = { environmentCoordinator.latestIsCharging },
-        batteryPercentProvider = { environmentCoordinator.latestBatteryPercent }
+        batteryPercentProvider = { environmentCoordinator.latestBatteryPercent },
+        recentMemoriesProvider = {
+            formatRecentMemoriesForMind(innerLifeCoordinator.innerLifeState.value.recentTraces)
+        },
+        onVoiceInteractionStarted = { innerLifeCoordinator.onUserInteractionPulse() },
+        onVoiceEmotionResolved = { emotion ->
+            applyVoiceEmotionPulse(emotion)
+        }
     )
 
     // Delegated UI StateFlows
@@ -154,6 +191,7 @@ class SanctuaryViewModel(
                         syncAmbientSnapshot(profile)
                         checkGrowthStageEvolution(profile)
                         preferencesCoordinator.updateStartupAbsenceFromProfileOnce(profile)
+                        evaluateColdStartReunionOnce()
                         environmentCoordinator.onProfileAvailable(profile)
                         UiState.Success(profile)
                     }
@@ -237,10 +275,37 @@ class SanctuaryViewModel(
         val celebrated = lastCelebratedStageNumber ?: return
         val currentStage = profile.growthStage()
         if (currentStage.stageNumber > celebrated) {
-            // Silently record growth stage without celebratory modal popups or diary text
             lastCelebratedStageNumber = currentStage.stageNumber
-            viewModelScope.launch {
+            _evolutionCelebrationStage.value = currentStage
+            evolutionClearJob?.cancel()
+            evolutionClearJob = viewModelScope.launch {
                 localPrefs.setLastCelebratedStage(currentStage.stageNumber)
+                delay(EVOLUTION_CELEBRATION_DURATION_MS)
+                if (_evolutionCelebrationStage.value == currentStage) {
+                    _evolutionCelebrationStage.value = null
+                }
+            }
+        }
+    }
+
+    private fun evaluateColdStartReunionOnce() {
+        if (hasEvaluatedColdStartReunion) return
+        hasEvaluatedColdStartReunion = true
+        val absence = preferencesCoordinator.startupAbsenceMinutes.value
+        triggerReunionIfEligible(absenceMinutes = absence, delayMs = 580L)
+    }
+
+    private fun triggerReunionIfEligible(absenceMinutes: Long, delayMs: Long) {
+        val isLong = resolveReunionEligibility(absenceMinutes) ?: return
+        innerLifeCoordinator.recordQuietReunionIfEligible(absenceMinutes)
+        reunionClearJob?.cancel()
+        reunionClearJob = viewModelScope.launch {
+            if (delayMs > 0L) delay(delayMs)
+            val event = ReunionCelebrationEvent(isLong = isLong)
+            _reunionEvent.value = event
+            delay(REUNION_EVENT_DURATION_MS)
+            if (_reunionEvent.value?.id == event.id) {
+                _reunionEvent.value = null
             }
         }
     }
@@ -285,7 +350,21 @@ class SanctuaryViewModel(
 
     // ---- Preferences, Weather & Lifecycle Delegation ----
 
-    fun onSessionBackgrounded() = preferencesCoordinator.onSessionBackgrounded()
+    fun onSessionResumed() {
+        innerLifeCoordinator.ingestPendingPeekEyeContact()
+        val backgroundedAt = lastBackgroundedInSessionMillis
+        if (backgroundedAt > 0L) {
+            val awayMinutes = ((System.currentTimeMillis() - backgroundedAt).coerceAtLeast(0L)) / 60_000L
+            lastBackgroundedInSessionMillis = 0L
+            triggerReunionIfEligible(absenceMinutes = awayMinutes, delayMs = 280L)
+        }
+    }
+
+    fun onSessionBackgrounded() {
+        lastBackgroundedInSessionMillis = System.currentTimeMillis()
+        preferencesCoordinator.onSessionBackgrounded()
+    }
+
     fun toggleSound() = preferencesCoordinator.toggleSound()
     fun setSoundVolume(volume: Float) = preferencesCoordinator.setSoundVolume(volume)
     fun toggleAmbientSound() = preferencesCoordinator.toggleAmbientSound()
@@ -294,8 +373,15 @@ class SanctuaryViewModel(
     fun toggleAllowedPeekPackage(packageName: String) = preferencesCoordinator.toggleAllowedPeekPackage(packageName)
     fun setRealWeatherEnabled(enabled: Boolean) = preferencesCoordinator.setRealWeatherEnabled(enabled)
     fun refreshRealWeatherIfNeeded(force: Boolean = false) = preferencesCoordinator.refreshRealWeatherIfNeeded(force)
-    fun recordTactileNook(normX: Float, normY: Float, kind: TactileHabitKind) =
+    fun recordTactileNook(normX: Float, normY: Float, kind: TactileHabitKind) {
         preferencesCoordinator.recordTactileNook(normX, normY, kind)
+        if (kind == TactileHabitKind.CALM_STAY) {
+            innerLifeCoordinator.recordNookRestIfEligible()
+        }
+    }
+
+    fun onWakeDisturbed(fromShake: Boolean) =
+        innerLifeCoordinator.recordWakeDisturbedIfEligible(fromShake)
 
     // ---- Environment, Lamp & Keepsakes Delegation ----
 
@@ -456,6 +542,15 @@ class SanctuaryViewModel(
         val newCuriosity = (current.curiosityTrait + curiosityDelta).coerceAtMost(100L)
         val newCalm = (current.calmTrait + calmDelta).coerceAtMost(100L)
 
+        onUserInteractionPulse(
+            dClinginess = if (treat == TreatItem.WARM_MILK) 0.06f else 0.04f,
+            dPlayfulness = if (treat == TreatItem.PRISM_RAMUNE || treat == TreatItem.STAR_DROP) 0.06f else 0.02f,
+            dSerenity = if (treat == TreatItem.WARM_MILK || treat == TreatItem.MOON_JELLY) 0.07f else 0.03f,
+            dReserve = -0.10f,
+            dAbsorption = -0.05f,
+            eligibleForReflection = true
+        )
+
         viewModelScope.launch {
             val result = repository.recordCareAction(
                 userId = currentUserId,
@@ -492,6 +587,15 @@ class SanctuaryViewModel(
         val curiosityGain = if (toy == PlayToy.FIREFLY_CHASE) 4L else 3L
         val newCuriosity = (current.curiosityTrait + curiosityGain).coerceAtMost(100L)
 
+        onUserInteractionPulse(
+            dClinginess = 0.04f,
+            dPlayfulness = if (toy == PlayToy.FIREFLY_CHASE) 0.09f else 0.07f,
+            dSerenity = 0.02f,
+            dReserve = -0.09f,
+            dAbsorption = -0.07f,
+            eligibleForReflection = true
+        )
+
         viewModelScope.launch {
             val result = repository.recordCareAction(
                 userId = currentUserId,
@@ -511,6 +615,43 @@ class SanctuaryViewModel(
         }
     }
 
+    private fun applyVoiceEmotionPulse(emotion: VoiceEmotion) {
+        when (emotion) {
+            VoiceEmotion.WARM_AFFECTION -> onUserInteractionPulse(
+                dClinginess = 0.08f,
+                dPlayfulness = 0.02f,
+                dSerenity = 0.05f,
+                dReserve = -0.12f,
+                dAbsorption = -0.06f,
+                eligibleForReflection = true
+            )
+            VoiceEmotion.CHEERFUL_PLAY, VoiceEmotion.ENCOURAGE_CHEER -> onUserInteractionPulse(
+                dClinginess = 0.04f,
+                dPlayfulness = 0.09f,
+                dSerenity = 0.02f,
+                dReserve = -0.10f,
+                dAbsorption = -0.06f,
+                eligibleForReflection = true
+            )
+            VoiceEmotion.CURIOUS_WONDER, VoiceEmotion.SURPRISED_DELIGHT -> onUserInteractionPulse(
+                dClinginess = 0.03f,
+                dPlayfulness = 0.07f,
+                dSerenity = 0.01f,
+                dReserve = -0.08f,
+                dAbsorption = -0.06f,
+                eligibleForReflection = true
+            )
+            VoiceEmotion.GENTLE_COMFORT, VoiceEmotion.SLEEPY_SOOTHE -> onUserInteractionPulse(
+                dClinginess = 0.06f,
+                dPlayfulness = -0.02f,
+                dSerenity = 0.09f,
+                dReserve = -0.10f,
+                dAbsorption = -0.06f,
+                eligibleForReflection = true
+            )
+        }
+    }
+
     fun updateCompanionProfile(newName: String, newAura: AuraColor) {
         val trimmed = newName.trim()
         if (trimmed.length !in 1..20) return
@@ -525,5 +666,7 @@ class SanctuaryViewModel(
     companion object {
         private const val TAG = "SanctuaryVM"
         private const val STOP_TIMEOUT_MILLIS = 5000L
+        private const val EVOLUTION_CELEBRATION_DURATION_MS = 3_600L
+        private const val REUNION_EVENT_DURATION_MS = 3_200L
     }
 }

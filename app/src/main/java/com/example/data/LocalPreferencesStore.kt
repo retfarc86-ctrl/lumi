@@ -557,6 +557,7 @@ object PeekPreferencesCache {
     private const val KEY_SHADE_PEEK_DATE = "shade_peek_date"
     private const val KEY_SHADE_PEEKS_TODAY = "shade_peeks_today"
     private const val KEY_LAST_SHADE_PEEK_MS = "last_shade_peek_ms"
+    private const val KEY_PENDING_PEEK_EYE_CONTACT_MS = "pending_peek_eye_contact_ms"
 
     private const val DEFAULT_APP_COOLDOWN_MS = 25L * 60L * 1000L // 25 min default within 20-40 min band
 
@@ -649,6 +650,22 @@ object PeekPreferencesCache {
             .putInt(KEY_SHADE_PEEKS_TODAY, nextCount)
             .putLong(KEY_LAST_SHADE_PEEK_MS, nowMs)
             .apply()
+    }
+
+    fun recordPeekEyeContact(context: Context, nowMs: Long = System.currentTimeMillis()) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putLong(KEY_PENDING_PEEK_EYE_CONTACT_MS, nowMs)
+            .apply()
+    }
+
+    fun consumePendingPeekEyeContact(context: Context): Long? {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val ts = prefs.getLong(KEY_PENDING_PEEK_EYE_CONTACT_MS, 0L)
+        if (ts <= 0L) return null
+        prefs.edit().remove(KEY_PENDING_PEEK_EYE_CONTACT_MS).apply()
+        return ts
     }
 }
 

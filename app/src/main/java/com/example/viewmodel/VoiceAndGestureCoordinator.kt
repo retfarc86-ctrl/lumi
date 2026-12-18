@@ -8,7 +8,6 @@ import com.example.data.GestureTriggerEvent
 import com.example.data.LightCharm
 import com.example.data.LumiGesture
 import com.example.data.LumiMindEngine
-import com.example.data.MemoryCategory
 import com.example.data.MindContextSnapshot
 import com.example.data.TimeOfDayPhase
 import com.example.data.VoiceEmotion
@@ -38,7 +37,10 @@ internal class VoiceAndGestureCoordinator(
     private val realWorldVisitPhaseProvider: () -> String,
     private val currentWeatherAmbienceProvider: () -> WeatherAmbience,
     private val isChargingProvider: () -> Boolean,
-    private val batteryPercentProvider: () -> Int
+    private val batteryPercentProvider: () -> Int,
+    private val recentMemoriesProvider: () -> List<String> = { emptyList() },
+    private val onVoiceInteractionStarted: () -> Unit = {},
+    private val onVoiceEmotionResolved: (VoiceEmotion) -> Unit = {}
 ) {
     private var mindJob: Job? = null
     private var voiceEmotionFadeJob: Job? = null
@@ -68,6 +70,7 @@ internal class VoiceAndGestureCoordinator(
     fun onSpokenToLumi(utterance: String) {
         val cleanUtterance = utterance.trim().take(140)
         if (cleanUtterance.isEmpty()) return
+        onVoiceInteractionStarted()
 
         val now = System.currentTimeMillis()
         val current = currentProfileProvider()
@@ -94,12 +97,8 @@ internal class VoiceAndGestureCoordinator(
                     newCuriosityTrait = newCuriosity,
                     newUsualVisitPhase = realWorldVisitPhaseProvider()
                 )
-                if (result.isSuccess && newLevel > current.bondLevel) {
-                    repository.addMemory(
-                        userId = currentUserId,
-                        category = MemoryCategory.MILESTONE,
-                        message = "${current.name}とのなかよし度が Lv.$newLevel にあがった！"
-                    )
+                if (result.isFailure) {
+                    Log.w(TAG, "Quiet voice care sync failed")
                 }
             }
         }
@@ -129,7 +128,7 @@ internal class VoiceAndGestureCoordinator(
             isNapping = false,
             elapsedMinutesSinceLastCare = elapsedMinutes,
             recentEvent = "飼い主さんがやさしい声で話しかけてくれた",
-            recentMemories = emptyList(),
+            recentMemories = recentMemoriesProvider(),
             isCharging = isChargingProvider(),
             batteryPercent = batteryPercentProvider(),
             usualVisitPhase = profile.resolvedUsualVisitPhase(),
@@ -150,6 +149,7 @@ internal class VoiceAndGestureCoordinator(
                 voiceEmotionFadeJob = scope.launch {
                     if (delayMs > 0L) delay(delayMs)
                     _activeVoiceEmotion.value = thought.voiceEmotion
+                    thought.voiceEmotion?.let { onVoiceEmotionResolved(it) }
                     _gestureEvent.value = GestureTriggerEvent(
                         gesture = chosenGesture,
                         emotion = thought.voiceEmotion
@@ -202,6 +202,7 @@ internal class VoiceAndGestureCoordinator(
         // Non-verbal terrarium mode: glow emotion tint briefly without displaying text captions
         voiceEmotionFadeJob?.cancel()
         _activeVoiceEmotion.value = emotion
+        onVoiceEmotionResolved(emotion)
         _gestureEvent.value = GestureTriggerEvent(gesture = gesture, emotion = emotion)
         voiceEmotionFadeJob = scope.launch {
             delay(VOICE_WHISPER_DURATION_MS)

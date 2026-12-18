@@ -310,6 +310,13 @@ private fun LumiTerrariumState.applyHabitatAndInnerSideEffects(
         triggerVocalPulse(0.32f)
     }
     if (innerEffect.emitSoftTapHaptic) triggerHaptic(HapticCue.PURR_TICK)
+    if (innerEffect.emitBubbleChime) {
+        val bubbleNormX = innerLifeEngine.offeredBubblePos?.let { normXOf(it.x) } ?: creatureNormX()
+        sensoryEngine?.playSound(
+            SoundCue.CURIOUS_NOTE,
+            SoundSpatialContext(normX = bubbleNormX, intensity = 0.48f)
+        )
+    }
     if (innerEffect.forceDoubleBlink && !env.isNapping) {
         blinkTimer = minOf(blinkTimer, 0.04f)
         doubleBlinkPending = true

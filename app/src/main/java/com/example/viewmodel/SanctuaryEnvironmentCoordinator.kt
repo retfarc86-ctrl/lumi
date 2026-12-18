@@ -25,6 +25,45 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
+internal data class LampEpisodicDescriptor(
+    val kind: EpisodicEventKind,
+    val summary: String,
+    val weight: Float
+)
+
+internal fun resolveLampEpisodicEvent(
+    timePhase: TimeOfDayPhase,
+    weatherAmbience: WeatherAmbience,
+    weatherLabel: String
+): LampEpisodicDescriptor {
+    val isRainy = weatherAmbience == WeatherAmbience.GENTLE_RAIN ||
+        weatherLabel.contains("RAIN", ignoreCase = true) ||
+        weatherLabel.contains("STORM", ignoreCase = true)
+    val isNightOrDusk = timePhase == TimeOfDayPhase.NIGHT || timePhase == TimeOfDayPhase.DUSK
+    return when {
+        isRainy && isNightOrDusk -> LampEpisodicDescriptor(
+            kind = EpisodicEventKind.RAINY_LAMP_NIGHT,
+            summary = "雨の夜、静かな灯りのそばでゆっくり過ごした",
+            weight = 0.84f
+        )
+        isRainy -> LampEpisodicDescriptor(
+            kind = EpisodicEventKind.RAINY_LAMP_NIGHT,
+            summary = "雨音を聞きながら、あたたかな灯りのそばで過ごした",
+            weight = 0.78f
+        )
+        isNightOrDusk -> LampEpisodicDescriptor(
+            kind = EpisodicEventKind.RAINY_LAMP_NIGHT,
+            summary = "夜の静かな灯りのそばで穏やかに過ごした",
+            weight = 0.76f
+        )
+        else -> LampEpisodicDescriptor(
+            kind = EpisodicEventKind.NOOK_REST,
+            summary = "やわらかな灯りをともして静かにひと休みした",
+            weight = 0.68f
+        )
+    }
+}
+
 /**
  * Manages quiet lamp exposure loops, autonomous keepsake drops & collection,
  * charging power transitions, and autonomous charm mood selection.
@@ -36,7 +75,10 @@ internal class SanctuaryEnvironmentCoordinator(
     private val scope: CoroutineScope,
     private val startupAbsenceProvider: () -> Long,
     private val weatherPreferenceProvider: () -> WeatherAmbiencePreference,
-    private val currentProfileProvider: () -> CompanionProfile?
+    private val currentProfileProvider: () -> CompanionProfile?,
+    private val currentTimePhaseProvider: () -> TimeOfDayPhase = { TimeOfDayPhase.NIGHT },
+    private val currentWeatherAmbienceProvider: () -> WeatherAmbience = { WeatherAmbience.CLEAR },
+    private val currentWeatherLabelProvider: () -> String = { WeatherAmbience.CLEAR.name }
 ) {
     private var lastChargingState: Boolean? = null
     var latestIsCharging: Boolean = false
@@ -113,10 +155,15 @@ internal class SanctuaryEnvironmentCoordinator(
                 }
                 if (elapsedSec == 45) {
                     evaluateKeepsakeDropIfEligible(isLampMoment = true)
+                    val episodic = resolveLampEpisodicEvent(
+                        timePhase = currentTimePhaseProvider(),
+                        weatherAmbience = currentWeatherAmbienceProvider(),
+                        weatherLabel = currentWeatherLabelProvider()
+                    )
                     onLampEpisodicMoment(
-                        EpisodicEventKind.RAINY_LAMP_NIGHT,
-                        "静かな灯りのそばでゆっくり過ごした",
-                        0.78f,
+                        episodic.kind,
+                        episodic.summary,
+                        episodic.weight,
                         0.09f,
                         -0.05f,
                         QuirkKind.LANTERN_KEEPER,

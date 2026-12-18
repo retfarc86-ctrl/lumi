@@ -470,3 +470,10 @@ data class InnerLifeRuntimeState(
         const val MAX_MISSED_RESERVE_RAISES_PER_SESSION = 1
     }
 }
+
+fun formatRecentMemoriesForMind(traces: List<EpisodicTrace>, limit: Int = 4): List<String> =
+    traces.asReversed()
+        .map { it.summary.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+        .take(limit.coerceAtLeast(0))

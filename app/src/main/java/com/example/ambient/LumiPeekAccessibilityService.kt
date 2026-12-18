@@ -210,13 +210,18 @@ class LumiPeekAccessibilityService : AccessibilityService() {
             removeOverlaySafelyNow()
             showPeekOverlay(
                 style = PeekStyle.CURIOUS_EDGE,
-                isShadePeek = false
+                isShadePeek = false,
+                isTestPeek = true
             )
         }
         return true
     }
 
-    private fun showPeekOverlay(style: PeekStyle, isShadePeek: Boolean) {
+    private fun showPeekOverlay(
+        style: PeekStyle,
+        isShadePeek: Boolean,
+        isTestPeek: Boolean = false
+    ) {
         val wm = windowManager ?: return
         if (activeOverlayView != null) return
 
@@ -258,6 +263,11 @@ class LumiPeekAccessibilityService : AccessibilityService() {
             edge = edge,
             style = style,
             hapticsEnabled = hapticsEnabled,
+            onEyeContact = {
+                if (!isTestPeek) {
+                    PeekPreferencesCache.recordPeekEyeContact(this)
+                }
+            },
             onFinished = { postRemoveOverlaySafely() }
         )
 

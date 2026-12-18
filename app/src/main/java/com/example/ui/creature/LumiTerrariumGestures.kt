@@ -10,6 +10,7 @@ import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import com.example.data.GroundKeepsakeDrop
 import com.example.data.HabitatActivity
+import com.example.data.PlayToy
 import com.example.data.TactileHabitKind
 import com.example.sensory.HapticCue
 import com.example.sensory.SoundCue
@@ -139,6 +140,7 @@ private suspend fun AwaitPointerEventScope.handleOfferedBubbleTap(
                     SoundSpatialContext(normX = state.normXOf(change.position.x), intensity = 0.65f)
                 )
                 state.callbacks.onNotifyUserTouchPulse()
+                state.callbacks.onPlayAction(PlayToy.BUBBLES)
             }
             break
         }
@@ -262,7 +264,12 @@ private fun LumiTerrariumState.beginBodyTouch(
     downTimeMs: Long,
     downEventTimeMs: Long = downTimeMs
 ) {
+    val wasResting = habitat.activity == HabitatActivity.CORNER_REST ||
+        autoBehavior == AutonomousBehavior.DOZING
     habitat.wakeFromRest()
+    if (wasResting) {
+        callbacks.onWakeDisturbed(false)
+    }
     idleSinceLastInteractionSec = 0f
     innerLifeEngine.onDirectTouchStarted(
         posture = session.innerLifeState.mood.posture,
@@ -341,6 +348,9 @@ private fun LumiTerrariumState.handleBodyRelease(
         } else {
             triggerSurfaceJiggle(0.36f)
         }
+        if (stretchFrac >= 0.25f || flickSpeed >= 460f) {
+            callbacks.onPlayAction(PlayToy.LIGHT_BALL)
+        }
         triggerHaptic(HapticCue.POKE_BOUNCE)
         sensoryEngine?.playSound(
             SoundCue.MOCHI_RELEASE,
@@ -375,6 +385,7 @@ private fun LumiTerrariumState.handleBodyRelease(
                     intensity = (0.48f + (pokeStreak - 2) * 0.14f).coerceIn(0.48f, 1.0f)
                 )
             )
+            callbacks.onPlayAction(PlayToy.LIGHT_BALL)
         } else {
             when (activeTouchZone) {
                 BodyTouchZone.CROWN_HEAD -> {
@@ -492,9 +503,14 @@ private fun LumiTerrariumState.handleOpenSpaceRelease(
         lastEmptyTapPos = null
         idleSinceLastInteractionSec = 0f
         callbacks.onNotifyGlassKnock()
+        val wasResting = habitat.activity == HabitatActivity.CORNER_REST ||
+            autoBehavior == AutonomousBehavior.DOZING
         if (autoBehavior == AutonomousBehavior.MELT || autoBehavior == AutonomousBehavior.DOZING) {
             autoBehavior = AutonomousBehavior.NONE
             autoBehaviorTimer = 0f
+        }
+        if (wasResting) {
+            callbacks.onWakeDisturbed(false)
         }
         glassState.emitKnockRipple(pt)
         targetGazeX = ((pt.x - posX) / (radius * 1.4f)).coerceIn(-1f, 1f)
@@ -701,6 +717,9 @@ private fun LumiTerrariumState.handleOpenSpaceMove(
         }
     }
 
+    val wF = canvasSize.width.toFloat().coerceAtLeast(1f)
+    val hF = canvasSize.height.toFloat().coerceAtLeast(1f)
+
     if (holdCharge.active && !holdCharge.latched) {
         holdCharge.currentPos = pt
         if (distFromDown > thresholds.holdChargeSlopPx) {
@@ -716,6 +735,12 @@ private fun LumiTerrariumState.handleOpenSpaceMove(
                     SoundSpatialContext(normX = normXOf(pt.x), intensity = 0.58f)
                 )
                 callbacks.onNotifyUserTouchPulse()
+                callbacks.onPlayAction(PlayToy.FIREFLY_CHASE)
+                callbacks.onRecordTactileNook(
+                    (pt.x / wF).coerceIn(0f, 1f),
+                    (pt.y / hF).coerceIn(0f, 1f),
+                    TactileHabitKind.TRAIL
+                )
             }
             val wiped = wipeCondensationFogIfPresent(pt, checkPeephole = false)
             emitOpenSpaceSwipeTactile(
@@ -742,6 +767,16 @@ private fun LumiTerrariumState.handleOpenSpaceMove(
         val wiped = if (moved) wipeCondensationFogIfPresent(pt, checkPeephole = true) else 0f
         if (strokeDist > 3.5f) {
             habitat.addFingerTrailDot(pt, aura.haloGlow)
+        }
+        lightTrailPlayAccum += strokeDist
+        if (lightTrailPlayAccum >= 260f) {
+            lightTrailPlayAccum = 0f
+            callbacks.onPlayAction(PlayToy.FIREFLY_CHASE)
+            callbacks.onRecordTactileNook(
+                (pt.x / wF).coerceIn(0f, 1f),
+                (pt.y / hF).coerceIn(0f, 1f),
+                TactileHabitKind.TRAIL
+            )
         }
         emitOpenSpaceSwipeTactile(
             pt = pt,
@@ -811,6 +846,7 @@ private fun LumiTerrariumState.wipeCondensationFogIfPresent(
             glassState.weatherFog.lastWipedNormPos?.let { peepNorm ->
                 habitat.triggerWipePeephole(peepNorm)
             }
+            callbacks.onPlayAction(PlayToy.BUBBLES)
         }
     }
     return wiped
@@ -829,6 +865,7 @@ private fun LumiTerrariumState.resetActivePointerState() {
     lastStretchHapticLevel = 0
     petStrokeAccum = 0f
     petSoundStrokeAccum = 0f
+    lightTrailPlayAccum = 0f
     lastPetMoveMs = 0L
     smoothedPetSpeedPxPerSec = 0f
     lastOpenMoveMs = 0L

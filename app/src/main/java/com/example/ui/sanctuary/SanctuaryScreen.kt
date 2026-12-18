@@ -149,9 +149,18 @@ fun SanctuaryScreen(
     val activeVoiceEmotion by viewModel.activeVoiceEmotion.collectAsStateWithLifecycle()
     val gestureEvent by viewModel.gestureEvent.collectAsStateWithLifecycle()
     val innerLifeState by viewModel.innerLifeState.collectAsStateWithLifecycle()
+    val reunionEvent by viewModel.reunionEvent.collectAsStateWithLifecycle()
+    val evolutionCelebrationStage by viewModel.evolutionCelebrationStage.collectAsStateWithLifecycle()
 
     var dockExpanded by remember { mutableStateOf(false) }
     var ringerCheckNonce by remember { mutableIntStateOf(0) }
+    var lampIdleResetNonce by remember { mutableIntStateOf(0) }
+    var lampSoftDimmed by remember { mutableStateOf(false) }
+    val resetLampIdleIfActive = {
+        if (lampActive) {
+            lampIdleResetNonce++
+        }
+    }
 
     // Sync real-world hour, season, and astronomical lunar phase automatically
     var currentHour by remember { mutableIntStateOf(Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) }
@@ -209,6 +218,8 @@ fun SanctuaryScreen(
                     sensoryEngine.setForegroundResumed(true)
                     lunarPhase = computeLunarPhase()
                     viewModel.refreshRealWeatherIfNeeded(force = false)
+                    viewModel.onSessionResumed()
+                    resetLampIdleIfActive()
                     viewModel.requestSubconsciousReflectionIfEligible(
                         reason = "resume_check",
                         isStartup = false
@@ -233,6 +244,7 @@ fun SanctuaryScreen(
         if (activeSheet != TerrariumSheet.NONE) {
             voiceController.cancelListening()
             dockExpanded = false
+            resetLampIdleIfActive()
         }
     }
 
@@ -345,16 +357,55 @@ fun SanctuaryScreen(
         )
     }
 
-    // Keep screen softly awake while the quiet lamp is lit
+    // Keep screen softly awake while the quiet lamp is lit, with idle dim & auto-off protection
+    LaunchedEffect(lampActive, lampIdleResetNonce) {
+        if (!lampActive) {
+            lampSoftDimmed = false
+            return@LaunchedEffect
+        }
+        lampSoftDimmed = false
+        delay(LampSafetyPolicy.SOFT_DIM_IDLE_MS)
+        lampSoftDimmed = true
+        delay(LampSafetyPolicy.AUTO_OFF_IDLE_MS - LampSafetyPolicy.SOFT_DIM_IDLE_MS)
+        lampSoftDimmed = false
+        viewModel.setLampActive(false)
+    }
+
     DisposableEffect(context, lampActive) {
         val window = context.findActivityOrNull()?.window
         if (lampActive) {
             window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            window?.attributes?.let { params ->
+                if (params.screenBrightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) {
+                    params.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    window.attributes = params
+                }
+            }
         }
         onDispose {
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            window?.attributes?.let { params ->
+                if (params.screenBrightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) {
+                    params.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    window.attributes = params
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(context, lampActive, lampSoftDimmed) {
+        val window = context.findActivityOrNull()?.window ?: return@LaunchedEffect
+        val targetBrightness = if (lampActive && lampSoftDimmed) {
+            LampSafetyPolicy.DIM_SCREEN_BRIGHTNESS
+        } else {
+            WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        }
+        val params = window.attributes
+        if (params.screenBrightness != targetBrightness) {
+            params.screenBrightness = targetBrightness
+            window.attributes = params
         }
     }
 
@@ -497,10 +548,13 @@ fun SanctuaryScreen(
                             activeMode = SanctuaryMode.HOME,
                             selectedToy = PlayToy.LIGHT_BALL,
                             pendingTreat = null,
+                            reunionEventId = reunionEvent?.id ?: 0L,
+                            reunionIsLong = reunionEvent?.isLong ?: false,
                             isListeningVoice = voiceListenState.isListening,
                             voiceLevel = voiceListenState.voiceLevel,
                             gestureEvent = gestureEvent,
                             activeVoiceEmotion = activeVoiceEmotion,
+                            evolutionCelebrationStage = evolutionCelebrationStage,
                             groundKeepsake = groundKeepsake,
                             livingHabits = livingHabits,
                             favoriteNook = favoriteNook,
@@ -513,6 +567,7 @@ fun SanctuaryScreen(
                             onPlayAction = { viewModel.onPlayInteractionCompleted(it) },
                             onDoubleTapGesture = { viewModel.triggerRandomUnlockedGesture() },
                             onCanvasInteracted = {
+                                resetLampIdleIfActive()
                                 if (dockExpanded) dockExpanded = false
                             },
                             onCancelVoiceListen = { voiceController.cancelListening() },
@@ -534,7 +589,8 @@ fun SanctuaryScreen(
                             onInitiativeBidTriggered = { kind -> viewModel.onInitiativeBidTriggered(kind) },
                             onInitiativeBidResolved = { kind, accepted -> viewModel.onInitiativeBidResolved(kind, accepted) },
                             onAmbientQuirkSignal = { kind, gain -> viewModel.onAmbientQuirkSignal(kind, gain) },
-                            onConsumeMemoryEcho = { viewModel.consumeMemoryEcho() }
+                            onConsumeMemoryEcho = { viewModel.consumeMemoryEcho() },
+                            onWakeDisturbed = { fromShake -> viewModel.onWakeDisturbed(fromShake) }
                         ),
                         sensoryEngine = sensoryEngine
                     )
@@ -548,7 +604,10 @@ fun SanctuaryScreen(
                     ) {
                         TerrariumBottomRightToolDock(
                             expanded = dockExpanded,
-                            onExpandedChange = { dockExpanded = it },
+                            onExpandedChange = { expanded ->
+                                resetLampIdleIfActive()
+                                dockExpanded = expanded
+                            },
                             lampActive = lampActive,
                             isListeningVoice = voiceListenState.isListening,
                             onToggleLamp = {
@@ -556,7 +615,10 @@ fun SanctuaryScreen(
                                 sensoryEngine.playSound(if (lampActive) SoundCue.LAMP_EXTINGUISH else SoundCue.LAMP_IGNITE)
                                 viewModel.toggleLamp()
                             },
-                            onToggleVoiceListen = onToggleVoiceListen,
+                            onToggleVoiceListen = {
+                                resetLampIdleIfActive()
+                                onToggleVoiceListen()
+                            },
                             onOpenKeepsakeShelf = { viewModel.openSheet(TerrariumSheet.KEEPSAKE_SHELF) },
                             onOpenSettings = { viewModel.openSheet(TerrariumSheet.SETTINGS) }
                         )
@@ -686,5 +748,23 @@ private fun launchLumiLiveWallpaperPicker(context: Context): Boolean {
             context.startActivity(fallbackIntent)
             true
         }.getOrDefault(false)
+    }
+}
+
+internal enum class LampIdleStage {
+    ACTIVE,
+    SOFT_DIM,
+    AUTO_OFF
+}
+
+internal object LampSafetyPolicy {
+    const val SOFT_DIM_IDLE_MS = 20L * 60_000L
+    const val AUTO_OFF_IDLE_MS = 45L * 60_000L
+    const val DIM_SCREEN_BRIGHTNESS = 0.08f
+
+    fun resolveStage(idleElapsedMillis: Long): LampIdleStage = when {
+        idleElapsedMillis >= AUTO_OFF_IDLE_MS -> LampIdleStage.AUTO_OFF
+        idleElapsedMillis >= SOFT_DIM_IDLE_MS -> LampIdleStage.SOFT_DIM
+        else -> LampIdleStage.ACTIVE
     }
 }

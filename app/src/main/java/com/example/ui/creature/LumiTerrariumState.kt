@@ -123,6 +123,8 @@ internal class LumiTerrariumState(
     var pokeStreak: Int = 0
     var petStrokeAccum: Float = 0f
     var petSoundStrokeAccum: Float = 0f
+    var lightTrailPlayAccum: Float = 0f
+    private var lastHandledReunionEventId: Long = 0L
     var lastPetMoveMs: Long = 0L
     var smoothedPetSpeedPxPerSec: Float = 0f
     var lastOpenMoveMs: Long = 0L
@@ -451,6 +453,7 @@ internal class LumiTerrariumState(
 
     fun onShakeEvent(shakeEventId: Long) {
         if (shakeEventId > 0L && !environment.isNapping && !environment.isDeskMode) {
+            callbacks.onWakeDisturbed(true)
             dizzyTimer = 1.65f
             velX += (if (Random.nextBoolean()) 1f else -1f) * 260f
             velY -= 210f
@@ -479,20 +482,20 @@ internal class LumiTerrariumState(
     }
 
     fun onReunionEvent(reunionEventId: Long, isLong: Boolean) {
-        if (reunionEventId > 0L) {
-            reunionTimer = if (isLong) 2.4f else 1.5f
-            excitedTimer = maxOf(excitedTimer, 1.8f)
-            triggerJumpWithAnticipation(impulseY = if (isLong) -310f else -220f)
-            triggerSurfaceJiggle(if (isLong) 0.50f else 0.38f)
-            triggerVocalPulse(if (isLong) 0.44f else 0.36f)
-            val origin = currentOrigin()
-            spawnRipple(origin, creatureRadius() * 2.5f, appearance.auraColor.cheekBlush, 0.54f)
-            spawnSymbols(origin, if (isLong) 12 else 7, appearance.auraColor.cheekBlush, ParticleShape.HEART, upwardDrift = 75f)
-            sensoryEngine?.playSound(
-                SoundCue.REUNION_BELL,
-                SoundSpatialContext(normX = creatureNormX(), intensity = if (isLong) 0.85f else 0.58f)
-            )
-        }
+        if (reunionEventId <= 0L || reunionEventId == lastHandledReunionEventId) return
+        lastHandledReunionEventId = reunionEventId
+        reunionTimer = if (isLong) 2.4f else 1.5f
+        excitedTimer = maxOf(excitedTimer, 1.8f)
+        triggerJumpWithAnticipation(impulseY = if (isLong) -310f else -220f)
+        triggerSurfaceJiggle(if (isLong) 0.50f else 0.38f)
+        triggerVocalPulse(if (isLong) 0.44f else 0.36f)
+        val origin = currentOrigin()
+        spawnRipple(origin, creatureRadius() * 2.5f, appearance.auraColor.cheekBlush, 0.54f)
+        spawnSymbols(origin, if (isLong) 12 else 7, appearance.auraColor.cheekBlush, ParticleShape.HEART, upwardDrift = 75f)
+        sensoryEngine?.playSound(
+            SoundCue.REUNION_BELL,
+            SoundSpatialContext(normX = creatureNormX(), intensity = if (isLong) 0.85f else 0.58f)
+        )
     }
 
     fun onMindThoughtChanged(mindState: LumiMindUiState) {

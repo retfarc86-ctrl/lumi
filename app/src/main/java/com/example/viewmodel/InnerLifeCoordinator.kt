@@ -42,7 +42,8 @@ internal class InnerLifeCoordinator(
     private val currentTimePhaseProvider: () -> TimeOfDayPhase,
     private val realWorldVisitPhaseProvider: () -> String,
     private val currentWeatherLabelProvider: () -> String,
-    private val onStatePersistedSyncAmbient: () -> Unit
+    private val onStatePersistedSyncAmbient: () -> Unit,
+    private val consumePendingPeekEyeContact: () -> Long? = { null }
 ) {
     private var subconsciousJob: Job? = null
     private var innerLifePersistJob: Job? = null
@@ -50,7 +51,13 @@ internal class InnerLifeCoordinator(
     private var subconsciousCallsThisSession: Int = 0
     private var lastSubconsciousCallMillis: Long = 0L
     private var hasRunStartupSubconsciousCheck: Boolean = false
-    private val lastAmbientQuirkSignalMillis: MutableMap<QuirkKind, Long> = mutableMapOf()
+    private var lastAmbientQuirkSignalMillis: MutableMap<QuirkKind, Long> = mutableMapOf()
+    private var hasLoadedInitialInnerLife: Boolean = false
+    private var pendingInitialQuietReunionMinutes: Long? = null
+    private var lastMusicSessionTraceMillis: Long = 0L
+    private var lastNookRestTraceMillis: Long = 0L
+    private var lastWakeDisturbedTraceMillis: Long = 0L
+    private var lastQuietReunionTraceMillis: Long = 0L
 
     private val _innerLifeState = MutableStateFlow(InnerLifeRuntimeState())
     val innerLifeState: StateFlow<InnerLifeRuntimeState> = _innerLifeState.asStateFlow()
@@ -100,7 +107,13 @@ internal class InnerLifeCoordinator(
             knockHesitationScale = computeLocalKnockHesitation(bootMood),
             lastAiInferenceMillis = persisted.lastAiInferenceMillis
         )
+        hasLoadedInitialInnerLife = true
         persistInnerLifeSnapshot()
+        ingestPendingPeekEyeContact()
+        pendingInitialQuietReunionMinutes?.let { queuedAbsence ->
+            pendingInitialQuietReunionMinutes = null
+            recordQuietReunionIfEligible(queuedAbsence)
+        }
         requestSubconsciousReflectionIfEligible(reason = "session_reunion", isStartup = true)
     }
 
@@ -283,6 +296,90 @@ internal class InnerLifeCoordinator(
             _innerLifeState.value = cur.copy(quirks = nextQuirks)
             persistInnerLifeSnapshot()
         }
+        if (kind == QuirkKind.AFTERBEAT_SWAY &&
+            hasLoadedInitialInnerLife &&
+            (now - lastMusicSessionTraceMillis) >= MUSIC_SESSION_TRACE_COOLDOWN_MS
+        ) {
+            lastMusicSessionTraceMillis = now
+            recordEpisodicEvent(
+                kind = EpisodicEventKind.MUSIC_SESSION,
+                summary = "音楽のリズムに合わせてゆらゆら揺れた",
+                weight = 0.72f,
+                dPlayfulness = 0.05f,
+                dSerenity = 0.03f,
+                dAbsorption = -0.02f
+            )
+        }
+    }
+
+    fun ingestPendingPeekEyeContact() {
+        if (!hasLoadedInitialInnerLife) return
+        val peekTs = consumePendingPeekEyeContact() ?: return
+        val now = System.currentTimeMillis()
+        if ((now - peekTs) > PEEK_EYE_CONTACT_MAX_AGE_MS) return
+        recordEpisodicEvent(
+            kind = EpisodicEventKind.PEEK_EYE_CONTACT,
+            summary = "別の画面の端からそっと覗いて目が合った",
+            weight = 0.74f,
+            dClinginess = 0.04f,
+            dPlayfulness = 0.05f,
+            dReserve = -0.03f,
+            quirkHint = QuirkKind.EDGE_TAPPER,
+            quirkGain = 0.04f
+        )
+    }
+
+    fun recordQuietReunionIfEligible(absenceMinutes: Long) {
+        if (absenceMinutes < 20L) return
+        if (!hasLoadedInitialInnerLife) {
+            pendingInitialQuietReunionMinutes = maxOf(pendingInitialQuietReunionMinutes ?: 0L, absenceMinutes)
+            return
+        }
+        val now = System.currentTimeMillis()
+        if ((now - lastQuietReunionTraceMillis) < QUIET_REUNION_TRACE_COOLDOWN_MS) return
+        lastQuietReunionTraceMillis = now
+        val isLong = absenceMinutes >= 90L
+        recordEpisodicEvent(
+            kind = EpisodicEventKind.QUIET_REUNION,
+            summary = if (isLong) "ひさしぶりの再会に、そっと目を輝かせた" else "また会えた気配に、小さく近づいてきた",
+            weight = if (isLong) 0.84f else 0.68f,
+            dClinginess = if (isLong) 0.06f else 0.04f,
+            dSerenity = 0.03f,
+            dReserve = if (isLong) 0.02f else -0.04f,
+            quirkHint = if (isLong) QuirkKind.SHY_THRESHOLD else null,
+            quirkGain = if (isLong) 0.035f else 0f
+        )
+    }
+
+    fun recordNookRestIfEligible() {
+        if (!hasLoadedInitialInnerLife) return
+        val now = System.currentTimeMillis()
+        if ((now - lastNookRestTraceMillis) < NOOK_REST_TRACE_COOLDOWN_MS) return
+        lastNookRestTraceMillis = now
+        recordEpisodicEvent(
+            kind = EpisodicEventKind.NOOK_REST,
+            summary = "お気に入りの隅っこで静かに丸くなっていた",
+            weight = 0.66f,
+            dSerenity = 0.05f,
+            dAbsorption = 0.03f,
+            quirkHint = QuirkKind.NOOK_HOP,
+            quirkGain = 0.035f
+        )
+    }
+
+    fun recordWakeDisturbedIfEligible(fromShake: Boolean) {
+        if (!hasLoadedInitialInnerLife) return
+        val now = System.currentTimeMillis()
+        if ((now - lastWakeDisturbedTraceMillis) < WAKE_DISTURBED_TRACE_COOLDOWN_MS) return
+        lastWakeDisturbedTraceMillis = now
+        recordEpisodicEvent(
+            kind = EpisodicEventKind.WAKE_DISTURBED,
+            summary = if (fromShake) "急に揺れて目を丸くし、少しびっくりした" else "うたた寝の途中でそっと起こされた",
+            weight = if (fromShake) 0.70f else 0.56f,
+            dSerenity = -0.04f,
+            dAbsorption = -0.05f,
+            dReserve = if (fromShake) 0.06f else 0.03f
+        )
     }
 
     fun recordEpisodicEvent(
@@ -514,5 +611,10 @@ internal class InnerLifeCoordinator(
         private const val STARTUP_SUBCONSCIOUS_MIN_GAP_MS = 10L * 60_000L
         private const val IN_SESSION_SUBCONSCIOUS_COOLDOWN_MS = 4L * 60_000L
         private const val MAX_SUBCONSCIOUS_CALLS_PER_SESSION = 3
+        private const val MUSIC_SESSION_TRACE_COOLDOWN_MS = 10L * 60_000L
+        private const val NOOK_REST_TRACE_COOLDOWN_MS = 12L * 60_000L
+        private const val WAKE_DISTURBED_TRACE_COOLDOWN_MS = 8L * 60_000L
+        private const val QUIET_REUNION_TRACE_COOLDOWN_MS = 15L * 60_000L
+        private const val PEEK_EYE_CONTACT_MAX_AGE_MS = 24L * 3_600_000L
     }
 }

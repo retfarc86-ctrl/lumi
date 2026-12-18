@@ -129,7 +129,8 @@ class LumiTerrariumCallbacks(
     val onInitiativeBidTriggered: (InitiativeBidKind) -> Unit = {},
     val onInitiativeBidResolved: (InitiativeBidKind, Boolean) -> Unit = { _, _ -> },
     val onAmbientQuirkSignal: (QuirkKind, Float) -> Unit = { _, _ -> },
-    val onConsumeMemoryEcho: () -> Unit = {}
+    val onConsumeMemoryEcho: () -> Unit = {},
+    val onWakeDisturbed: (Boolean) -> Unit = {}
 )
 
 /**

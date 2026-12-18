@@ -43,6 +43,7 @@ class LumiPeekOverlayView(
     private val edge: PeekEdge,
     private val style: PeekStyle,
     private val hapticsEnabled: Boolean,
+    private val onEyeContact: () -> Unit = {},
     private val onFinished: () -> Unit
 ) : View(context) {
 
@@ -134,6 +135,7 @@ class LumiPeekOverlayView(
         startledFromProgress = currentSlideProgress()
         phase = Phase.STARTLED
         phaseElapsedSec = 0f
+        onEyeContact()
         if (hapticsEnabled) {
             playGentleTapHaptic()
         }
