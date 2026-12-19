@@ -348,6 +348,8 @@ fun SilentKeepsakeShelfOverlay(
     onTapKeepsake: (KeepsakeEntry) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    hasError: Boolean = false,
+    onRetry: () -> Unit = {},
     onTapKeepsakeSpatial: ((KeepsakeEntry, Float) -> Unit)? = null
 ) {
     val atmo = LocalSanctuaryAtmosphere.current
@@ -479,6 +481,44 @@ fun SilentKeepsakeShelfOverlay(
                             )
                         }
                     }
+                }
+            }
+        } else if (hasError) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(32.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = stringResource(R.string.terrarium_error_load),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = atmo.textPrimary
+                )
+                Spacer(Modifier.height(20.dp))
+                Box(
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("keepsake_shelf_retry")
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = ripple(
+                                bounded = false,
+                                radius = 36.dp,
+                                color = atmo.textPrimary.copy(alpha = 0.18f)
+                            ),
+                            role = Role.Button,
+                            onClick = onRetry
+                        )
+                        .padding(horizontal = 20.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = stringResource(R.string.terrarium_retry),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = atmo.accent
+                    )
                 }
             }
         }

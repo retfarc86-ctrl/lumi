@@ -92,6 +92,7 @@ class SanctuaryViewModel(
     private var evolutionClearJob: Job? = null
     private var reunionClearJob: Job? = null
     private val companionRetryTrigger = MutableStateFlow(0)
+    private val keepsakesRetryTrigger = MutableStateFlow(0)
 
     private val _activeSheet = MutableStateFlow(TerrariumSheet.NONE)
     val activeSheet: StateFlow<TerrariumSheet> = _activeSheet.asStateFlow()
@@ -240,7 +241,10 @@ class SanctuaryViewModel(
     )
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    val keepsakesState: StateFlow<UiState<List<KeepsakeEntry>>> = companionRetryTrigger
+    val keepsakesState: StateFlow<UiState<List<KeepsakeEntry>>> = combine(
+        companionRetryTrigger,
+        keepsakesRetryTrigger
+    ) { companionTick, keepsakeTick -> companionTick + keepsakeTick }
         .flatMapLatest {
             repository.observeKeepsakes(currentUserId)
                 .map<List<KeepsakeEntry>, UiState<List<KeepsakeEntry>>> { UiState.Success(it) }
@@ -338,6 +342,10 @@ class SanctuaryViewModel(
         hasEnsuredProfile = false
         companionRetryTrigger.value += 1
         triggerInitialSetupIfNeeded()
+    }
+
+    fun retryKeepsakes() {
+        keepsakesRetryTrigger.value += 1
     }
 
     fun openSheet(sheet: TerrariumSheet) {

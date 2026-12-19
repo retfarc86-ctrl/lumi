@@ -410,6 +410,13 @@ class InnerLifeMotionEngine {
                 MemoryEchoCue.DRIFT_TO_NOOK -> {
                     val safeNook = favoriteNook.clamped()
                     gazeOverride = Offset(width * safeNook.normX, height * safeNook.normY)
+                    if (favoriteNook.hasLearnedSpot() && !quietGuardActive && width > 1f && height > 1f) {
+                        overrideTargetPos = Offset(
+                            (width * safeNook.normX).safeCoerceIn(radius * 1.15f, width - radius * 1.15f),
+                            (height * safeNook.normY).safeCoerceIn(height * 0.28f, floorY - radius * 0.16f)
+                        )
+                        overrideStiffness = 8.5f
+                    }
                 }
                 MemoryEchoCue.LINGER_BEFORE_APPROACH -> {
                     if (memoryEchoTimer in 1.6f..2.3f) forceDoubleBlink = true

@@ -51,6 +51,7 @@ internal class InnerLifeCoordinator(
     private var subconsciousCallsThisSession: Int = 0
     private var lastSubconsciousCallMillis: Long = 0L
     private var hasRunStartupSubconsciousCheck: Boolean = false
+    private var lastSubconsciousAttemptFailed: Boolean = false
     private var lastAmbientQuirkSignalMillis: MutableMap<QuirkKind, Long> = mutableMapOf()
     private var hasLoadedInitialInnerLife: Boolean = false
     private var pendingInitialQuietReunionMinutes: Long? = null
@@ -441,18 +442,25 @@ internal class InnerLifeCoordinator(
         isStartup: Boolean = false
     ) {
         val now = System.currentTimeMillis()
-        if (subconsciousCallsThisSession >= MAX_SUBCONSCIOUS_CALLS_PER_SESSION) return
         if (subconsciousJob?.isActive == true) return
 
         val cur = _innerLifeState.value
+        val allowed = shouldAllowSubconsciousReflection(
+            callsThisSession = subconsciousCallsThisSession,
+            maxCallsPerSession = MAX_SUBCONSCIOUS_CALLS_PER_SESSION,
+            isStartup = isStartup,
+            hasRunStartupCheck = hasRunStartupSubconsciousCheck,
+            lastAiInferenceMillis = cur.lastAiInferenceMillis,
+            lastAttemptMillis = lastSubconsciousCallMillis,
+            lastAttemptFailed = lastSubconsciousAttemptFailed,
+            nowMillis = now,
+            startupMinGapMs = STARTUP_SUBCONSCIOUS_MIN_GAP_MS,
+            inSessionCooldownMs = IN_SESSION_SUBCONSCIOUS_COOLDOWN_MS,
+            failedRetryCooldownMs = FAILED_SUBCONSCIOUS_RETRY_COOLDOWN_MS
+        )
+        if (!allowed) return
         if (isStartup) {
-            if (hasRunStartupSubconsciousCheck) return
             hasRunStartupSubconsciousCheck = true
-            if (cur.lastAiInferenceMillis > 0L && (now - cur.lastAiInferenceMillis) < STARTUP_SUBCONSCIOUS_MIN_GAP_MS) {
-                return
-            }
-        } else if (lastSubconsciousCallMillis > 0L && (now - lastSubconsciousCallMillis) < IN_SESSION_SUBCONSCIOUS_COOLDOWN_MS) {
-            return
         }
 
         val startEpoch = interactionEpoch
@@ -474,12 +482,13 @@ internal class InnerLifeCoordinator(
             reason = reason
         )
 
-        subconsciousCallsThisSession++
         lastSubconsciousCallMillis = now
 
         subconsciousJob = scope.launch {
             try {
                 val directive = mindEngine.interpretSubconscious(snapshot)
+                subconsciousCallsThisSession++
+                lastSubconsciousAttemptFailed = false
                 val arrivalNow = System.currentTimeMillis()
                 val latest = _innerLifeState.value
                 val userActedInMeantime = (interactionEpoch != startEpoch)
@@ -536,6 +545,8 @@ internal class InnerLifeCoordinator(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                lastSubconsciousAttemptFailed = true
+                lastSubconsciousCallMillis = System.currentTimeMillis()
                 // Silent resilience: never show an error banner in the quiet terrarium
                 Log.w(TAG, "Silent subconscious reflection skipped (${e.javaClass.simpleName}): ${e.message}")
             }
@@ -610,6 +621,7 @@ internal class InnerLifeCoordinator(
         private const val TAG = "InnerLifeCoord"
         private const val STARTUP_SUBCONSCIOUS_MIN_GAP_MS = 10L * 60_000L
         private const val IN_SESSION_SUBCONSCIOUS_COOLDOWN_MS = 4L * 60_000L
+        private const val FAILED_SUBCONSCIOUS_RETRY_COOLDOWN_MS = 60_000L
         private const val MAX_SUBCONSCIOUS_CALLS_PER_SESSION = 3
         private const val MUSIC_SESSION_TRACE_COOLDOWN_MS = 10L * 60_000L
         private const val NOOK_REST_TRACE_COOLDOWN_MS = 12L * 60_000L
@@ -617,4 +629,32 @@ internal class InnerLifeCoordinator(
         private const val QUIET_REUNION_TRACE_COOLDOWN_MS = 15L * 60_000L
         private const val PEEK_EYE_CONTACT_MAX_AGE_MS = 24L * 3_600_000L
     }
+}
+
+internal fun shouldAllowSubconsciousReflection(
+    callsThisSession: Int,
+    maxCallsPerSession: Int,
+    isStartup: Boolean,
+    hasRunStartupCheck: Boolean,
+    lastAiInferenceMillis: Long,
+    lastAttemptMillis: Long,
+    lastAttemptFailed: Boolean,
+    nowMillis: Long,
+    startupMinGapMs: Long,
+    inSessionCooldownMs: Long,
+    failedRetryCooldownMs: Long
+): Boolean {
+    if (callsThisSession >= maxCallsPerSession) return false
+    if (isStartup) {
+        if (hasRunStartupCheck) return false
+        if (lastAiInferenceMillis > 0L && (nowMillis - lastAiInferenceMillis) < startupMinGapMs) {
+            return false
+        }
+    } else {
+        val minGap = if (lastAttemptFailed) failedRetryCooldownMs else inSessionCooldownMs
+        if (lastAttemptMillis > 0L && (nowMillis - lastAttemptMillis) < minGap) {
+            return false
+        }
+    }
+    return true
 }

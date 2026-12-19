@@ -14,6 +14,8 @@ import android.view.MotionEvent
 import android.view.View
 import androidx.core.graphics.ColorUtils
 import com.example.data.AmbientSnapshot
+import com.example.data.SocialPosture
+import com.example.data.TimeOfDayPhase
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -30,6 +32,42 @@ enum class PeekStyle {
     SHADE_SLEEPY
 }
 
+internal data class PeekPostureProfile(
+    val peekDepthRatio: Float,
+    val holdDurationDeltaSec: Float
+)
+
+internal fun resolveAppPeekStyle(
+    hourOfDay: Int,
+    isCharging: Boolean,
+    batteryPercent: Int
+): PeekStyle = if (
+    (!isCharging && batteryPercent < 20) ||
+    TimeOfDayPhase.fromHour(hourOfDay) == TimeOfDayPhase.NIGHT
+) {
+    PeekStyle.SHADE_SLEEPY
+} else {
+    PeekStyle.CURIOUS_EDGE
+}
+
+internal fun resolvePeekPostureProfile(
+    posture: SocialPosture,
+    style: PeekStyle
+): PeekPostureProfile = when (posture) {
+    SocialPosture.SHY_WAIT, SocialPosture.SOFT_SULK -> PeekPostureProfile(
+        peekDepthRatio = 0.38f,
+        holdDurationDeltaSec = -0.55f
+    )
+    SocialPosture.SEEKING_ATTENTION -> PeekPostureProfile(
+        peekDepthRatio = 0.56f,
+        holdDurationDeltaSec = 0.55f
+    )
+    SocialPosture.OPEN_WARM, SocialPosture.SELF_ABSORBED -> PeekPostureProfile(
+        peekDepthRatio = if (style == PeekStyle.SHADE_SLEEPY) 0.44f else 0.50f,
+        holdDurationDeltaSec = 0f
+    )
+}
+
 /**
  * Lightweight, silent Canvas View rendering Lumi peeking gently from a screen edge.
  * Delegates all creature rendering to the shared LumiCanvasRenderer so body translucency,
@@ -43,6 +81,7 @@ class LumiPeekOverlayView(
     private val edge: PeekEdge,
     private val style: PeekStyle,
     private val hapticsEnabled: Boolean,
+    private val isMannerMode: Boolean = false,
     private val onEyeContact: () -> Unit = {},
     private val onFinished: () -> Unit
 ) : View(context) {
@@ -60,11 +99,12 @@ class LumiPeekOverlayView(
     private val sparklePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
+    private val postureProfile = resolvePeekPostureProfile(snapshot.socialPosture, style)
 
-    private val holdDurationSec: Float = when (style) {
+    private val holdDurationSec: Float = (when (style) {
         PeekStyle.CURIOUS_EDGE -> 3.3f + Random.nextFloat() * 1.4f
         PeekStyle.SHADE_SLEEPY -> 3.9f + Random.nextFloat() * 0.9f
-    }
+    } + postureProfile.holdDurationDeltaSec).coerceAtLeast(2.2f)
 
     private var phase = Phase.ENTERING
     private var phaseElapsedSec = 0f
@@ -244,9 +284,9 @@ class LumiPeekOverlayView(
             else -> 1.0f - breathWave * 0.024f
         }
 
-        // Slide smoothly out from behind the physical screen bezel (~half-body peeking)
+        // Slide smoothly out from behind the physical screen bezel (~half-body peeking, posture-modulated)
         val hiddenOffset = -radius * 1.55f
-        val peekedOffset = radius * (if (style == PeekStyle.SHADE_SLEEPY) 0.44f else 0.50f)
+        val peekedOffset = radius * postureProfile.peekDepthRatio
         val edgeDist = hiddenOffset + (peekedOffset - hiddenOffset) * slide
 
         val shakeX = if (isStartled && phaseElapsedSec < 0.16f) {
@@ -319,8 +359,8 @@ class LumiPeekOverlayView(
             drowsyLidAmount = if (style == PeekStyle.SHADE_SLEEPY) 0.4f else 0f,
             faceStyle = faceStyle,
             timeSec = totalElapsedSec,
-            softOuterBloomAlpha = 0.20f * slide.coerceIn(0f, 1f),
-            mannerAlphaScale = 1f,
+            softOuterBloomAlpha = (if (isMannerMode) 0.12f else 0.20f) * slide.coerceIn(0f, 1f),
+            mannerAlphaScale = if (isMannerMode) 0.72f else 1f,
             charmScale = 0.86f
         )
 

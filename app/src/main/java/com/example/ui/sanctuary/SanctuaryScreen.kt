@@ -640,6 +640,8 @@ fun SanctuaryScreen(
                         SilentKeepsakeShelfOverlay(
                             keepsakes = keepsakesList,
                             localTimestamps = localKeepsakeTimestamps,
+                            hasError = keepsakesState is UiState.Error,
+                            onRetry = { viewModel.retryKeepsakes() },
                             onTapKeepsake = { entry ->
                                 sensoryEngine.playHaptic(HapticCue.PURR_TICK)
                                 sensoryEngine.playKeepsakeTone(
@@ -668,7 +670,14 @@ fun SanctuaryScreen(
                         exit = fadeOut(tween(200)),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        val isMutedByRinger = remember(activeSheet, ringerCheckNonce, soundEnabled) {
+                        val isMutedByRinger = remember(
+                            activeSheet,
+                            ringerCheckNonce,
+                            soundEnabled,
+                            deviceState.isMannerMode,
+                            deviceState.hasExternalAudioOutput,
+                            deviceState.audioConnectedEventId
+                        ) {
                             sensoryEngine.isMutedByRingerMode()
                         }
                         QuietSettingsOverlay(

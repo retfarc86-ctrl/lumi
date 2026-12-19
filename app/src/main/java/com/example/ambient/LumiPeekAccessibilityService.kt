@@ -11,6 +11,8 @@ import android.content.IntentFilter
 import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.media.AudioManager
+import android.os.BatteryManager
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -24,6 +26,7 @@ import androidx.core.content.ContextCompat
 import com.example.data.AmbientSnapshotCache
 import com.example.data.PeekPreferencesCache
 import java.lang.ref.WeakReference
+import java.util.Calendar
 import kotlin.random.Random
 
 /**
@@ -134,8 +137,14 @@ class LumiPeekAccessibilityService : AccessibilityService() {
 
             val nextCooldownMs = Random.nextLong(APP_COOLDOWN_MIN_MS, APP_COOLDOWN_MAX_MS + 1L)
             PeekPreferencesCache.recordAppPeekTriggered(this, nextCooldownMs)
+            val (isCharging, batteryPercent) = readCurrentBatteryStatus()
+            val style = resolveAppPeekStyle(
+                hourOfDay = Calendar.getInstance().get(Calendar.HOUR_OF_DAY),
+                isCharging = isCharging,
+                batteryPercent = batteryPercent
+            )
             showPeekOverlay(
-                style = PeekStyle.CURIOUS_EDGE,
+                style = style,
                 isShadePeek = false
             )
         }
@@ -193,7 +202,19 @@ class LumiPeekAccessibilityService : AccessibilityService() {
             if (!isEnvironmentSafeForPeek(checkFullscreen = false)) return@Runnable
 
             PeekPreferencesCache.recordShadePeekTriggered(this)
-            val style = if (Random.nextBoolean()) PeekStyle.CURIOUS_EDGE else PeekStyle.SHADE_SLEEPY
+            val (isCharging, batteryPercent) = readCurrentBatteryStatus()
+            val preferred = resolveAppPeekStyle(
+                hourOfDay = Calendar.getInstance().get(Calendar.HOUR_OF_DAY),
+                isCharging = isCharging,
+                batteryPercent = batteryPercent
+            )
+            val style = if (preferred == PeekStyle.SHADE_SLEEPY) {
+                PeekStyle.SHADE_SLEEPY
+            } else if (Random.nextBoolean()) {
+                PeekStyle.CURIOUS_EDGE
+            } else {
+                PeekStyle.SHADE_SLEEPY
+            }
             showPeekOverlay(
                 style = style,
                 isShadePeek = true
@@ -263,6 +284,7 @@ class LumiPeekAccessibilityService : AccessibilityService() {
             edge = edge,
             style = style,
             hapticsEnabled = hapticsEnabled,
+            isMannerMode = !isTestPeek && isDeviceInMannerMode(),
             onEyeContact = {
                 if (!isTestPeek) {
                     PeekPreferencesCache.recordPeekEyeContact(this)
@@ -280,6 +302,33 @@ class LumiPeekAccessibilityService : AccessibilityService() {
             activeOverlayView = view
             activePeekIsShade = isShadePeek
         }
+    }
+
+    private fun readCurrentBatteryStatus(): Pair<Boolean, Int> {
+        val intent = runCatching {
+            registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull() ?: return false to 85
+        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+        val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL ||
+            plugged > 0
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+        val percent = if (level >= 0 && scale > 0) {
+            ((level * 100f) / scale.toFloat()).toInt().coerceIn(0, 100)
+        } else {
+            85
+        }
+        return isCharging to percent
+    }
+
+    private fun isDeviceInMannerMode(): Boolean {
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        return runCatching {
+            val ringer = audioManager.ringerMode
+            ringer == AudioManager.RINGER_MODE_SILENT || ringer == AudioManager.RINGER_MODE_VIBRATE
+        }.getOrDefault(false)
     }
 
     private fun postRemoveOverlaySafely() {

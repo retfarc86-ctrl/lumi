@@ -141,9 +141,14 @@ internal class VoiceAndGestureCoordinator(
 
         mindJob?.cancel()
         mindJob = scope.launch {
+            val unlocked = profile.unlockedGestures()
             try {
                 val thought = mindEngine.generateThought(snapshot)
-                val chosenGesture = thought.gestureCue ?: fallbackGestureForEmotion(thought.voiceEmotion)
+                val chosenGesture = resolveUnlockedVoiceGesture(
+                    requested = thought.gestureCue,
+                    emotion = thought.voiceEmotion,
+                    unlocked = unlocked
+                )
                 val delayMs = (thought.hesitationSeconds * 1000L).toLong().coerceIn(0L, 900L)
                 voiceEmotionFadeJob?.cancel()
                 voiceEmotionFadeJob = scope.launch {
@@ -159,45 +164,23 @@ internal class VoiceAndGestureCoordinator(
                 }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Inner mind inference timed out", e)
-                applyOfflineVoiceFallback(spokenMessage)
+                applyOfflineVoiceFallback(spokenMessage, unlocked)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Inner mind inference failed", e)
-                applyOfflineVoiceFallback(spokenMessage)
+                applyOfflineVoiceFallback(spokenMessage, unlocked)
             }
         }
     }
 
-    private fun fallbackGestureForEmotion(emotion: VoiceEmotion?): LumiGesture = when (emotion) {
-        VoiceEmotion.WARM_AFFECTION -> LumiGesture.SHY_SNUGGLE
-        VoiceEmotion.CHEERFUL_PLAY -> LumiGesture.TWIRL_DANCE
-        VoiceEmotion.CURIOUS_WONDER -> LumiGesture.CURIOUS_LEAN
-        VoiceEmotion.GENTLE_COMFORT -> LumiGesture.COMFORT_GLOW
-        VoiceEmotion.SLEEPY_SOOTHE -> LumiGesture.COMFORT_GLOW
-        VoiceEmotion.SURPRISED_DELIGHT -> LumiGesture.STAR_HOP
-        VoiceEmotion.ENCOURAGE_CHEER -> LumiGesture.CHEER_BOUNCE
-        null -> LumiGesture.NOD_YES
-    }
-
-    private fun applyOfflineVoiceFallback(spokenMessage: String) {
-        val text = spokenMessage.lowercase()
-        val (emotion, gesture) = when {
-            listOf("がんば", "頑張", "勉強", "応援", "よし", "やるか", "いってき", "行ってき", "ファイト", "つかれた", "疲れた").any { it in text } ->
-                VoiceEmotion.ENCOURAGE_CHEER to LumiGesture.CHEER_BOUNCE
-            listOf("しんど", "つら", "大変", "悲し", "かなし").any { it in text } ->
-                VoiceEmotion.GENTLE_COMFORT to LumiGesture.COMFORT_GLOW
-            listOf("おやすみ", "ねむ", "眠", "寝る", "ねる").any { it in text } ->
-                VoiceEmotion.SLEEPY_SOOTHE to LumiGesture.COMFORT_GLOW
-            listOf("かわい", "好き", "すき", "ありがと", "いい子", "えらい", "ただいま").any { it in text } ->
-                VoiceEmotion.WARM_AFFECTION to LumiGesture.SHY_SNUGGLE
-            listOf("あそぼ", "遊ぼ", "たのし", "楽し", "わーい", "やった").any { it in text } ->
-                VoiceEmotion.CHEERFUL_PLAY to LumiGesture.TWIRL_DANCE
-            listOf("?", "？", "なに", "何", "どう", "なんで").any { it in text } ->
-                VoiceEmotion.CURIOUS_WONDER to LumiGesture.CURIOUS_LEAN
-            else ->
-                VoiceEmotion.WARM_AFFECTION to LumiGesture.NOD_YES
-        }
+    private fun applyOfflineVoiceFallback(spokenMessage: String, unlocked: List<LumiGesture>) {
+        val (emotion, preferredGesture) = classifyOfflineVoiceEmotion(spokenMessage)
+        val gesture = resolveUnlockedVoiceGesture(
+            requested = preferredGesture,
+            emotion = emotion,
+            unlocked = unlocked
+        )
 
         // Non-verbal terrarium mode: glow emotion tint briefly without displaying text captions
         voiceEmotionFadeJob?.cancel()
@@ -214,5 +197,76 @@ internal class VoiceAndGestureCoordinator(
         private const val TAG = "VoiceGestureCoord"
         private const val VOICE_CARE_SYNC_COOLDOWN_MS = 2_500L
         private const val VOICE_WHISPER_DURATION_MS = 6_800L
+    }
+}
+
+internal fun resolveUnlockedVoiceGesture(
+    requested: LumiGesture?,
+    emotion: VoiceEmotion?,
+    unlocked: List<LumiGesture>
+): LumiGesture {
+    if (requested != null && requested in unlocked) return requested
+    val preferences = when (emotion) {
+        VoiceEmotion.WARM_AFFECTION -> listOf(
+            LumiGesture.SHY_SNUGGLE,
+            LumiGesture.NOD_YES,
+            LumiGesture.CURIOUS_LEAN
+        )
+        VoiceEmotion.CHEERFUL_PLAY -> listOf(
+            LumiGesture.TWIRL_DANCE,
+            LumiGesture.STAR_HOP,
+            LumiGesture.CHEER_BOUNCE,
+            LumiGesture.CURIOUS_LEAN
+        )
+        VoiceEmotion.CURIOUS_WONDER -> listOf(
+            LumiGesture.CURIOUS_LEAN,
+            LumiGesture.NOD_YES
+        )
+        VoiceEmotion.GENTLE_COMFORT, VoiceEmotion.SLEEPY_SOOTHE -> listOf(
+            LumiGesture.COMFORT_GLOW,
+            LumiGesture.SHY_SNUGGLE,
+            LumiGesture.NOD_YES,
+            LumiGesture.CURIOUS_LEAN
+        )
+        VoiceEmotion.SURPRISED_DELIGHT -> listOf(
+            LumiGesture.STAR_HOP,
+            LumiGesture.CHEER_BOUNCE,
+            LumiGesture.CURIOUS_LEAN
+        )
+        VoiceEmotion.ENCOURAGE_CHEER -> listOf(
+            LumiGesture.CHEER_BOUNCE,
+            LumiGesture.STAR_HOP,
+            LumiGesture.NOD_YES,
+            LumiGesture.CURIOUS_LEAN
+        )
+        null -> listOf(
+            LumiGesture.NOD_YES,
+            LumiGesture.CURIOUS_LEAN
+        )
+    }
+    return preferences.firstOrNull { it in unlocked }
+        ?: unlocked.firstOrNull()
+        ?: LumiGesture.CURIOUS_LEAN
+}
+
+internal fun classifyOfflineVoiceEmotion(spokenMessage: String): Pair<VoiceEmotion, LumiGesture> {
+    val text = spokenMessage.lowercase()
+    return when {
+        listOf("がんば", "頑張", "勉強", "応援", "よし", "やるか", "いってき", "行ってき", "ファイト", "つかれた", "疲れた", "tired").any { it in text } ->
+            VoiceEmotion.ENCOURAGE_CHEER to LumiGesture.CHEER_BOUNCE
+        listOf("しんど", "つら", "大変", "悲し", "かなし", "sad").any { it in text } ->
+            VoiceEmotion.GENTLE_COMFORT to LumiGesture.COMFORT_GLOW
+        listOf("おやすみ", "ねむ", "眠", "寝る", "ねる", "good night", "sleepy").any { it in text } ->
+            VoiceEmotion.SLEEPY_SOOTHE to LumiGesture.COMFORT_GLOW
+        listOf("すごい", "yay").any { it in text } ->
+            VoiceEmotion.SURPRISED_DELIGHT to LumiGesture.STAR_HOP
+        listOf("かわい", "好き", "すき", "ありがと", "いい子", "えらい", "ただいま", "おはよう", "hello", "love", "thank").any { it in text } ->
+            VoiceEmotion.WARM_AFFECTION to LumiGesture.SHY_SNUGGLE
+        listOf("あそぼ", "遊ぼ", "たのし", "楽し", "わーい", "やった", "fun").any { it in text } ->
+            VoiceEmotion.CHEERFUL_PLAY to LumiGesture.TWIRL_DANCE
+        listOf("?", "？", "なに", "何", "どう", "なんで").any { it in text } ->
+            VoiceEmotion.CURIOUS_WONDER to LumiGesture.CURIOUS_LEAN
+        else ->
+            VoiceEmotion.WARM_AFFECTION to LumiGesture.NOD_YES
     }
 }
