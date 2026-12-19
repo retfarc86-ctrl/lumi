@@ -31,6 +31,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -156,6 +157,7 @@ fun SanctuaryScreen(
     var ringerCheckNonce by remember { mutableIntStateOf(0) }
     var lampIdleResetNonce by remember { mutableIntStateOf(0) }
     var lampSoftDimmed by remember { mutableStateOf(false) }
+    var voiceMissedEventId by remember { mutableLongStateOf(0L) }
     val resetLampIdleIfActive = {
         if (lampActive) {
             lampIdleResetNonce++
@@ -192,7 +194,8 @@ fun SanctuaryScreen(
                 viewModel.onSpokenToLumi(spokenText)
             },
             onError = {
-                // Silent terrarium: no toast or system error banner on speech timeout
+                // Silent terrarium: respond non-verbally via Lumi without toasts or error banners
+                voiceMissedEventId = System.nanoTime()
             }
         )
     }
@@ -226,6 +229,7 @@ fun SanctuaryScreen(
                     )
                 }
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    voiceController.cancelListening()
                     sensoryEngine.setForegroundResumed(false)
                     viewModel.onSessionBackgrounded()
                 }
@@ -552,6 +556,7 @@ fun SanctuaryScreen(
                             reunionIsLong = reunionEvent?.isLong ?: false,
                             isListeningVoice = voiceListenState.isListening,
                             voiceLevel = voiceListenState.voiceLevel,
+                            voiceMissedEventId = voiceMissedEventId,
                             gestureEvent = gestureEvent,
                             activeVoiceEmotion = activeVoiceEmotion,
                             evolutionCelebrationStage = evolutionCelebrationStage,
@@ -674,6 +679,7 @@ fun SanctuaryScreen(
                             isMutedByRingerMode = isMutedByRinger,
                             hapticsEnabled = hapticsEnabled,
                             realWeatherEnabled = realWeatherEnabled,
+                            selectedAura = aura,
                             onToggleSound = {
                                 val nextEnabled = !soundEnabled
                                 sensoryEngine.soundEnabled = nextEnabled
@@ -701,6 +707,12 @@ fun SanctuaryScreen(
                             onOpenPeekSettings = { viewModel.openSheet(TerrariumSheet.PEEK_SETTINGS) },
                             onRenameCompanion = { newName ->
                                 viewModel.updateCompanionProfile(newName, aura)
+                            },
+                            onSelectAura = { chosen ->
+                                if (chosen != aura) {
+                                    sensoryEngine.playHaptic(HapticCue.PURR_TICK)
+                                    viewModel.updateCompanionProfile(profile.name, chosen)
+                                }
                             },
                             onSignOut = performSignOut,
                             onClose = { viewModel.closeSheet() }

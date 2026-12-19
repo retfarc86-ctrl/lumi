@@ -69,6 +69,19 @@ private data class WallpaperChargeSpark(
     val radius: Float
 )
 
+internal fun resolveWallpaperFaceStyle(
+    happyTimer: Float,
+    isCharging: Boolean,
+    batteryPercent: Int,
+    isNight: Boolean,
+    isCornerRest: Boolean,
+    isMusicActive: Boolean
+): LumiCanvasFaceStyle = when {
+    happyTimer > 0f -> LumiCanvasFaceStyle.HAPPY_PET
+    (!isCharging && batteryPercent < 20) || (isNight && isCornerRest && !isMusicActive) -> LumiCanvasFaceStyle.SLEEPY
+    else -> LumiCanvasFaceStyle.IDLE
+}
+
 /**
  * Battery-friendly lock-screen & home live wallpaper rendering Lumi's serene porcelain sanctuary,
  * translucent luminous orb, 3D white pill eyes, and equipped Light Charm.
@@ -127,6 +140,7 @@ class LumiLiveWallpaperService : WallpaperService() {
 
         // Charging, temperature, music playback & manner-mode awareness (crash-proof guarded receivers)
         private var isCharging = false
+        private var batteryPercent = 85
         private var batteryTempC = 27.0f
         private var isMusicActive = false
         private var isMannerMode = false
@@ -152,6 +166,7 @@ class LumiLiveWallpaperService : WallpaperService() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
                 if (intent == null) return
                 isCharging = isChargingFromIntent(intent)
+                batteryPercent = extractPercentFromIntent(intent)
                 batteryTempC = extractTempFromIntent(intent)
             }
         }
@@ -181,6 +196,16 @@ class LumiLiveWallpaperService : WallpaperService() {
             return status == BatteryManager.BATTERY_STATUS_CHARGING ||
                 status == BatteryManager.BATTERY_STATUS_FULL ||
                 plugged > 0
+        }
+
+        private fun extractPercentFromIntent(intent: Intent): Int {
+            val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+            return if (level >= 0 && scale > 0) {
+                ((level * 100f) / scale.toFloat()).toInt().coerceIn(0, 100)
+            } else {
+                85
+            }
         }
 
         private fun extractTempFromIntent(intent: Intent): Float {
@@ -220,6 +245,7 @@ class LumiLiveWallpaperService : WallpaperService() {
                     isBatteryReceiverRegistered = true
                     if (sticky != null) {
                         isCharging = isChargingFromIntent(sticky)
+                        batteryPercent = extractPercentFromIntent(sticky)
                         batteryTempC = extractTempFromIntent(sticky)
                     }
                 }
@@ -622,10 +648,12 @@ class LumiLiveWallpaperService : WallpaperService() {
             }
 
             // Autonomous living position comfortably below the lock-screen clock
+            val isLowBattery = !isCharging && batteryPercent < 20
             val coldScale = 1f - tempColdFactor * 0.075f
             val radius = (minDim * 0.21f).coerceIn(78f, 195f) * coldScale
             val bobAmp = when {
                 tempMeltFactor > 0.35f -> 0.024f
+                isLowBattery -> 0.028f
                 activity == WallpaperActivity.CORNER_REST -> 0.032f
                 else -> 0.062f
             }
@@ -774,8 +802,15 @@ class LumiLiveWallpaperService : WallpaperService() {
                 gazeX = gazeX,
                 gazeY = gazeY,
                 blinkProgress = blinkProgress,
-                drowsyLidAmount = (restCozyFactor * 0.72f - musicGrooveFactor * 0.50f).coerceAtLeast(0f),
-                faceStyle = if (happyTimer > 0f) LumiCanvasFaceStyle.HAPPY_PET else LumiCanvasFaceStyle.IDLE,
+                drowsyLidAmount = (maxOf(restCozyFactor * 0.72f, if (isLowBattery) 0.65f else 0f) - musicGrooveFactor * 0.50f).coerceAtLeast(0f),
+                faceStyle = resolveWallpaperFaceStyle(
+                    happyTimer = happyTimer,
+                    isCharging = isCharging,
+                    batteryPercent = batteryPercent,
+                    isNight = isNight,
+                    isCornerRest = activity == WallpaperActivity.CORNER_REST,
+                    isMusicActive = isMusicActive
+                ),
                 timeSec = timeSec,
                 softOuterBloomAlpha = 0f,
                 mannerAlphaScale = mannerAlphaScale,

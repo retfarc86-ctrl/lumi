@@ -125,6 +125,7 @@ internal class LumiTerrariumState(
     var petSoundStrokeAccum: Float = 0f
     var lightTrailPlayAccum: Float = 0f
     private var lastHandledReunionEventId: Long = 0L
+    private var lastHandledVoiceMissedEventId: Long = 0L
     var lastPetMoveMs: Long = 0L
     var smoothedPetSpeedPxPerSec: Float = 0f
     var lastOpenMoveMs: Long = 0L
@@ -496,6 +497,35 @@ internal class LumiTerrariumState(
             SoundCue.REUNION_BELL,
             SoundSpatialContext(normX = creatureNormX(), intensity = if (isLong) 0.85f else 0.58f)
         )
+    }
+
+    fun onVoiceMissedEvent(eventId: Long) {
+        if (eventId <= 0L || eventId == lastHandledVoiceMissedEventId) return
+        lastHandledVoiceMissedEventId = eventId
+        if (!environment.isNapping) {
+            autoBehavior = AutonomousBehavior.CURIOUS_PEEK
+            autoPeekDir = if (Random.nextBoolean()) 1f else -1f
+            autoBehaviorTimer = 1.65f
+        }
+        blinkTimer = minOf(blinkTimer, 0.05f)
+        doubleBlinkPending = true
+        triggerSurfaceJiggle(0.24f)
+        val origin = currentOrigin()
+        val r = creatureRadius()
+        spawnRipple(origin, r * 1.45f, appearance.auraColor.haloGlow, 0.30f)
+        spawnSymbols(
+            Offset(origin.x + autoPeekDir * r * 0.45f, origin.y - r * 0.72f),
+            2,
+            appearance.auraColor.haloGlow,
+            ParticleShape.QUESTION,
+            upwardDrift = 34f
+        )
+        triggerHaptic(HapticCue.CURIOUS_TICK)
+        sensoryEngine?.playSound(
+            SoundCue.LUMI_SOFT_EXHALE,
+            SoundSpatialContext(normX = creatureNormX(), intensity = 0.28f)
+        )
+        triggerVocalPulse(0.28f)
     }
 
     fun onMindThoughtChanged(mindState: LumiMindUiState) {

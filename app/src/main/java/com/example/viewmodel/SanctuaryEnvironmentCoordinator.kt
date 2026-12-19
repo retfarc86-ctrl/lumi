@@ -64,6 +64,108 @@ internal fun resolveLampEpisodicEvent(
     }
 }
 
+internal fun selectWeightedCharm(
+    phase: TimeOfDayPhase,
+    weather: WeatherAmbience,
+    mood: CompanionMood,
+    currentCharm: LightCharm,
+    unlockedCharms: Set<LightCharm>,
+    isFirstChoice: Boolean,
+    isLampMoment: Boolean,
+    randomRoll: () -> Float = { Random.nextFloat() }
+): LightCharm {
+    val candidates = LightCharm.entries.filter { it in unlockedCharms }.ifEmpty { listOf(LightCharm.NONE) }
+    val weights = linkedMapOf<LightCharm, Float>()
+    for (charm in candidates) {
+        weights[charm] = if (charm == LightCharm.NONE) 24f else 14f
+    }
+
+    fun boost(charm: LightCharm, delta: Float) {
+        if (charm in weights) {
+            weights[charm] = (weights[charm] ?: 0f) + delta
+        }
+    }
+
+    when (phase) {
+        TimeOfDayPhase.MORNING -> {
+            boost(LightCharm.DEW_DROP, 24f)
+            boost(LightCharm.NONE, 10f)
+        }
+        TimeOfDayPhase.DAY -> {
+            boost(LightCharm.NONE, 14f)
+            boost(LightCharm.DEW_DROP, 12f)
+            boost(LightCharm.STAR_CROWN, 14f)
+        }
+        TimeOfDayPhase.DUSK -> {
+            boost(LightCharm.FIREFLY_RING, 24f)
+            boost(LightCharm.CRESCENT_HALO, 14f)
+        }
+        TimeOfDayPhase.NIGHT -> {
+            boost(LightCharm.CRESCENT_HALO, 26f)
+            boost(LightCharm.STAR_CROWN, 14f)
+        }
+    }
+
+    when (weather) {
+        WeatherAmbience.GENTLE_RAIN -> boost(LightCharm.DEW_DROP, 26f)
+        WeatherAmbience.FIREFLY_BREEZE -> boost(LightCharm.FIREFLY_RING, 24f)
+        WeatherAmbience.WINTER_SNOW -> {
+            boost(LightCharm.STAR_CROWN, 16f)
+            boost(LightCharm.CRESCENT_HALO, 12f)
+        }
+        WeatherAmbience.SAKURA -> {
+            boost(LightCharm.DEW_DROP, 10f)
+            boost(LightCharm.STAR_CROWN, 10f)
+        }
+        WeatherAmbience.AUTUMN_LEAVES -> {
+            boost(LightCharm.FIREFLY_RING, 10f)
+            boost(LightCharm.CRESCENT_HALO, 10f)
+        }
+        WeatherAmbience.CLEAR -> boost(LightCharm.NONE, 8f)
+    }
+
+    when (mood) {
+        CompanionMood.BLISSFUL, CompanionMood.PLAYFUL -> {
+            boost(LightCharm.STAR_CROWN, 18f)
+            boost(LightCharm.FIREFLY_RING, 14f)
+        }
+        CompanionMood.HAPPY -> {
+            boost(LightCharm.DEW_DROP, 10f)
+            boost(LightCharm.STAR_CROWN, 10f)
+        }
+        CompanionMood.SLEEPY -> {
+            boost(LightCharm.CRESCENT_HALO, 18f)
+            boost(LightCharm.NONE, 14f)
+        }
+        CompanionMood.CALM -> {
+            boost(LightCharm.NONE, 12f)
+            boost(LightCharm.CRESCENT_HALO, 10f)
+            boost(LightCharm.DEW_DROP, 8f)
+        }
+        CompanionMood.HUNGRY -> boost(LightCharm.NONE, 18f)
+    }
+
+    if (isLampMoment) {
+        boost(LightCharm.CRESCENT_HALO, 20f)
+        boost(LightCharm.FIREFLY_RING, 18f)
+        boost(LightCharm.NONE, 10f)
+    }
+
+    // Gentle anti-repeat nudge so Lumi organically wears, swaps, or removes charms
+    if (currentCharm in weights) {
+        val repeatFactor = if (isFirstChoice && currentCharm == LightCharm.NONE) 0.35f else 0.55f
+        weights[currentCharm] = (weights[currentCharm] ?: 1f) * repeatFactor
+    }
+
+    val totalWeight = weights.values.sum().coerceAtLeast(1f)
+    var cursor = randomRoll().coerceIn(0f, 1f) * totalWeight
+    for ((charm, weight) in weights) {
+        cursor -= weight
+        if (cursor <= 0f) return charm
+    }
+    return candidates.last()
+}
+
 /**
  * Manages quiet lamp exposure loops, autonomous keepsake drops & collection,
  * charging power transitions, and autonomous charm mood selection.
@@ -89,6 +191,7 @@ internal class SanctuaryEnvironmentCoordinator(
     private var lampExposureJob: Job? = null
     private var hasEvaluatedSessionDrop = false
     private var hasEvaluatedSessionCharm = false
+    private var inFlightKeepsakeDropMillis: Long? = null
 
     private val _lampActive = MutableStateFlow(false)
     val lampActive: StateFlow<Boolean> = _lampActive.asStateFlow()
@@ -225,6 +328,9 @@ internal class SanctuaryEnvironmentCoordinator(
     }
 
     fun collectGroundKeepsake(drop: GroundKeepsakeDrop) {
+        if (inFlightKeepsakeDropMillis == drop.droppedAtMillis) return
+        inFlightKeepsakeDropMillis = drop.droppedAtMillis
+
         val nowMs = System.currentTimeMillis()
         val allocatedId = repository.allocateKeepsakeId(currentUserId)
         // Register local fallback timestamp BEFORE Firestore write so pending/offline
@@ -232,16 +338,26 @@ internal class SanctuaryEnvironmentCoordinator(
         _localKeepsakeTimestamps.value = _localKeepsakeTimestamps.value + (allocatedId to nowMs)
 
         scope.launch {
-            localPrefs.savePendingGroundDrop(null)
-            val result = repository.addKeepsake(
-                userId = currentUserId,
-                kind = drop.kind,
-                seed = drop.seed,
-                tonePitchIndex = drop.tonePitchIndex,
-                documentId = allocatedId
-            )
-            if (result.isFailure) {
-                Log.w(TAG, "Quiet keepsake save failed")
+            try {
+                localPrefs.savePendingGroundDrop(null)
+                val result = repository.addKeepsake(
+                    userId = currentUserId,
+                    kind = drop.kind,
+                    seed = drop.seed,
+                    tonePitchIndex = drop.tonePitchIndex,
+                    documentId = allocatedId
+                )
+                if (result.isFailure) {
+                    Log.w(TAG, "Quiet keepsake save failed; restoring floor drop")
+                    _localKeepsakeTimestamps.value = _localKeepsakeTimestamps.value - allocatedId
+                    if (localPrefs.pendingGroundDrop.first() == null) {
+                        localPrefs.savePendingGroundDrop(drop)
+                    }
+                }
+            } finally {
+                if (inFlightKeepsakeDropMillis == drop.droppedAtMillis) {
+                    inFlightKeepsakeDropMillis = null
+                }
             }
         }
     }
@@ -268,12 +384,14 @@ internal class SanctuaryEnvironmentCoordinator(
             val weather = weatherPreferenceProvider().resolve(cal.get(Calendar.MONTH))
             val mood = profile.deriveMood(SanctuaryMode.HOME, now)
             val currentCharm = profile.resolvedCharm()
+            val unlockedCharms = LightCharm.entries.filterTo(mutableSetOf()) { profile.isCharmUnlocked(it) }
 
             val chosen = selectWeightedCharm(
                 phase = phase,
                 weather = weather,
                 mood = mood,
                 currentCharm = currentCharm,
+                unlockedCharms = unlockedCharms,
                 isFirstChoice = isFirstChoice,
                 isLampMoment = isLampMoment
             )
@@ -286,104 +404,6 @@ internal class SanctuaryEnvironmentCoordinator(
                 }
             }
         }
-    }
-
-    private fun selectWeightedCharm(
-        phase: TimeOfDayPhase,
-        weather: WeatherAmbience,
-        mood: CompanionMood,
-        currentCharm: LightCharm,
-        isFirstChoice: Boolean,
-        isLampMoment: Boolean
-    ): LightCharm {
-        val weights = linkedMapOf(
-            LightCharm.NONE to 24f,
-            LightCharm.DEW_DROP to 14f,
-            LightCharm.STAR_CROWN to 14f,
-            LightCharm.CRESCENT_HALO to 14f,
-            LightCharm.FIREFLY_RING to 14f
-        )
-
-        fun boost(charm: LightCharm, delta: Float) {
-            weights[charm] = (weights[charm] ?: 0f) + delta
-        }
-
-        when (phase) {
-            TimeOfDayPhase.MORNING -> {
-                boost(LightCharm.DEW_DROP, 24f)
-                boost(LightCharm.NONE, 10f)
-            }
-            TimeOfDayPhase.DAY -> {
-                boost(LightCharm.NONE, 14f)
-                boost(LightCharm.DEW_DROP, 12f)
-                boost(LightCharm.STAR_CROWN, 14f)
-            }
-            TimeOfDayPhase.DUSK -> {
-                boost(LightCharm.FIREFLY_RING, 24f)
-                boost(LightCharm.CRESCENT_HALO, 14f)
-            }
-            TimeOfDayPhase.NIGHT -> {
-                boost(LightCharm.CRESCENT_HALO, 26f)
-                boost(LightCharm.STAR_CROWN, 14f)
-            }
-        }
-
-        when (weather) {
-            WeatherAmbience.GENTLE_RAIN -> boost(LightCharm.DEW_DROP, 26f)
-            WeatherAmbience.FIREFLY_BREEZE -> boost(LightCharm.FIREFLY_RING, 24f)
-            WeatherAmbience.WINTER_SNOW -> {
-                boost(LightCharm.STAR_CROWN, 16f)
-                boost(LightCharm.CRESCENT_HALO, 12f)
-            }
-            WeatherAmbience.SAKURA -> {
-                boost(LightCharm.DEW_DROP, 10f)
-                boost(LightCharm.STAR_CROWN, 10f)
-            }
-            WeatherAmbience.AUTUMN_LEAVES -> {
-                boost(LightCharm.FIREFLY_RING, 10f)
-                boost(LightCharm.CRESCENT_HALO, 10f)
-            }
-            WeatherAmbience.CLEAR -> boost(LightCharm.NONE, 8f)
-        }
-
-        when (mood) {
-            CompanionMood.BLISSFUL, CompanionMood.PLAYFUL -> {
-                boost(LightCharm.STAR_CROWN, 18f)
-                boost(LightCharm.FIREFLY_RING, 14f)
-            }
-            CompanionMood.HAPPY -> {
-                boost(LightCharm.DEW_DROP, 10f)
-                boost(LightCharm.STAR_CROWN, 10f)
-            }
-            CompanionMood.SLEEPY -> {
-                boost(LightCharm.CRESCENT_HALO, 18f)
-                boost(LightCharm.NONE, 14f)
-            }
-            CompanionMood.CALM -> {
-                boost(LightCharm.NONE, 12f)
-                boost(LightCharm.CRESCENT_HALO, 10f)
-                boost(LightCharm.DEW_DROP, 8f)
-            }
-            CompanionMood.HUNGRY -> boost(LightCharm.NONE, 18f)
-        }
-
-        if (isLampMoment) {
-            boost(LightCharm.CRESCENT_HALO, 20f)
-            boost(LightCharm.FIREFLY_RING, 18f)
-            boost(LightCharm.NONE, 10f)
-        }
-
-        // Gentle anti-repeat nudge so Lumi organically wears, swaps, or removes charms
-        val repeatFactor = if (isFirstChoice && currentCharm == LightCharm.NONE) 0.35f else 0.55f
-        weights[currentCharm] = (weights[currentCharm] ?: 1f) * repeatFactor
-
-        val totalWeight = weights.values.sum().coerceAtLeast(1f)
-        var cursor = Random.nextFloat() * totalWeight
-        for ((charm, weight) in weights) {
-            cursor -= weight
-            if (cursor <= 0f) return charm
-        }
-        return currentCharm
     }
 
     companion object {

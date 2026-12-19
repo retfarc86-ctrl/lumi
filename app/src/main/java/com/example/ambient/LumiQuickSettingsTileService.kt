@@ -9,6 +9,25 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import com.example.MainActivity
 import com.example.data.AmbientSnapshotCache
+import com.example.data.CompanionMood
+import com.example.data.TimeOfDayPhase
+import java.util.Calendar
+
+internal const val TILE_SLEEPY_ABSENCE_MS = 6L * 3_600_000L
+
+internal fun resolveTileDisplayMood(
+    snapshotMood: CompanionMood,
+    lastExitMillis: Long,
+    hourOfDay: Int,
+    nowMillis: Long = System.currentTimeMillis()
+): CompanionMood {
+    val absentMs = if (lastExitMillis > 0L) (nowMillis - lastExitMillis).coerceAtLeast(0L) else 0L
+    if (absentMs >= TILE_SLEEPY_ABSENCE_MS) return CompanionMood.SLEEPY
+    if (TimeOfDayPhase.fromHour(hourOfDay) == TimeOfDayPhase.NIGHT && snapshotMood == CompanionMood.PLAYFUL) {
+        return CompanionMood.CALM
+    }
+    return snapshotMood
+}
 
 /**
  * Android Quick Settings Tile that works seamlessly alongside minimalist launchers
@@ -48,9 +67,14 @@ class LumiQuickSettingsTileService : TileService() {
     private fun refreshTileVisuals() {
         val tile = qsTile ?: return
         val snapshot = AmbientSnapshotCache.read(this)
+        val displayMood = resolveTileDisplayMood(
+            snapshotMood = snapshot.mood,
+            lastExitMillis = AmbientSnapshotCache.readLastExitMillis(this),
+            hourOfDay = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        )
         tile.label = snapshot.name
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            tile.subtitle = getString(snapshot.mood.labelRes)
+            tile.subtitle = getString(displayMood.labelRes)
         }
         tile.state = Tile.STATE_ACTIVE
         tile.updateTile()

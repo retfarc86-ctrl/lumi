@@ -99,6 +99,7 @@ data class LumiTerrariumSession(
     val reunionIsLong: Boolean = false,
     val isListeningVoice: Boolean = false,
     val voiceLevel: Float = 0f,
+    val voiceMissedEventId: Long = 0L,
     val gestureEvent: GestureTriggerEvent? = null,
     val activeVoiceEmotion: VoiceEmotion? = null,
     val evolutionCelebrationStage: GrowthStage? = null,

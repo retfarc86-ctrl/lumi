@@ -80,6 +80,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.AuraColor
 import com.example.data.KeepsakeEntry
 import com.example.ui.creature.drawKeepsakeFragment
 import com.example.ui.theme.LocalSanctuaryAtmosphere
@@ -505,6 +506,7 @@ fun QuietSettingsOverlay(
     isMutedByRingerMode: Boolean = false,
     hapticsEnabled: Boolean,
     realWeatherEnabled: Boolean = false,
+    selectedAura: AuraColor = AuraColor.MOONBEAM,
     onToggleSound: () -> Unit,
     onSoundVolumeChange: (Float) -> Unit = {},
     onSoundVolumeChangeFinished: () -> Unit = {},
@@ -514,6 +516,7 @@ fun QuietSettingsOverlay(
     onOpenLiveWallpaperSetup: () -> Unit,
     onOpenPeekSettings: () -> Unit,
     onRenameCompanion: (String) -> Unit,
+    onSelectAura: (AuraColor) -> Unit = {},
     onSignOut: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier
@@ -803,6 +806,16 @@ fun QuietSettingsOverlay(
             }
             HairlineRule(hairline)
 
+            // 4b. Aura Color (quiet, card-less luminous dots)
+            QuietAuraColorRow(
+                label = stringResource(R.string.terrarium_setting_aura),
+                selectedAura = selectedAura,
+                textColor = atmo.textPrimary,
+                ringColor = lineColor,
+                onSelectAura = onSelectAura
+            )
+            HairlineRule(hairline)
+
             Spacer(Modifier.height(44.dp))
 
             // 5. Sign Out (quiet minimal text action)
@@ -834,6 +847,88 @@ fun QuietSettingsOverlay(
             onClick = onClose,
             modifier = Modifier.align(Alignment.TopEnd)
         )
+    }
+}
+
+@Composable
+private fun QuietAuraColorRow(
+    label: String,
+    selectedAura: AuraColor,
+    textColor: Color,
+    ringColor: Color,
+    onSelectAura: (AuraColor) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(58.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            color = textColor
+        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AuraColor.entries.forEach { auraOption ->
+                val isSelected = auraOption == selectedAura
+                val optionCd = stringResource(auraOption.labelRes)
+                Box(
+                    modifier = Modifier
+                        .size(width = 42.dp, height = 48.dp)
+                        .testTag("setting_aura_${auraOption.name}")
+                        .semantics { contentDescription = optionCd }
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = ripple(bounded = false, radius = 21.dp, color = auraOption.haloGlow.copy(alpha = 0.28f)),
+                            role = Role.RadioButton,
+                            onClick = { onSelectAura(auraOption) }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Canvas(modifier = Modifier.size(26.dp)) {
+                        if (isSelected) {
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(auraOption.haloGlow.copy(alpha = 0.36f), Color.Transparent),
+                                    center = center,
+                                    radius = 12.dp.toPx()
+                                ),
+                                radius = 12.dp.toPx(),
+                                center = center
+                            )
+                            drawCircle(
+                                color = auraOption.bodyCore,
+                                radius = 6.2.dp.toPx(),
+                                center = center
+                            )
+                            drawCircle(
+                                color = ringColor.copy(alpha = 0.72f),
+                                radius = 9.2.dp.toPx(),
+                                center = center,
+                                style = Stroke(width = 1.2.dp.toPx())
+                            )
+                        } else {
+                            drawCircle(
+                                color = auraOption.bodyCore.copy(alpha = 0.78f),
+                                radius = 5.4.dp.toPx(),
+                                center = center
+                            )
+                            drawCircle(
+                                color = auraOption.bodyEdge.copy(alpha = 0.55f),
+                                radius = 5.4.dp.toPx(),
+                                center = center,
+                                style = Stroke(width = 1.0.dp.toPx())
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

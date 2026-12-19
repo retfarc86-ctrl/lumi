@@ -89,6 +89,9 @@ private fun LumiTerrariumEventEffects(
         state.onReunionEvent(session.reunionEventId, session.reunionIsLong)
     }
     LaunchedEffect(activeThoughtId) { state.onMindThoughtChanged(session.mindState) }
+    LaunchedEffect(session.voiceMissedEventId) {
+        state.onVoiceMissedEvent(session.voiceMissedEventId)
+    }
     LaunchedEffect(session.gestureEvent?.id) { state.onGestureTriggered(session.gestureEvent) }
     LaunchedEffect(dev.audioConnectedEventId) { state.onAudioConnectedEvent(dev.audioConnectedEventId) }
     LaunchedEffect(dev.volumeKeyEventId) { state.onVolumeKeyEvent(dev.volumeKeyEventId) }

@@ -52,6 +52,18 @@ data class GlassRaindrop(
     var phase: Float
 )
 
+internal fun shouldSeedWeatherFog(
+    weatherAmbience: WeatherAmbience,
+    liveWeather: LiveWeatherSnapshot?,
+    timePhase: TimeOfDayPhase,
+    randomRoll: () -> Float = { Random.nextFloat() }
+): Boolean = when {
+    liveWeather != null && liveWeather.isFresh() -> liveWeather.supportsCondensation(timePhase)
+    weatherAmbience == WeatherAmbience.GENTLE_RAIN || weatherAmbience == WeatherAmbience.WINTER_SNOW -> true
+    timePhase == TimeOfDayPhase.MORNING -> randomRoll() < 0.34f
+    else -> randomRoll() < 0.16f
+}
+
 /**
  * Dirty-updated low-resolution offscreen Bitmap condensation layer (80x144, ~45KB)
  * rendered with hardware bilinear filtering for silky-smooth wiping at 60fps.
@@ -81,21 +93,24 @@ class WeatherFogLayer {
     private var lastToneB: Int = -1
     private var lastMaxAlpha: Float = -1f
     private var initializedForSession: Boolean = false
+    private var seededWithLiveWeather: Boolean = false
 
     fun maybeSeedForSession(
         weatherAmbience: WeatherAmbience,
         liveWeather: LiveWeatherSnapshot?,
         timePhase: TimeOfDayPhase
     ) {
-        if (initializedForSession || sessionWipedClear) return
+        if (sessionWipedClear || hasActiveFog) return
+        val hasFreshLive = liveWeather != null && liveWeather.isFresh()
+        if (initializedForSession && !(hasFreshLive && !seededWithLiveWeather)) return
         initializedForSession = true
+        if (hasFreshLive) seededWithLiveWeather = true
 
-        val weatherSuggestsFog = when {
-            liveWeather != null && liveWeather.isFresh() -> liveWeather.supportsCondensation(timePhase)
-            weatherAmbience == WeatherAmbience.GENTLE_RAIN || weatherAmbience == WeatherAmbience.WINTER_SNOW -> true
-            timePhase == TimeOfDayPhase.MORNING -> Random.nextFloat() < 0.34f
-            else -> Random.nextFloat() < 0.16f
-        }
+        val weatherSuggestsFog = shouldSeedWeatherFog(
+            weatherAmbience = weatherAmbience,
+            liveWeather = liveWeather,
+            timePhase = timePhase
+        )
         if (!weatherSuggestsFog) return
 
         // Partial, gentle organic condensation concentrated near glass edges & corners

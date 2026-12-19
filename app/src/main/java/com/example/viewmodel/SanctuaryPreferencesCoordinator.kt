@@ -204,7 +204,13 @@ internal class SanctuaryPreferencesCoordinator(
         val cached = RealWeatherCache.readRawSnapshot(appContext)
         _liveWeather.value = cached?.takeIf { it.isFresh(nowMs) }
 
-        if (!RealWorldWeatherFetcher.hasCoarseLocationPermission(appContext)) return
+        if (!RealWorldWeatherFetcher.hasCoarseLocationPermission(appContext)) {
+            _liveWeather.value = null
+            if (RealWeatherCache.isEnabled(appContext)) {
+                scope.launch { localPrefs.setRealWeatherEnabled(false) }
+            }
+            return
+        }
         if (!force && cached != null && !cached.needsRefresh(nowMs)) return
         if (weatherFetchJob?.isActive == true) return
 
