@@ -125,16 +125,6 @@ fun AuthScreen(
     )
 
     // Soft rhythmic aura pulse behind Lumi while sign-in is in flight (zero spinner)
-    val signingPulseTransition = rememberInfiniteTransition(label = "authSigningPulse")
-    val signingPulse by signingPulseTransition.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1250),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "authSigningGlow"
-    )
     val signingGlowStrength by animateFloatAsState(
         targetValue = if (isSigningIn || !showChrome) 1f else 0f,
         animationSpec = tween(durationMillis = 420),
@@ -165,24 +155,10 @@ fun AuthScreen(
 
         // Subtle luminous breathing halo when signing in or awakening into Sanctuary
         if (signingGlowStrength > 0.01f) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                if (size.width <= 1f || size.height <= 1f) return@Canvas
-                val center = Offset(size.width * 0.5f, size.height * 0.50f)
-                val pulseRadius = (size.minDimension * (0.34f + 0.07f * signingPulse)).coerceAtLeast(1f)
-                val alpha = (0.14f + 0.14f * signingPulse) * signingGlowStrength
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            AuraColor.MOONBEAM.haloGlow.copy(alpha = alpha),
-                            Color.Transparent
-                        ),
-                        center = center,
-                        radius = pulseRadius
-                    ),
-                    radius = pulseRadius,
-                    center = center
-                )
-            }
+            AuthSigningGlowOverlay(
+                glowStrength = signingGlowStrength,
+                modifier = Modifier.fillMaxSize()
+            )
         }
 
         // Top whitespace: minimal Lumi logo ONLY
@@ -340,5 +316,41 @@ fun AuthScreen(
 
             Spacer(Modifier.height(4.dp))
         }
+    }
+}
+
+@Composable
+private fun AuthSigningGlowOverlay(
+    glowStrength: Float,
+    modifier: Modifier = Modifier
+) {
+    val signingPulseTransition = rememberInfiniteTransition(label = "authSigningPulse")
+    val signingPulseState = signingPulseTransition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1250),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "authSigningGlow"
+    )
+    Canvas(modifier = modifier) {
+        if (size.width <= 1f || size.height <= 1f) return@Canvas
+        val signingPulse = signingPulseState.value
+        val center = Offset(size.width * 0.5f, size.height * 0.50f)
+        val pulseRadius = (size.minDimension * (0.34f + 0.07f * signingPulse)).coerceAtLeast(1f)
+        val alpha = (0.14f + 0.14f * signingPulse) * glowStrength
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    AuraColor.MOONBEAM.haloGlow.copy(alpha = alpha),
+                    Color.Transparent
+                ),
+                center = center,
+                radius = pulseRadius
+            ),
+            radius = pulseRadius,
+            center = center
+        )
     }
 }

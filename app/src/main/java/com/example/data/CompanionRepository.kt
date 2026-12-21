@@ -208,8 +208,6 @@ class CompanionRepository(
                     "lastInteractionAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                docRef.set(initialPayload).await()
-
                 val firstMemoryRef = memoriesCollection(uid).document()
                 val firstMemoryPayload = mapOf(
                     "userId" to uid,
@@ -217,7 +215,11 @@ class CompanionRepository(
                     "message" to "スマホの中に${DEFAULT_COMPANION_NAME}が住みはじめたよ",
                     "createdAt" to FieldValue.serverTimestamp()
                 )
-                firstMemoryRef.set(firstMemoryPayload).await()
+                db.batch()
+                    .set(docRef, initialPayload)
+                    .set(firstMemoryRef, firstMemoryPayload)
+                    .commit()
+                    .await()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {

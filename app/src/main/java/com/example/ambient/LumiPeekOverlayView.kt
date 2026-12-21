@@ -83,6 +83,7 @@ class LumiPeekOverlayView(
     private val hapticsEnabled: Boolean,
     private val isMannerMode: Boolean = false,
     private val onEyeContact: () -> Unit = {},
+    private val onTouchableChanged: (Boolean) -> Unit = {},
     private val onFinished: () -> Unit
 ) : View(context) {
 
@@ -107,6 +108,7 @@ class LumiPeekOverlayView(
     } + postureProfile.holdDurationDeltaSec).coerceAtLeast(2.2f)
 
     private var phase = Phase.ENTERING
+    private var lastReportedTouchable = false
     private var phaseElapsedSec = 0f
     private var totalElapsedSec = 0f
     private var lastFrameNanos = 0L
@@ -163,17 +165,27 @@ class LumiPeekOverlayView(
         Choreographer.getInstance().removeFrameCallback(frameCallback)
     }
 
+    private fun setPhase(newPhase: Phase) {
+        if (phase == newPhase) return
+        phase = newPhase
+        val shouldBeTouchable = phase == Phase.HOLDING
+        if (lastReportedTouchable != shouldBeTouchable) {
+            lastReportedTouchable = shouldBeTouchable
+            onTouchableChanged(shouldBeTouchable)
+        }
+    }
+
     fun triggerEscape() {
         if (phase == Phase.DONE || phase == Phase.EXITING) return
         startledFromProgress = currentSlideProgress()
-        phase = Phase.EXITING
+        setPhase(Phase.EXITING)
         phaseElapsedSec = 0f
     }
 
     private fun triggerStartled() {
         if (phase == Phase.STARTLED || phase == Phase.EXITING || phase == Phase.DONE) return
         startledFromProgress = currentSlideProgress()
-        phase = Phase.STARTLED
+        setPhase(Phase.STARTLED)
         phaseElapsedSec = 0f
         onEyeContact()
         if (hapticsEnabled) {
@@ -183,6 +195,7 @@ class LumiPeekOverlayView(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (phase != Phase.HOLDING) return false
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             val dist = hypot(event.x - lastBodyCenterX, event.y - lastBodyCenterY)
             if (dist <= lastBodyRadius * 1.48f) {
@@ -199,14 +212,14 @@ class LumiPeekOverlayView(
         when (phase) {
             Phase.ENTERING -> {
                 if (phaseElapsedSec >= ENTER_DURATION_SEC) {
-                    phase = Phase.HOLDING
+                    setPhase(Phase.HOLDING)
                     phaseElapsedSec = 0f
                 }
             }
             Phase.HOLDING -> {
                 if (phaseElapsedSec >= holdDurationSec) {
                     startledFromProgress = 1f
-                    phase = Phase.EXITING
+                    setPhase(Phase.EXITING)
                     phaseElapsedSec = 0f
                 }
             }
@@ -225,7 +238,7 @@ class LumiPeekOverlayView(
     }
 
     private fun finishSafely() {
-        phase = Phase.DONE
+        setPhase(Phase.DONE)
         stopAnimation()
         if (!finishDispatched) {
             finishDispatched = true
@@ -266,9 +279,8 @@ class LumiPeekOverlayView(
         val slide = currentSlideProgress()
         if (slide <= 0.005f) return
 
-        // Compact radius with generous transparent margin inside the overlay window so outer aura
-        // and charms fade completely to 0 alpha without ever clipping against the window bounds
-        val radius = (minOf(width * 0.27f, height * 0.185f)).coerceIn(22f * density, 31f * density)
+        // Compact radius matched to tightened overlay window so outer aura and charms fade to 0 alpha unclipped
+        val radius = (minOf(width * 0.33f, height * 0.23f)).coerceIn(22f * density, 28.5f * density)
         val breathWave = sin(totalElapsedSec * if (style == PeekStyle.SHADE_SLEEPY) 1.55f else 2.0f) +
             0.22f * sin(totalElapsedSec * 3.8f - 0.6f)
         val isStartled = phase == Phase.STARTLED
@@ -305,7 +317,7 @@ class LumiPeekOverlayView(
             PeekEdge.RIGHT -> width - edgeDist + shakeX
         }
         // Slightly below vertical center to give top charms & halo extra unclipped headroom
-        val cy = height * 0.54f + bobY
+        val cy = height * 0.52f + bobY
 
         lastBodyCenterX = cx
         lastBodyCenterY = cy

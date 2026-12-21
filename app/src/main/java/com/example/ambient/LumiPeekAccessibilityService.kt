@@ -39,6 +39,7 @@ class LumiPeekAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var windowManager: WindowManager? = null
     private var activeOverlayView: LumiPeekOverlayView? = null
+    private var activeOverlayParams: WindowManager.LayoutParams? = null
     private var activePeekIsShade = false
     private var currentForegroundPackage: String = ""
     private var isNotificationShadeOpen = false
@@ -177,7 +178,11 @@ class LumiPeekAccessibilityService : AccessibilityService() {
 
     private fun cleanupAll() {
         cancelPendingPeeks()
-        postRemoveOverlaySafely()
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            removeOverlaySafelyNow()
+        } else {
+            postRemoveOverlaySafely()
+        }
         if (screenOffReceiverRegistered) {
             runCatching { unregisterReceiver(screenOffReceiver) }
             screenOffReceiverRegistered = false
@@ -248,9 +253,9 @@ class LumiPeekAccessibilityService : AccessibilityService() {
 
         val dm = resources.displayMetrics
         val density = dm.density
-        // Generous transparent margin so soft outer aura glow & top charms fade to 0 alpha unclipped
-        val overlayW = (108f * density).toInt()
-        val overlayH = (160f * density).toInt()
+        // Tightened transparent margin keeping outer aura glow & top charms unclipped while minimizing touch footprint
+        val overlayW = (86f * density).toInt()
+        val overlayH = (122f * density).toInt()
 
         // Safe Y band: 20% to 45% from top of screen (clear of back gestures & thumb scrolling)
         val screenH = dm.heightPixels.coerceAtLeast(overlayH * 2)
@@ -267,6 +272,7 @@ class LumiPeekAccessibilityService : AccessibilityService() {
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
@@ -290,6 +296,9 @@ class LumiPeekAccessibilityService : AccessibilityService() {
                     PeekPreferencesCache.recordPeekEyeContact(this)
                 }
             },
+            onTouchableChanged = { touchable ->
+                updateOverlayTouchability(touchable)
+            },
             onFinished = { postRemoveOverlaySafely() }
         )
 
@@ -300,7 +309,27 @@ class LumiPeekAccessibilityService : AccessibilityService() {
 
         if (attached) {
             activeOverlayView = view
+            activeOverlayParams = params
             activePeekIsShade = isShadePeek
+        }
+    }
+
+    private fun updateOverlayTouchability(touchable: Boolean) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { updateOverlayTouchability(touchable) }
+            return
+        }
+        val view = activeOverlayView ?: return
+        val params = activeOverlayParams ?: return
+        if (!view.isAttachedToWindow) return
+        val desiredFlags = if (touchable) {
+            params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        } else {
+            params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        }
+        if (desiredFlags != params.flags) {
+            params.flags = desiredFlags
+            runCatching { windowManager?.updateViewLayout(view, params) }
         }
     }
 
@@ -338,6 +367,7 @@ class LumiPeekAccessibilityService : AccessibilityService() {
     private fun removeOverlaySafelyNow() {
         val view = activeOverlayView ?: return
         activeOverlayView = null
+        activeOverlayParams = null
         activePeekIsShade = false
         view.stopAnimation()
         if (view.isAttachedToWindow) {

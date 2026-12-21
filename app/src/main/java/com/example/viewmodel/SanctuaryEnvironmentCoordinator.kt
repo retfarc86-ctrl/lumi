@@ -179,7 +179,9 @@ internal class SanctuaryEnvironmentCoordinator(
     private val weatherPreferenceProvider: () -> WeatherAmbiencePreference,
     private val currentProfileProvider: () -> CompanionProfile?,
     private val currentTimePhaseProvider: () -> TimeOfDayPhase = { TimeOfDayPhase.NIGHT },
-    private val currentWeatherAmbienceProvider: () -> WeatherAmbience = { WeatherAmbience.CLEAR },
+    private val currentWeatherAmbienceProvider: () -> WeatherAmbience = {
+        weatherPreferenceProvider().resolve(Calendar.getInstance().get(Calendar.MONTH))
+    },
     private val currentWeatherLabelProvider: () -> String = { WeatherAmbience.CLEAR.name }
 ) {
     private var lastChargingState: Boolean? = null
@@ -381,7 +383,7 @@ internal class SanctuaryEnvironmentCoordinator(
 
             val cal = Calendar.getInstance()
             val phase = TimeOfDayPhase.fromHour(cal.get(Calendar.HOUR_OF_DAY))
-            val weather = weatherPreferenceProvider().resolve(cal.get(Calendar.MONTH))
+            val weather = currentWeatherAmbienceProvider()
             val mood = profile.deriveMood(SanctuaryMode.HOME, now)
             val currentCharm = profile.resolvedCharm()
             val unlockedCharms = LightCharm.entries.filterTo(mutableSetOf()) { profile.isCharmUnlocked(it) }

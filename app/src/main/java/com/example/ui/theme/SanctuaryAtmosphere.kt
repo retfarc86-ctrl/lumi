@@ -27,7 +27,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
@@ -81,7 +81,7 @@ private val DefaultDayAtmosphere = SanctuaryAtmosphere(
     divider = Color(0x337A90B0)
 )
 
-val LocalSanctuaryAtmosphere = staticCompositionLocalOf { DefaultDayAtmosphere }
+val LocalSanctuaryAtmosphere = compositionLocalOf { DefaultDayAtmosphere }
 
 @Composable
 fun ProvideSanctuaryAtmosphere(

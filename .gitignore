@@ -20,5 +20,4 @@ my-upload-key.jks
 .build-outputs/
 .android-preview/
 *-debug.log
-
-
+public/assets/aistudio/
