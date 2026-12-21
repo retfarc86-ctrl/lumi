@@ -87,6 +87,8 @@ enum class SoundCue {
     // Emotional, Lamp, Voice & Companion Resonances
     LAMP_IGNITE,
     LAMP_EXTINGUISH,
+    INCENSE_PLANT,
+    INCENSE_COMPLETE,
     WARM_CHORD,
     HAPPY_CHIME,
     CURIOUS_NOTE,
@@ -207,6 +209,8 @@ internal class CueCooldownTracker {
             SoundCue.FOCUS_COMPLETE_CHIME,
             SoundCue.LAMP_IGNITE,
             SoundCue.LAMP_EXTINGUISH,
+            SoundCue.INCENSE_PLANT,
+            SoundCue.INCENSE_COMPLETE,
             SoundCue.GLASS_KNOCK,
             SoundCue.WARM_CHORD -> 0L
             else -> 115L
@@ -1064,6 +1068,16 @@ class SensoryFeedbackEngine(context: Context) {
             // Lamp OFF: very soft, slightly lower warm low marimba single note
             SoundCue.LAMP_EXTINGUISH -> listOf(
                 AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.36f, baseRate = 0.92f, jitterFraction = 0.015f)
+            )
+
+            // Incense planted into floor: single dry quiet wood pop
+            SoundCue.INCENSE_PLANT -> listOf(
+                AcousticNote(AcousticAsset.WOOD_POP, baseGain = 0.44f, baseRate = 1.04f, delayMs = 0L, jitterFraction = 0.020f)
+            )
+
+            // Incense completed (25m): single serene warm low marimba resonance
+            SoundCue.INCENSE_COMPLETE -> listOf(
+                AcousticNote(AcousticAsset.MARIMBA_WARM_LOW, baseGain = 0.54f, baseRate = 1.00f, delayMs = 0L, jitterFraction = 0.015f)
             )
 
             // Voice emotion responses (living vocal onset + acoustic resonance, strictly 2-3 notes, zero ascending arpeggio)

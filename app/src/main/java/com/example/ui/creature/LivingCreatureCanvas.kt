@@ -103,4 +103,5 @@ private fun LumiTerrariumEventEffects(
         state.onModeOrToyChanged(session.activeMode, session.selectedToy)
     }
     LaunchedEffect(session.inkDissolvePulse?.id) { state.onInkDissolvePulse(session.inkDissolvePulse) }
+    LaunchedEffect(session.incenseEffectEvent?.id) { state.onIncenseEffectEvent(session.incenseEffectEvent) }
 }

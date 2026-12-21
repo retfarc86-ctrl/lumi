@@ -3,6 +3,8 @@ package com.example.ui.creature
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import com.example.data.HabitatActivity
+import com.example.data.IncenseOfLightStateMachine
+import com.example.data.IncensePhase
 import com.example.data.LightCharm
 import com.example.data.WeatherAmbience
 import kotlin.math.PI
@@ -34,9 +36,9 @@ internal fun DrawScope.drawLumiTerrarium(state: LumiTerrariumState) {
         (center.y + radius * 0.96f * state.squashY).coerceAtMost(size.height * 0.95f)
     )
 
-    drawBackdropAndHabitatLayer(state, center, radius, effectiveFloorY)
+    drawBackdropAndHabitatLayer(state, center, radius, baseFloorY, effectiveFloorY)
     drawRipplesAndAurasLayer(state, center, radius)
-    drawCreatureAndCharmLayer(state, center, radius, effectiveFloorY)
+    drawCreatureAndCharmLayer(state, center, radius, baseFloorY, effectiveFloorY)
     drawForegroundKeepsakesAndGlassLayer(state, radius, baseFloorY)
     drawSparkleParticles(state.particles)
 }
@@ -45,10 +47,21 @@ private fun DrawScope.drawBackdropAndHabitatLayer(
     state: LumiTerrariumState,
     center: Offset,
     radius: Float,
+    baseFloorY: Float,
     effectiveFloorY: Float
 ) {
     val env = state.environment
     val aura = state.appearance.auraColor
+    val incense = env.incenseState
+    val keepsakePalette = incense.keepsake?.let {
+        resolveKeepsakeColorPalette(it.resolvedKind(), it.seed, incense.keepsakeCollectedMillis)
+    }
+    val washActive = incense.isLampAtmosphereActive
+    val washProgress = when (incense.phase) {
+        IncensePhase.BURNING -> incense.burningProgress
+        IncensePhase.COMPLETED -> incense.completedRemainingFraction.coerceIn(0f, 1f)
+        else -> 0f
+    }
 
     drawPoeticCircadianSky(
         aura = aura,
@@ -78,10 +91,12 @@ private fun DrawScope.drawBackdropAndHabitatLayer(
         washState = state.watercolorWash,
         timePhase = env.timePhase,
         isNapping = env.isNapping,
-        isFocusRunning = false,
-        focusProgress = 0f,
+        isFocusRunning = washActive,
+        focusProgress = washProgress,
         auraColor = aura,
-        timeSec = state.timeSec
+        timeSec = state.timeSec,
+        incensePrimaryColor = if (washActive) (keepsakePalette?.mid ?: aura.haloGlow) else null,
+        incenseSecondaryColor = if (washActive) (keepsakePalette?.rim ?: aura.bodyEdge) else null
     )
 
     state.weatherState.drawWeatherBackdropAndParticles(
@@ -107,12 +122,26 @@ private fun DrawScope.drawBackdropAndHabitatLayer(
         isCharging = env.deviceState.isCharging,
         timeSec = state.timeSec
     )
-    drawQuietLampFlame(
-        anchor = state.habitat.lampAnchorPosition(size.width, size.height),
+    val ignitionProgress = if (state.incenseIgnitionCharge.active) {
+        (state.incenseIgnitionCharge.elapsedSec / IncenseOfLightStateMachine.IGNITION_HOLD_DURATION_SEC)
+            .coerceIn(0f, 1f)
+    } else 0f
+    val floorRippleProgress = if (state.incenseIgniteFloorRippleTimer > 0f) {
+        (1f - (state.incenseIgniteFloorRippleTimer / 1.6f)).coerceIn(0f, 1f)
+    } else 0f
+    drawIncenseOfLight(
+        habitat = state.habitat,
+        incense = incense,
         auraColor = aura,
         timePhase = env.timePhase,
         timeSec = state.timeSec,
-        intensity = state.habitat.lampActiveIntensity
+        floorY = baseFloorY,
+        creatureCenter = center,
+        creatureRadius = radius,
+        ignitionChargeProgress = ignitionProgress,
+        igniteFloorRippleProgress = floorRippleProgress,
+        keepsakeGlowBoost = (state.incenseKeepsakeGlowTimer / 1.2f).coerceIn(0f, 1f),
+        smokePath = state.incenseSmokePath
     )
     drawFreeAmbientMote(
         pos = state.habitat.freeMotePos,
@@ -183,6 +212,7 @@ private fun DrawScope.drawCreatureAndCharmLayer(
     state: LumiTerrariumState,
     center: Offset,
     radius: Float,
+    baseFloorY: Float,
     effectiveFloorY: Float
 ) {
     val app = state.appearance
@@ -199,7 +229,17 @@ private fun DrawScope.drawCreatureAndCharmLayer(
     } else 0f
     val localStretchAngleDeg = screenStretchAngleDeg - totalTiltDeg
 
-    val lampAnchorPos = state.habitat.lampAnchorPosition(size.width, size.height)
+    val lampAnchorPos = if (env.incenseState.isSessionActive) {
+        state.habitat.incenseTipPosition(
+            width = size.width,
+            height = size.height,
+            floorY = baseFloorY,
+            density = density,
+            progress = env.incenseState.burningProgress
+        )
+    } else {
+        state.habitat.lampAnchorPosition(size.width, size.height)
+    }
     val lampDx = lampAnchorPos.x - center.x
     val lampDy = lampAnchorPos.y - center.y
     val lampDist = hypot(lampDx, lampDy).coerceAtLeast(1f)

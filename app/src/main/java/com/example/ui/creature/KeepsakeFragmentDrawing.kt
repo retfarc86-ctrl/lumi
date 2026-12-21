@@ -91,75 +91,88 @@ private fun shiftSubtleColor(color: Color, shift: Float): Color {
     return Color(r, g, b, color.alpha)
 }
 
-private data class FragmentPalette(
+internal data class KeepsakeColorPalette(
     val core: Color,
     val mid: Color,
     val rim: Color,
     val halo: Color
 )
 
+/**
+ * Resolves the exact palette for a keepsake fragment, locking [KeepsakeKind.SEASON_CRYSTAL]
+ * to the month in [collectedMillis] and applying the deterministic [seed]-based hue shift.
+ */
+internal fun resolveKeepsakeColorPalette(
+    kind: KeepsakeKind,
+    seed: Long,
+    collectedMillis: Long
+): KeepsakeColorPalette {
+    val spec = buildKeepsakeVisualSpec(seed)
+    return paletteForKeepsake(kind, collectedMillis, spec.hueShift)
+}
+
 private fun paletteForKeepsake(
     kind: KeepsakeKind,
     collectedMillis: Long,
     hueShift: Float
-): FragmentPalette {
+): KeepsakeColorPalette {
     val base = when (kind) {
-        KeepsakeKind.DAWN_DEW -> FragmentPalette(
+        KeepsakeKind.DAWN_DEW -> KeepsakeColorPalette(
             core = Color(0xFFFFFFFF),
             mid = Color(0xFFA9ECFF),
             rim = Color(0xFF69C6FF),
             halo = Color(0xFF8BE2FF)
         )
-        KeepsakeKind.NOON_PRISM -> FragmentPalette(
+        KeepsakeKind.NOON_PRISM -> KeepsakeColorPalette(
             core = Color(0xFFFFFFFF),
             mid = Color(0xFFC2F5FF),
             rim = Color(0xFF7AD8FF),
             halo = Color(0xFFA2EAFF)
         )
-        KeepsakeKind.DUSK_PETAL -> FragmentPalette(
+        KeepsakeKind.DUSK_PETAL -> KeepsakeColorPalette(
             core = Color(0xFFFFF8F2),
             mid = Color(0xFFFFB5B8),
             rim = Color(0xFFFF8F7A),
             halo = Color(0xFFFFA59A)
         )
-        KeepsakeKind.MIDNIGHT_STAR -> FragmentPalette(
+        KeepsakeKind.MIDNIGHT_STAR -> KeepsakeColorPalette(
             core = Color(0xFFFFFFFF),
             mid = Color(0xFFBCC4FF),
             rim = Color(0xFF7B88FF),
             halo = Color(0xFF9EA8FF)
         )
-        KeepsakeKind.CHARGE_AMBER -> FragmentPalette(
+        KeepsakeKind.CHARGE_AMBER -> KeepsakeColorPalette(
             core = Color(0xFFFFFDF0),
             mid = Color(0xFFFFD87D),
             rim = Color(0xFFFF9F4D),
             halo = Color(0xFFFFBF66)
         )
-        KeepsakeKind.LAMP_EMBER -> FragmentPalette(
+        KeepsakeKind.LAMP_EMBER -> KeepsakeColorPalette(
             core = Color(0xFFFFFBF0),
             mid = Color(0xFFFFC98B),
             rim = Color(0xFFFF8E5A),
             halo = Color(0xFFFFB174)
         )
         KeepsakeKind.SEASON_CRYSTAL -> when (resolveLockedSeason(collectedMillis)) {
-            LockedCrystalSeason.SPRING_SAKURA -> FragmentPalette(
+            LockedCrystalSeason.SPRING_SAKURA -> KeepsakeColorPalette(
                 core = Color(0xFFFFFAFC),
                 mid = Color(0xFFFFC2D8),
                 rim = Color(0xFFFF8FB8),
                 halo = Color(0xFFFFAECB)
             )
-            LockedCrystalSeason.SUMMER_FIREFLY -> FragmentPalette(
+            LockedCrystalSeason.SUMMER_FIREFLY -> KeepsakeColorPalette(
                 core = Color(0xFFFFFEE8),
                 mid = Color(0xFFDFF994),
                 rim = Color(0xFF7CE8A4),
                 halo = Color(0xFFC6F48A)
             )
-            LockedCrystalSeason.AUTUMN_LEAF -> FragmentPalette(
+            LockedCrystalSeason.AUTUMN_LEAF -> KeepsakeColorPalette(
                 core = Color(0xFFFFF7EC),
                 mid = Color(0xFFFFB47B),
                 rim = Color(0xFFE86F51),
                 halo = Color(0xFFFF9668)
             )
-            LockedCrystalSeason.WINTER_SNOW -> FragmentPalette(
+            LockedCrystalSeason.WINTER_SNOW -> KeepsakeColorPalette(
                 core = Color(0xFFFFFFFF),
                 mid = Color(0xFFC9ECFF),
                 rim = Color(0xFF83C7FF),
@@ -167,7 +180,7 @@ private fun paletteForKeepsake(
             )
         }
     }
-    return FragmentPalette(
+    return KeepsakeColorPalette(
         core = base.core,
         mid = shiftSubtleColor(base.mid, hueShift),
         rim = shiftSubtleColor(base.rim, hueShift * 1.15f),
@@ -191,7 +204,7 @@ fun DrawScope.drawKeepsakeFragment(
 ) {
     if (baseRadius <= 0.5f) return
     val spec = buildKeepsakeVisualSpec(seed)
-    val palette = paletteForKeepsake(kind, collectedMillis, spec.hueShift)
+    val palette = resolveKeepsakeColorPalette(kind, seed, collectedMillis)
     val breath = 0.5f + 0.5f * sin(timeSec * 1.65f + spec.phaseOffset)
     val r = baseRadius * spec.scaleJitter * (1f + glowBoost * 0.14f)
 
@@ -289,7 +302,7 @@ fun DrawScope.drawKeepsakeFragment(
 private fun DrawScope.drawDewCrystal(
     r: Float,
     skew: Float,
-    palette: FragmentPalette,
+    palette: KeepsakeColorPalette,
     glowBoost: Float
 ) {
     val path = Path().apply {
@@ -306,7 +319,7 @@ private fun DrawScope.drawDewCrystal(
 private fun DrawScope.drawPrismCrystal(
     r: Float,
     skew: Float,
-    palette: FragmentPalette,
+    palette: KeepsakeColorPalette,
     glowBoost: Float
 ) {
     val path = Path().apply {
@@ -339,7 +352,7 @@ private fun DrawScope.drawPrismCrystal(
 private fun DrawScope.drawDuskPetal(
     r: Float,
     skew: Float,
-    palette: FragmentPalette,
+    palette: KeepsakeColorPalette,
     glowBoost: Float
 ) {
     val path = Path().apply {
@@ -362,7 +375,7 @@ private fun DrawScope.drawDuskPetal(
 private fun DrawScope.drawStarShard(
     r: Float,
     skew: Float,
-    palette: FragmentPalette,
+    palette: KeepsakeColorPalette,
     glowBoost: Float
 ) {
     val outerV = r * 1.18f
@@ -387,7 +400,7 @@ private fun DrawScope.drawStarShard(
 private fun DrawScope.drawAmberDrop(
     r: Float,
     skew: Float,
-    palette: FragmentPalette,
+    palette: KeepsakeColorPalette,
     glowBoost: Float
 ) {
     val path = Path().apply {
@@ -417,7 +430,7 @@ private fun DrawScope.drawAmberDrop(
 private fun DrawScope.drawLampEmber(
     r: Float,
     skew: Float,
-    palette: FragmentPalette,
+    palette: KeepsakeColorPalette,
     glowBoost: Float
 ) {
     val path = Path().apply {
@@ -447,7 +460,7 @@ private fun DrawScope.drawLampEmber(
 private fun DrawScope.drawSakuraCrystal(
     r: Float,
     skew: Float,
-    palette: FragmentPalette,
+    palette: KeepsakeColorPalette,
     glowBoost: Float
 ) {
     // Delicate 5-petal luminous sakura silhouette
@@ -486,7 +499,7 @@ private fun DrawScope.drawSakuraCrystal(
 private fun DrawScope.drawFireflyOrb(
     r: Float,
     skew: Float,
-    palette: FragmentPalette,
+    palette: KeepsakeColorPalette,
     glowBoost: Float
 ) {
     // Organic translucent dewdrop cradling a glowing summer firefly light
@@ -515,7 +528,7 @@ private fun DrawScope.drawFireflyOrb(
 private fun DrawScope.drawAutumnLeafCrystal(
     r: Float,
     skew: Float,
-    palette: FragmentPalette,
+    palette: KeepsakeColorPalette,
     glowBoost: Float
 ) {
     val path = Path().apply {
@@ -551,7 +564,7 @@ private fun DrawScope.drawAutumnLeafCrystal(
 private fun DrawScope.drawSnowflakeCrystal(
     r: Float,
     skew: Float,
-    palette: FragmentPalette,
+    palette: KeepsakeColorPalette,
     glowBoost: Float
 ) {
     // Translucent hexagonal ice jewel + delicate 6-ray star arms
@@ -587,7 +600,7 @@ private fun DrawScope.drawSnowflakeCrystal(
 private fun DrawScope.fillCrystalBody(
     path: Path,
     r: Float,
-    palette: FragmentPalette,
+    palette: KeepsakeColorPalette,
     glowBoost: Float
 ) {
     drawPath(
@@ -645,8 +658,7 @@ fun DrawScope.drawKeepsakePickupArc(
     val p = arc.progress
     // Smooth cubic ease-in-out
     val eased = if (p < 0.5f) 4f * p * p * p else 1f - ((-2f * p + 2f) * (-2f * p + 2f) * (-2f * p + 2f)) / 2f
-    val spec = buildKeepsakeVisualSpec(arc.seed)
-    val palette = paletteForKeepsake(arc.kind, arc.collectedMillis, spec.hueShift)
+    val palette = resolveKeepsakeColorPalette(arc.kind, arc.seed, arc.collectedMillis)
 
     // High gentle arch curving over the middle of the terrarium toward bottom-right
     val control = Offset(

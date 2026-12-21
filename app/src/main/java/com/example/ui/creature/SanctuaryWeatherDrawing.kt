@@ -99,7 +99,9 @@ class WatercolorTimeWashState {
     fun emitLampWatercolorWash(
         timePhase: TimeOfDayPhase,
         auraColor: AuraColor,
-        tintedHalo: Color? = null
+        tintedHalo: Color? = null,
+        incensePrimary: Color? = null,
+        incenseSecondary: Color? = null
     ) {
         val (basePrimary, baseSecondary) = resolveTimeInkPigments(
             timePhase = timePhase,
@@ -109,8 +111,16 @@ class WatercolorTimeWashState {
             auraColor = auraColor
         )
         val warmLampHint = Color(0xFFFFD89B)
-        val primary = lerp(basePrimary, tintedHalo ?: warmLampHint, 0.28f)
-        val secondary = lerp(baseSecondary, warmLampHint, 0.34f)
+        val primary = if (incensePrimary != null) {
+            lerp(basePrimary, incensePrimary, 0.62f)
+        } else {
+            lerp(basePrimary, tintedHalo ?: warmLampHint, 0.28f)
+        }
+        val secondary = if (incenseSecondary != null) {
+            lerp(baseSecondary, incenseSecondary, 0.62f)
+        } else {
+            lerp(baseSecondary, warmLampHint, 0.34f)
+        }
 
         // Balanced placement across the glass, clear of extreme edges
         val nx = 0.16f + Random.nextFloat() * 0.68f
@@ -277,18 +287,38 @@ fun DrawScope.drawAccumulatingWatercolorWash(
     isFocusRunning: Boolean,
     focusProgress: Float,
     auraColor: AuraColor,
-    timeSec: Float
+    timeSec: Float,
+    incensePrimaryColor: Color? = null,
+    incenseSecondaryColor: Color? = null
 ) {
     val isDark = isNapping || timePhase == TimeOfDayPhase.NIGHT
-    val (primary, secondary) = resolveTimeInkPigments(
+    val (basePrimary, baseSecondary) = resolveTimeInkPigments(
         timePhase = timePhase,
         isNapping = isNapping,
         isFocusRunning = isFocusRunning,
         focusProgress = focusProgress,
         auraColor = auraColor
     )
+    val primary = incensePrimaryColor ?: basePrimary
+    val secondary = incenseSecondaryColor ?: baseSecondary
 
-    // Subtle overall background glaze that deepens gracefully as more digits dissolve
+    // Gradual incense progress wash filling the sanctuary over the 25-minute burn (zero digits!)
+    val clampedProgress = focusProgress.coerceIn(0f, 1f)
+    if (isFocusRunning && clampedProgress > 0.002f) {
+        val fillAlpha = (0.04f + clampedProgress * (if (isDark) 0.20f else 0.16f)).coerceIn(0f, 0.24f)
+        val risingEdge = (1f - (0.28f + clampedProgress * 0.72f)).coerceIn(0f, 1f)
+        drawRect(
+            brush = Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.0f to primary.copy(alpha = fillAlpha * (0.25f + clampedProgress * 0.65f)),
+                    risingEdge to secondary.copy(alpha = fillAlpha * 0.55f),
+                    1.0f to primary.copy(alpha = fillAlpha * 0.95f)
+                )
+            )
+        )
+    }
+
+    // Subtle overall background glaze that deepens gracefully as more blooms dissolve
     if (washState.tintSaturation > 0.01f) {
         val glazeAlpha = washState.tintSaturation * (if (isDark) 0.16f else 0.14f)
         drawRect(

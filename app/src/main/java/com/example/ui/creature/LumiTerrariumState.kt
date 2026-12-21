@@ -8,6 +8,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
@@ -17,6 +18,7 @@ import com.example.data.CompanionMood
 import com.example.data.CompanionRhythmTab
 import com.example.data.GestureTriggerEvent
 import com.example.data.GrowthStage
+import com.example.data.IncenseTransitionEvent
 import com.example.data.InkDissolvePulse
 import com.example.data.LumiGesture
 import com.example.data.LumiMindUiState
@@ -31,6 +33,7 @@ import com.example.sensory.HapticCue
 import com.example.sensory.SensoryFeedbackEngine
 import com.example.sensory.SoundCue
 import com.example.sensory.SoundSpatialContext
+import com.example.viewmodel.IncenseEffectEvent
 import com.example.viewmodel.PendingTreatEvent
 import kotlin.math.PI
 import kotlin.random.Random
@@ -141,6 +144,11 @@ internal class LumiTerrariumState(
     var isDraggingLightTrail: Boolean = false
     var lastStretchHapticLevel: Int = 0
     val holdCharge: HoldChargeState = HoldChargeState()
+    val incenseIgnitionCharge: HoldChargeState = HoldChargeState()
+    val incenseSmokePath: Path = Path()
+    var incenseIgniteFloorRippleTimer: Float = 0f
+    var incenseKeepsakeGlowTimer: Float = 0f
+    var lastHandledIncenseEventId: Long = 0L
     val habitat: TerrariumHabitatState = TerrariumHabitatState()
     var habitatCozyCurl: Boolean = false
     var habitatSleepyEyes: Boolean = false
@@ -479,6 +487,67 @@ internal class LumiTerrariumState(
                 SoundCue.WARM_CHORD,
                 SoundSpatialContext(normX = creatureNormX(), intensity = 0.65f)
             )
+        }
+    }
+
+    fun onIncenseEffectEvent(ev: IncenseEffectEvent?) {
+        ev ?: return
+        if (ev.id == lastHandledIncenseEventId) return
+        lastHandledIncenseEventId = ev.id
+        val wF = canvasSize.width.toFloat().coerceAtLeast(1f)
+        val hF = canvasSize.height.toFloat().coerceAtLeast(1f)
+        val floorY = hF * 0.73f
+        val d = thresholds.density
+        val base = habitat.incenseBasePosition(wF, hF, floorY, d)
+        val tip = habitat.incenseTipPosition(wF, hF, floorY, d, environment.incenseState.burningProgress)
+        val kPos = habitat.incenseKeepsakePosition(wF, hF, floorY, d)
+        val keepsakePalette = ev.keepsake?.let {
+            resolveKeepsakeColorPalette(it.resolvedKind(), it.seed, ev.collectedMillis)
+        }
+        val accent = keepsakePalette?.mid ?: appearance.auraColor.haloGlow
+
+        when (ev.event) {
+            IncenseTransitionEvent.PLANTED -> {
+                squashX = 1.12f
+                squashY = 0.89f
+                spawnRipple(base, 54f * d, Color(0xFFFFE5A8), 0.36f)
+                spawnSymbols(base, 4, Color(0xFFFFE5A8), ParticleShape.SPARKLE, upwardDrift = 28f)
+            }
+            IncenseTransitionEvent.IGNITED -> {
+                autoBehavior = AutonomousBehavior.SOFT_NOD
+                autoBehaviorTimer = 1.15f
+                incenseIgniteFloorRippleTimer = 1.6f
+                incenseKeepsakeGlowTimer = 1.2f
+                triggerVocalPulse(0.28f)
+                spawnRipple(tip, 68f * d, Color(0xFFFFE5A8), 0.48f)
+                spawnSymbols(tip, 6, accent, ParticleShape.SPARKLE, upwardDrift = 52f)
+            }
+            IncenseTransitionEvent.EXTINGUISHED -> {
+                incenseIgniteFloorRippleTimer = 0f
+                spawnSymbols(tip, 9, keepsakePalette?.halo ?: appearance.auraColor.haloGlow, ParticleShape.DOT, upwardDrift = 58f)
+                spawnRipple(tip, 44f * d, Color.White.copy(alpha = 0.8f), 0.28f)
+            }
+            IncenseTransitionEvent.COMPLETED -> {
+                autoBehavior = AutonomousBehavior.STRETCH
+                autoStretchAngleRad = pickStretchAngleRad()
+                autoBehaviorTimer = 1.55f
+                spawnRipple(kPos, 78f * d, accent, 0.38f)
+                spawnSymbols(base, 6, Color(0xFFFFE5A8), ParticleShape.SPARKLE, upwardDrift = 48f)
+            }
+            IncenseTransitionEvent.SWAPPED_KEEPSAKE -> {
+                autoBehavior = AutonomousBehavior.CURIOUS_PEEK
+                autoPeekDir = -1f
+                autoBehaviorTimer = 1.25f
+                incenseKeepsakeGlowTimer = 1.0f
+                spawnRipple(kPos, 56f * d, accent, 0.44f)
+                spawnSymbols(kPos, 5, accent, ParticleShape.SPARKLE, upwardDrift = 36f)
+            }
+            IncenseTransitionEvent.CANCELLED,
+            IncenseTransitionEvent.TIMED_OUT -> {
+                incenseIgnitionCharge.reset()
+                incenseIgniteFloorRippleTimer = 0f
+            }
+            else -> Unit
         }
     }
 

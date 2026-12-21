@@ -10,6 +10,7 @@ import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import com.example.data.GroundKeepsakeDrop
 import com.example.data.HabitatActivity
+import com.example.data.IncensePhase
 import com.example.data.PlayToy
 import com.example.data.TactileHabitKind
 import com.example.sensory.HapticCue
@@ -61,7 +62,37 @@ internal suspend fun PointerInputScope.detectLumiTerrariumGestures(state: LumiTe
             return@awaitEachGesture
         }
 
-        // Priority 1: Resting left-side floor keepsake fragment
+        // Priority 1: Incense of Light tip (0.95s warm-hold ignite / burning tap extinguish)
+        // and borrowed right-front keepsake tap (swap), strictly ahead of floor drop & holdCharge.
+        val incense = state.environment.incenseState
+        if (incense.phase == IncensePhase.AWAITING_IGNITION || incense.phase == IncensePhase.BURNING) {
+            val wF = state.canvasSize.width.toFloat().coerceAtLeast(1f)
+            val hF = state.canvasSize.height.toFloat().coerceAtLeast(1f)
+            val d = state.thresholds.density
+            val tipPos = state.habitat.incenseTipPosition(wF, hF, dropFloorY, d, incense.burningProgress)
+            val tipHitR = if (incense.phase == IncensePhase.AWAITING_IGNITION) {
+                state.thresholds.incenseIgniteHitRadiusPx
+            } else {
+                state.thresholds.incenseExtinguishHitRadiusPx
+            }
+            if (hypot(downPos.x - tipPos.x, downPos.y - tipPos.y) <= tipHitR) {
+                if (incense.phase == IncensePhase.AWAITING_IGNITION) {
+                    handleIncenseIgnitionHold(state, down.id, downPos)
+                } else {
+                    handleIncenseTipExtinguishTap(state, down.id, downPos)
+                }
+                return@awaitEachGesture
+            }
+            if (incense.keepsake != null) {
+                val kPos = state.habitat.incenseKeepsakePosition(wF, hF, dropFloorY, d)
+                if (hypot(downPos.x - kPos.x, downPos.y - kPos.y) <= state.thresholds.incenseKeepsakeHitRadiusPx) {
+                    handleIncenseKeepsakeSwapTap(state, down.id, downPos, kPos)
+                    return@awaitEachGesture
+                }
+            }
+        }
+
+        // Priority 2: Resting left-side floor keepsake fragment
         val pendingDrop = state.session.groundKeepsake
         val pendingDropPos = pendingDrop?.let { drop ->
             Offset(
@@ -141,6 +172,90 @@ private suspend fun AwaitPointerEventScope.handleOfferedBubbleTap(
                 )
                 state.callbacks.onNotifyUserTouchPulse()
                 state.callbacks.onPlayAction(PlayToy.BUBBLES)
+            }
+            break
+        }
+    }
+}
+
+private suspend fun AwaitPointerEventScope.handleIncenseIgnitionHold(
+    state: LumiTerrariumState,
+    pointerId: PointerId,
+    downPos: Offset
+) {
+    state.incenseIgnitionCharge.active = true
+    state.incenseIgnitionCharge.startPos = downPos
+    state.incenseIgnitionCharge.currentPos = downPos
+    state.incenseIgnitionCharge.elapsedSec = 0f
+    state.incenseIgnitionCharge.latched = false
+    state.triggerHaptic(HapticCue.PURR_TICK)
+
+    try {
+        while (true) {
+            val event = awaitPointerEvent()
+            val change = event.changes.firstOrNull { it.id == pointerId } ?: event.changes.firstOrNull() ?: break
+            change.consume()
+            if (hypot(change.position.x - downPos.x, change.position.y - downPos.y) > state.thresholds.incenseHoldSlopPx) {
+                state.incenseIgnitionCharge.reset()
+                break
+            }
+            state.incenseIgnitionCharge.currentPos = change.position
+            if (change.changedToUpIgnoreConsumed() || !change.pressed) {
+                break
+            }
+        }
+    } finally {
+        state.incenseIgnitionCharge.reset()
+    }
+}
+
+private suspend fun AwaitPointerEventScope.handleIncenseTipExtinguishTap(
+    state: LumiTerrariumState,
+    pointerId: PointerId,
+    downPos: Offset
+) {
+    var tapped = true
+    while (true) {
+        val event = awaitPointerEvent()
+        val change = event.changes.firstOrNull { it.id == pointerId } ?: event.changes.firstOrNull() ?: break
+        change.consume()
+        if (hypot(change.position.x - downPos.x, change.position.y - downPos.y) > state.thresholds.keepsakeTapSlopPx) {
+            tapped = false
+        }
+        if (change.changedToUpIgnoreConsumed() || !change.pressed) {
+            if (tapped) {
+                state.callbacks.onExtinguishIncense()
+            }
+            break
+        }
+    }
+}
+
+private suspend fun AwaitPointerEventScope.handleIncenseKeepsakeSwapTap(
+    state: LumiTerrariumState,
+    pointerId: PointerId,
+    downPos: Offset,
+    keepsakePos: Offset
+) {
+    var tapped = true
+    while (true) {
+        val event = awaitPointerEvent()
+        val change = event.changes.firstOrNull { it.id == pointerId } ?: event.changes.firstOrNull() ?: break
+        change.consume()
+        if (hypot(change.position.x - downPos.x, change.position.y - downPos.y) > state.thresholds.keepsakeTapSlopPx) {
+            tapped = false
+        }
+        if (change.changedToUpIgnoreConsumed() || !change.pressed) {
+            if (tapped) {
+                state.incenseKeepsakeGlowTimer = 0.85f
+                state.spawnRipple(keepsakePos, 46f * state.thresholds.density, state.appearance.auraColor.haloGlow, 0.36f)
+                state.triggerHaptic(HapticCue.PURR_TICK)
+                if (state.autoBehavior == AutonomousBehavior.NONE) {
+                    state.autoBehavior = AutonomousBehavior.CURIOUS_PEEK
+                    state.autoPeekDir = -1f
+                    state.autoBehaviorTimer = 0.9f
+                }
+                state.callbacks.onSwapIncenseKeepsake()
             }
             break
         }

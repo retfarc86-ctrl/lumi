@@ -61,6 +61,8 @@ import com.example.data.CompanionRepository
 import com.example.data.CompanionStore
 import com.example.data.DebugGuestCompanionRepository
 import com.example.data.EpisodicEventKind
+import com.example.data.IncensePhase
+import com.example.data.IncenseTransitionEvent
 import com.example.data.PlayToy
 import com.example.data.QuirkKind
 import com.example.data.SanctuaryMode
@@ -145,6 +147,8 @@ fun SanctuaryScreen(
     val notificationPeekEnabled by viewModel.notificationPeekEnabled.collectAsStateWithLifecycle()
     val allowedPeekPackages by viewModel.allowedPeekPackages.collectAsStateWithLifecycle()
     val lampActive by viewModel.lampActive.collectAsStateWithLifecycle()
+    val incenseState by viewModel.incenseState.collectAsStateWithLifecycle()
+    val incenseEffectEvent by viewModel.incenseEffectEvent.collectAsStateWithLifecycle()
     val activeSheet by viewModel.activeSheet.collectAsStateWithLifecycle()
     val startupAbsenceMinutes by viewModel.startupAbsenceMinutes.collectAsStateWithLifecycle()
     val activeVoiceEmotion by viewModel.activeVoiceEmotion.collectAsStateWithLifecycle()
@@ -159,7 +163,7 @@ fun SanctuaryScreen(
     var lampSoftDimmed by remember { mutableStateOf(false) }
     var voiceMissedEventId by remember { mutableLongStateOf(0L) }
     val resetLampIdleIfActive = {
-        if (lampActive) {
+        if (incenseState.isBurning) {
             lampIdleResetNonce++
         }
     }
@@ -315,6 +319,7 @@ fun SanctuaryScreen(
         resolvedWeather,
         activeLiveWeather?.condition,
         lampActive,
+        incenseState.isLampAtmosphereActive,
         voiceListenState.isListening,
         deviceState.isMusicActive,
         deviceState.isMannerMode,
@@ -322,19 +327,54 @@ fun SanctuaryScreen(
         deviceState.audioConnectedEventId,
         ringerCheckNonce
     ) {
+        val lampAtmosphere = incenseState.isLampAtmosphereActive || lampActive
         sensoryEngine.soundEnabled = soundEnabled
         sensoryEngine.soundVolume = soundVolume
         sensoryEngine.ambientSoundEnabled = ambientSoundEnabled
         sensoryEngine.hapticsEnabled = hapticsEnabled
-        sensoryEngine.quietEnvironment = (resolvedPhase == TimeOfDayPhase.NIGHT || lampActive)
+        sensoryEngine.quietEnvironment = (resolvedPhase == TimeOfDayPhase.NIGHT || lampAtmosphere)
         sensoryEngine.updateAmbientEnvironment(
             weatherAmbience = resolvedWeather,
             liveWeatherCondition = activeLiveWeather?.condition,
             timePhase = resolvedPhase,
-            lampActive = lampActive,
+            lampActive = lampAtmosphere,
             isVoiceListening = voiceListenState.isListening,
             isExternalMusicActive = deviceState.isMusicActive
         )
+    }
+
+    LaunchedEffect(incenseEffectEvent?.id) {
+        val ev = incenseEffectEvent ?: return@LaunchedEffect
+        when (ev.event) {
+            IncenseTransitionEvent.PLANTED -> {
+                sensoryEngine.playHaptic(HapticCue.PURR_TICK)
+                sensoryEngine.playSound(SoundCue.INCENSE_PLANT)
+            }
+            IncenseTransitionEvent.IGNITED -> {
+                sensoryEngine.playHaptic(HapticCue.HEARTBEAT)
+                sensoryEngine.playSound(SoundCue.LAMP_IGNITE)
+            }
+            IncenseTransitionEvent.EXTINGUISHED -> {
+                sensoryEngine.playHaptic(HapticCue.PURR_TICK)
+                sensoryEngine.playSound(SoundCue.LAMP_EXTINGUISH)
+            }
+            IncenseTransitionEvent.COMPLETED -> {
+                sensoryEngine.playHaptic(HapticCue.SLEEPY_BREATH)
+                sensoryEngine.playSound(SoundCue.INCENSE_COMPLETE)
+            }
+            IncenseTransitionEvent.SWAPPED_KEEPSAKE -> {
+                val swapped = ev.keepsake
+                if (swapped != null) {
+                    sensoryEngine.playKeepsakeTone(
+                        kind = swapped.resolvedKind(),
+                        pitchIndex = swapped.tonePitchIndex.toInt(),
+                        seed = swapped.seed,
+                        normX = 0.45f
+                    )
+                }
+            }
+            else -> Unit
+        }
     }
 
     val successProfile = (companionState as? UiState.Success)?.data
@@ -361,23 +401,25 @@ fun SanctuaryScreen(
         )
     }
 
-    // Keep screen softly awake while the quiet lamp is lit, with idle dim & auto-off protection
-    LaunchedEffect(lampActive, lampIdleResetNonce) {
-        if (!lampActive) {
+    // Keep screen softly awake while the incense burns, applying SOFT_DIM only (suppress AUTO_OFF during BURNING)
+    LaunchedEffect(incenseState.phase, lampIdleResetNonce) {
+        if (incenseState.phase != IncensePhase.BURNING) {
             lampSoftDimmed = false
             return@LaunchedEffect
         }
         lampSoftDimmed = false
         delay(LampSafetyPolicy.SOFT_DIM_IDLE_MS)
-        lampSoftDimmed = true
-        delay(LampSafetyPolicy.AUTO_OFF_IDLE_MS - LampSafetyPolicy.SOFT_DIM_IDLE_MS)
-        lampSoftDimmed = false
-        viewModel.setLampActive(false)
+        val stage = LampSafetyPolicy.resolveStage(
+            idleElapsedMillis = LampSafetyPolicy.SOFT_DIM_IDLE_MS,
+            suppressAutoOff = true
+        )
+        lampSoftDimmed = (stage == LampIdleStage.SOFT_DIM)
     }
 
-    DisposableEffect(context, lampActive) {
+    val keepScreenAwake = incenseState.isSessionActive
+    DisposableEffect(context, keepScreenAwake) {
         val window = context.findActivityOrNull()?.window
-        if (lampActive) {
+        if (keepScreenAwake) {
             window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -399,9 +441,9 @@ fun SanctuaryScreen(
         }
     }
 
-    LaunchedEffect(context, lampActive, lampSoftDimmed) {
+    LaunchedEffect(context, keepScreenAwake, lampSoftDimmed) {
         val window = context.findActivityOrNull()?.window ?: return@LaunchedEffect
-        val targetBrightness = if (lampActive && lampSoftDimmed) {
+        val targetBrightness = if (keepScreenAwake && lampSoftDimmed) {
             LampSafetyPolicy.DIM_SCREEN_BRIGHTNESS
         } else {
             WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
@@ -421,12 +463,17 @@ fun SanctuaryScreen(
         }
     }
 
-    BackHandler(enabled = activeSheet == TerrariumSheet.NONE && lampActive) {
-        viewModel.setLampActive(false)
+    BackHandler(enabled = activeSheet == TerrariumSheet.NONE && dockExpanded) {
+        dockExpanded = false
     }
 
-    BackHandler(enabled = activeSheet == TerrariumSheet.NONE && !lampActive && dockExpanded) {
-        dockExpanded = false
+    // Back only cancels PREPARING / AWAITING_IGNITION; BURNING passes through to normal app backgrounding.
+    BackHandler(
+        enabled = activeSheet == TerrariumSheet.NONE &&
+            !dockExpanded &&
+            (incenseState.phase == IncensePhase.PREPARING || incenseState.phase == IncensePhase.AWAITING_IGNITION)
+    ) {
+        viewModel.cancelIncenseIfPreBurn()
     }
 
     val openLiveWallpaperSetup: () -> Unit = {
@@ -544,7 +591,8 @@ fun SanctuaryScreen(
                             liveWeather = activeLiveWeather,
                             lunarPhase = lunarPhase,
                             deviceState = deviceState,
-                            lampActive = lampActive,
+                            lampActive = incenseState.isLampAtmosphereActive,
+                            incenseState = incenseState,
                             startupAbsenceMinutes = startupAbsenceMinutes,
                             fullness = profile.effectiveFullness(now)
                         ),
@@ -561,6 +609,7 @@ fun SanctuaryScreen(
                             activeVoiceEmotion = activeVoiceEmotion,
                             evolutionCelebrationStage = evolutionCelebrationStage,
                             groundKeepsake = groundKeepsake,
+                            incenseEffectEvent = incenseEffectEvent,
                             livingHabits = livingHabits,
                             favoriteNook = favoriteNook,
                             innerLifeState = innerLifeState
@@ -577,6 +626,9 @@ fun SanctuaryScreen(
                             },
                             onCancelVoiceListen = { voiceController.cancelListening() },
                             onCollectKeepsake = { drop -> viewModel.collectGroundKeepsake(drop) },
+                            onIgniteIncense = { viewModel.igniteIncense() },
+                            onExtinguishIncense = { viewModel.extinguishIncense() },
+                            onSwapIncenseKeepsake = { viewModel.swapIncenseKeepsake() },
                             onRecordTactileNook = { nx, ny, kind -> viewModel.recordTactileNook(nx, ny, kind) },
                             onNotifyUserTouchPulse = { viewModel.onUserInteractionPulse() },
                             onNotifyGlassKnock = {
@@ -613,12 +665,11 @@ fun SanctuaryScreen(
                                 resetLampIdleIfActive()
                                 dockExpanded = expanded
                             },
-                            lampActive = lampActive,
+                            lampActive = incenseState.isSessionActive,
                             isListeningVoice = voiceListenState.isListening,
                             onToggleLamp = {
                                 sensoryEngine.playHaptic(HapticCue.PURR_TICK)
-                                sensoryEngine.playSound(if (lampActive) SoundCue.LAMP_EXTINGUISH else SoundCue.LAMP_IGNITE)
-                                viewModel.toggleLamp()
+                                viewModel.onToolLampTapped()
                             },
                             onToggleVoiceListen = {
                                 resetLampIdleIfActive()
@@ -783,8 +834,11 @@ internal object LampSafetyPolicy {
     const val AUTO_OFF_IDLE_MS = 45L * 60_000L
     const val DIM_SCREEN_BRIGHTNESS = 0.08f
 
-    fun resolveStage(idleElapsedMillis: Long): LampIdleStage = when {
-        idleElapsedMillis >= AUTO_OFF_IDLE_MS -> LampIdleStage.AUTO_OFF
+    fun resolveStage(
+        idleElapsedMillis: Long,
+        suppressAutoOff: Boolean = false
+    ): LampIdleStage = when {
+        !suppressAutoOff && idleElapsedMillis >= AUTO_OFF_IDLE_MS -> LampIdleStage.AUTO_OFF
         idleElapsedMillis >= SOFT_DIM_IDLE_MS -> LampIdleStage.SOFT_DIM
         else -> LampIdleStage.ACTIVE
     }

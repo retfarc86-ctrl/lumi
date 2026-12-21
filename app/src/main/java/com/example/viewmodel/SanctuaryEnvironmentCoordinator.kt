@@ -1,11 +1,18 @@
 package com.example.viewmodel
 
+import android.os.SystemClock
 import android.util.Log
 import com.example.data.CompanionMood
 import com.example.data.CompanionProfile
 import com.example.data.CompanionStore
 import com.example.data.EpisodicEventKind
 import com.example.data.GroundKeepsakeDrop
+import com.example.data.IncenseOfLightState
+import com.example.data.IncenseOfLightStateMachine
+import com.example.data.IncensePhase
+import com.example.data.IncenseTransitionEvent
+import com.example.data.InnerMoodState
+import com.example.data.KeepsakeEntry
 import com.example.data.KeepsakeKind
 import com.example.data.LightCharm
 import com.example.data.LocalPreferencesStore
@@ -14,6 +21,7 @@ import com.example.data.SanctuaryMode
 import com.example.data.TimeOfDayPhase
 import com.example.data.WeatherAmbience
 import com.example.data.WeatherAmbiencePreference
+import com.example.data.selectWeightedIncenseKeepsake
 import java.util.Calendar
 import kotlin.random.Random
 import kotlinx.coroutines.CoroutineScope
@@ -24,6 +32,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+
+data class IncenseEffectEvent(
+    val id: Long = System.nanoTime(),
+    val event: IncenseTransitionEvent,
+    val keepsake: KeepsakeEntry? = null,
+    val collectedMillis: Long = 0L
+)
 
 internal data class LampEpisodicDescriptor(
     val kind: EpisodicEventKind,
@@ -182,7 +197,10 @@ internal class SanctuaryEnvironmentCoordinator(
     private val currentWeatherAmbienceProvider: () -> WeatherAmbience = {
         weatherPreferenceProvider().resolve(Calendar.getInstance().get(Calendar.MONTH))
     },
-    private val currentWeatherLabelProvider: () -> String = { WeatherAmbience.CLEAR.name }
+    private val currentWeatherLabelProvider: () -> String = { WeatherAmbience.CLEAR.name },
+    private val keepsakesProvider: () -> List<KeepsakeEntry> = { emptyList() },
+    private val innerMoodProvider: () -> InnerMoodState = { InnerMoodState() },
+    private val elapsedRealtimeProvider: () -> Long = { SystemClock.elapsedRealtime() }
 ) {
     private var lastChargingState: Boolean? = null
     var latestIsCharging: Boolean = false
@@ -190,10 +208,23 @@ internal class SanctuaryEnvironmentCoordinator(
     var latestBatteryPercent: Int = 85
         private set
 
-    private var lampExposureJob: Job? = null
+    private var incenseLoopJob: Job? = null
+    private var isForegroundResumed: Boolean = true
+    private var burnSideEffectElapsedSec: Int = 0
+    private var burnEpisodicLogged: Boolean = false
+    private var burnCharmEvaluated: Boolean = false
+    private var lastOnLampActivated: (() -> Unit)? = null
+    private var lastOnLampQuirkTick: ((QuirkKind, Float) -> Unit)? = null
+    private var lastOnLampEpisodicMoment: ((EpisodicEventKind, String, Float, Float, Float, QuirkKind, Float) -> Unit)? = null
     private var hasEvaluatedSessionDrop = false
     private var hasEvaluatedSessionCharm = false
     private var inFlightKeepsakeDropMillis: Long? = null
+
+    private val _incenseState = MutableStateFlow(IncenseOfLightState())
+    val incenseState: StateFlow<IncenseOfLightState> = _incenseState.asStateFlow()
+
+    private val _incenseEffectEvent = MutableStateFlow<IncenseEffectEvent?>(null)
+    val incenseEffectEvent: StateFlow<IncenseEffectEvent?> = _incenseEffectEvent.asStateFlow()
 
     private val _lampActive = MutableStateFlow(false)
     val lampActive: StateFlow<Boolean> = _lampActive.asStateFlow()
@@ -224,13 +255,39 @@ internal class SanctuaryEnvironmentCoordinator(
         }
     }
 
+    fun onSessionBackgrounded() {
+        isForegroundResumed = false
+    }
+
+    fun onSessionResumed() {
+        isForegroundResumed = true
+        val cur = _incenseState.value
+        if (cur.phase == IncensePhase.BURNING || cur.phase == IncensePhase.AWAITING_IGNITION || cur.phase == IncensePhase.COMPLETED) {
+            val result = IncenseOfLightStateMachine.tick(
+                current = cur,
+                deltaMs = 0L,
+                nowElapsedRealtimeMs = elapsedRealtimeProvider(),
+                isForeground = true
+            )
+            applyIncenseResult(result.state, result.events)
+            if (result.state.isSessionActive && incenseLoopJob?.isActive != true) {
+                startIncenseLoop()
+            }
+        }
+    }
+
+    fun consumeIncenseEffectEvent(eventId: Long) {
+        if (_incenseEffectEvent.value?.id == eventId) {
+            _incenseEffectEvent.value = null
+        }
+    }
+
     fun toggleLamp(
         onLampActivated: () -> Unit,
         onLampQuirkTick: (QuirkKind, Float) -> Unit,
         onLampEpisodicMoment: (EpisodicEventKind, String, Float, Float, Float, QuirkKind, Float) -> Unit
     ) {
-        setLampActive(
-            active = !_lampActive.value,
+        onToolLampTapped(
             onLampActivated = onLampActivated,
             onLampQuirkTick = onLampQuirkTick,
             onLampEpisodicMoment = onLampEpisodicMoment
@@ -243,41 +300,213 @@ internal class SanctuaryEnvironmentCoordinator(
         onLampQuirkTick: (QuirkKind, Float) -> Unit,
         onLampEpisodicMoment: (EpisodicEventKind, String, Float, Float, Float, QuirkKind, Float) -> Unit
     ) {
-        _lampActive.value = active
-        lampExposureJob?.cancel()
-        lampExposureJob = null
-        if (!active) return
+        lastOnLampActivated = onLampActivated
+        lastOnLampQuirkTick = onLampQuirkTick
+        lastOnLampEpisodicMoment = onLampEpisodicMoment
+        if (active) {
+            if (_incenseState.value.phase == IncensePhase.OFF) {
+                onToolLampTapped(onLampActivated, onLampQuirkTick, onLampEpisodicMoment)
+            }
+        } else {
+            val cur = _incenseState.value
+            if (cur.isSessionActive) {
+                val res = IncenseOfLightStateMachine.extinguishOrCancel(cur)
+                applyIncenseResult(res.state, res.events)
+                stopIncenseLoop()
+            }
+        }
+    }
 
-        onLampActivated()
-        lampExposureJob = scope.launch {
-            var elapsedSec = 0
-            while (_lampActive.value) {
-                delay(15_000L)
-                elapsedSec += 15
-                if (elapsedSec % 30 == 0) {
-                    localPrefs.recordLampMinutes(0.5f)
-                    onLampQuirkTick(QuirkKind.LANTERN_KEEPER, 0.055f)
+    fun onToolLampTapped(
+        onLampActivated: () -> Unit,
+        onLampQuirkTick: (QuirkKind, Float) -> Unit,
+        onLampEpisodicMoment: (EpisodicEventKind, String, Float, Float, Float, QuirkKind, Float) -> Unit
+    ) {
+        lastOnLampActivated = onLampActivated
+        lastOnLampQuirkTick = onLampQuirkTick
+        lastOnLampEpisodicMoment = onLampEpisodicMoment
+        val cur = _incenseState.value
+        if (cur.phase == IncensePhase.OFF) {
+            val chosen = selectKeepsakeForIncense(previousId = cur.lastKeepsakeId, excludeId = null)
+            val collectedMillis = resolveKeepsakeCollectedMillis(chosen)
+            val res = IncenseOfLightStateMachine.startPreparing(cur, chosen, collectedMillis)
+            applyIncenseResult(res.state, res.events)
+            onLampActivated()
+            startIncenseLoop()
+        } else {
+            val res = IncenseOfLightStateMachine.extinguishOrCancel(cur)
+            applyIncenseResult(res.state, res.events)
+            stopIncenseLoop()
+        }
+    }
+
+    fun cancelIncenseIfPreBurn() {
+        val cur = _incenseState.value
+        if (cur.phase == IncensePhase.PREPARING || cur.phase == IncensePhase.AWAITING_IGNITION) {
+            val res = IncenseOfLightStateMachine.extinguishOrCancel(cur)
+            applyIncenseResult(res.state, res.events)
+            stopIncenseLoop()
+        }
+    }
+
+    fun igniteIncense() {
+        val cur = _incenseState.value
+        if (cur.phase != IncensePhase.AWAITING_IGNITION) return
+        burnSideEffectElapsedSec = 0
+        burnEpisodicLogged = false
+        burnCharmEvaluated = false
+        val res = IncenseOfLightStateMachine.ignite(cur, elapsedRealtimeProvider())
+        applyIncenseResult(res.state, res.events)
+        lastOnLampActivated?.invoke()
+        startIncenseLoop()
+    }
+
+    fun extinguishIncense() {
+        val cur = _incenseState.value
+        if (cur.phase != IncensePhase.BURNING) return
+        val res = IncenseOfLightStateMachine.extinguishOrCancel(cur)
+        applyIncenseResult(res.state, res.events)
+        stopIncenseLoop()
+    }
+
+    fun swapIncenseKeepsake() {
+        val cur = _incenseState.value
+        if (cur.phase != IncensePhase.AWAITING_IGNITION && cur.phase != IncensePhase.BURNING) return
+        val excludeId = cur.keepsake?.id?.takeIf { it.isNotBlank() }
+        val replacement = selectKeepsakeForIncense(
+            previousId = excludeId ?: cur.lastKeepsakeId,
+            excludeId = excludeId
+        )
+        if (replacement != null) {
+            val collectedMillis = resolveKeepsakeCollectedMillis(replacement)
+            val res = IncenseOfLightStateMachine.swapKeepsake(
+                current = cur,
+                replacement = replacement,
+                collectedMillis = collectedMillis,
+                nonce = System.nanoTime()
+            )
+            applyIncenseResult(res.state, res.events)
+        }
+    }
+
+    private fun selectKeepsakeForIncense(
+        previousId: String?,
+        excludeId: String?
+    ): KeepsakeEntry? {
+        val keepsakes = keepsakesProvider()
+        if (keepsakes.isEmpty()) return null
+        val profile = currentProfileProvider()
+        val nowMs = System.currentTimeMillis()
+        val mood = profile?.deriveMood(SanctuaryMode.HOME, nowMs) ?: CompanionMood.CALM
+        return selectWeightedIncenseKeepsake(
+            keepsakes = keepsakes,
+            phase = currentTimePhaseProvider(),
+            weather = currentWeatherAmbienceProvider(),
+            mood = mood,
+            innerMood = innerMoodProvider(),
+            isCharging = latestIsCharging,
+            previousId = previousId,
+            excludeId = excludeId
+        )
+    }
+
+    private fun resolveKeepsakeCollectedMillis(entry: KeepsakeEntry?): Long {
+        if (entry == null) return 0L
+        val fallback = _localKeepsakeTimestamps.value[entry.id] ?: System.currentTimeMillis()
+        return entry.resolvedCollectedMillis(fallback)
+    }
+
+    private fun applyIncenseResult(
+        nextState: IncenseOfLightState,
+        events: List<IncenseTransitionEvent>
+    ) {
+        _incenseState.value = nextState
+        _lampActive.value = nextState.isLampAtmosphereActive
+        for (ev in events) {
+            if (ev == IncenseTransitionEvent.NONE ||
+                ev == IncenseTransitionEvent.STARTED_PREPARING ||
+                ev == IncenseTransitionEvent.READY_FOR_IGNITION ||
+                ev == IncenseTransitionEvent.FINISHED_TO_OFF
+            ) {
+                continue
+            }
+            _incenseEffectEvent.value = IncenseEffectEvent(
+                event = ev,
+                keepsake = nextState.keepsake,
+                collectedMillis = nextState.keepsakeCollectedMillis
+            )
+            if (ev == IncenseTransitionEvent.COMPLETED) {
+                // Reward drop for finishing the full 25 minutes
+                evaluateKeepsakeDropIfEligible(isLampMoment = true)
+            }
+        }
+    }
+
+    private fun stopIncenseLoop() {
+        incenseLoopJob?.cancel()
+        incenseLoopJob = null
+    }
+
+    private fun startIncenseLoop() {
+        incenseLoopJob?.cancel()
+        incenseLoopJob = scope.launch {
+            var lastTickElapsedMs = elapsedRealtimeProvider()
+            var sideEffectAccumMs = 0L
+            while (_incenseState.value.isSessionActive) {
+                val curPhase = _incenseState.value.phase
+                val stepDelayMs = when (curPhase) {
+                    IncensePhase.PREPARING -> 50L
+                    IncensePhase.AWAITING_IGNITION -> 250L
+                    IncensePhase.BURNING -> 1_000L
+                    IncensePhase.COMPLETED -> 100L
+                    IncensePhase.OFF -> break
                 }
-                if (elapsedSec == 45) {
-                    evaluateKeepsakeDropIfEligible(isLampMoment = true)
-                    val episodic = resolveLampEpisodicEvent(
-                        timePhase = currentTimePhaseProvider(),
-                        weatherAmbience = currentWeatherAmbienceProvider(),
-                        weatherLabel = currentWeatherLabelProvider()
-                    )
-                    onLampEpisodicMoment(
-                        episodic.kind,
-                        episodic.summary,
-                        episodic.weight,
-                        0.09f,
-                        -0.05f,
-                        QuirkKind.LANTERN_KEEPER,
-                        0.07f
-                    )
-                }
-                if (elapsedSec == 90) {
-                    currentProfileProvider()?.let { profile ->
-                        evaluateAutonomousCharmMood(profile, isLampMoment = true)
+                delay(stepDelayMs)
+                val nowMs = elapsedRealtimeProvider()
+                val deltaMs = (nowMs - lastTickElapsedMs).coerceAtLeast(0L)
+                lastTickElapsedMs = nowMs
+
+                val before = _incenseState.value
+                val res = IncenseOfLightStateMachine.tick(
+                    current = before,
+                    deltaMs = deltaMs,
+                    nowElapsedRealtimeMs = nowMs,
+                    isForeground = isForegroundResumed
+                )
+                applyIncenseResult(res.state, res.events)
+
+                if (before.phase == IncensePhase.BURNING && res.state.phase == IncensePhase.BURNING && isForegroundResumed) {
+                    sideEffectAccumMs += deltaMs
+                    while (sideEffectAccumMs >= 15_000L) {
+                        sideEffectAccumMs -= 15_000L
+                        burnSideEffectElapsedSec += 15
+                        if (burnSideEffectElapsedSec % 30 == 0) {
+                            localPrefs.recordLampMinutes(0.5f)
+                            lastOnLampQuirkTick?.invoke(QuirkKind.LANTERN_KEEPER, 0.055f)
+                        }
+                        if (!burnEpisodicLogged && burnSideEffectElapsedSec >= 45) {
+                            burnEpisodicLogged = true
+                            val episodic = resolveLampEpisodicEvent(
+                                timePhase = currentTimePhaseProvider(),
+                                weatherAmbience = currentWeatherAmbienceProvider(),
+                                weatherLabel = currentWeatherLabelProvider()
+                            )
+                            lastOnLampEpisodicMoment?.invoke(
+                                episodic.kind,
+                                episodic.summary,
+                                episodic.weight,
+                                0.09f,
+                                -0.05f,
+                                QuirkKind.LANTERN_KEEPER,
+                                0.07f
+                            )
+                        }
+                        if (!burnCharmEvaluated && burnSideEffectElapsedSec >= 90) {
+                            burnCharmEvaluated = true
+                            currentProfileProvider()?.let { profile ->
+                                evaluateAutonomousCharmMood(profile, isLampMoment = true)
+                            }
+                        }
                     }
                 }
             }

@@ -5,6 +5,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import com.example.data.CompanionMood
 import com.example.data.HabitatActivity
+import com.example.data.IncenseOfLightStateMachine
+import com.example.data.IncensePhase
 import com.example.data.MemoryEchoCue
 import com.example.data.MindIntent
 import com.example.data.PlayToy
@@ -89,6 +91,20 @@ private fun LumiTerrariumState.initializeStartPositionIfNeeded(
 }
 
 private fun LumiTerrariumState.stepHoldAndHug(dt: Float, radius: Float) {
+    if (incenseIgnitionCharge.active && !incenseIgnitionCharge.latched) {
+        if (environment.incenseState.phase != IncensePhase.AWAITING_IGNITION) {
+            incenseIgnitionCharge.reset()
+        } else {
+            incenseIgnitionCharge.elapsedSec += dt
+            if (incenseIgnitionCharge.elapsedSec >= IncenseOfLightStateMachine.IGNITION_HOLD_DURATION_SEC) {
+                incenseIgnitionCharge.latched = true
+                incenseIgnitionCharge.active = false
+                incenseIgnitionCharge.elapsedSec = 0f
+                callbacks.onIgniteIncense()
+            }
+        }
+    }
+
     if (holdCharge.active && !holdCharge.latched) {
         holdCharge.elapsedSec += dt
         if (holdCharge.elapsedSec >= HOLD_CHARGE_DURATION_SEC) {
@@ -147,6 +163,13 @@ private fun LumiTerrariumState.stepAtmosphereAndGlass(dt: Float, radius: Float, 
     smoothedDarkness += (targetDark - smoothedDarkness) * (0.95f * dt).coerceAtMost(1f)
     if (abs(targetDark - smoothedDarkness) < 0.002f) smoothedDarkness = targetDark
 
+    if (incenseIgniteFloorRippleTimer > 0f) {
+        incenseIgniteFloorRippleTimer = (incenseIgniteFloorRippleTimer - dt).coerceAtLeast(0f)
+    }
+    if (incenseKeepsakeGlowTimer > 0f) {
+        incenseKeepsakeGlowTimer = (incenseKeepsakeGlowTimer - dt).coerceAtLeast(0f)
+    }
+
     val warmTouchActive = activeFinger != null && (isDraggingLightTrail || (dragStartedOnBody && !carryingBody))
     if (warmTouchActive) {
         lastWarmFingerPos = activeFinger
@@ -156,24 +179,31 @@ private fun LumiTerrariumState.stepAtmosphereAndGlass(dt: Float, radius: Float, 
         if (fingerWarmthAlpha <= 0.005f) lastWarmFingerPos = null
     }
 
-    if (env.lampActive) {
+    val incense = env.incenseState
+    val incenseBurning = incense.isBurning
+    if (incenseBurning) {
         if (!wasLampActive) lampWashTimer = 1.4f
         lampWashTimer -= dt
         if (lampWashTimer <= 0f) {
+            val kPalette = incense.keepsake?.let {
+                resolveKeepsakeColorPalette(it.resolvedKind(), it.seed, incense.keepsakeCollectedMillis)
+            }
             watercolorWash.emitLampWatercolorWash(
                 timePhase = env.timePhase,
                 auraColor = appearance.auraColor,
-                tintedHalo = appearance.livingTint?.haloGlow
+                tintedHalo = appearance.livingTint?.haloGlow,
+                incensePrimary = kPalette?.mid ?: appearance.auraColor.haloGlow,
+                incenseSecondary = kPalette?.rim ?: appearance.auraColor.bodyEdge
             )
             lampWashTimer = 14f + Random.nextFloat() * 4.5f
         }
     } else if (wasLampActive) {
         lampWashTimer = 1.6f
     }
-    wasLampActive = env.lampActive
+    wasLampActive = incenseBurning
 
     shootingStar.update(dt, env.isNapping || env.timePhase == TimeOfDayPhase.NIGHT)
-    watercolorWash.update(dt, isRhythmActive = env.isDeskMode || env.lampActive)
+    watercolorWash.update(dt, isRhythmActive = env.isDeskMode || incense.isLampAtmosphereActive)
     weatherState.update(
         dt = dt,
         weather = env.weatherAmbience,
@@ -231,6 +261,11 @@ private fun LumiTerrariumState.stepHabitatAndInnerLife(
         )
     }
 
+    val ignitionChargeProgress = if (incenseIgnitionCharge.active) {
+        (incenseIgnitionCharge.elapsedSec / IncenseOfLightStateMachine.IGNITION_HOLD_DURATION_SEC)
+            .coerceIn(0f, 1f)
+    } else 0f
+
     val habitatPose = habitat.update(
         dt = dt,
         timeSec = timeSec,
@@ -242,15 +277,18 @@ private fun LumiTerrariumState.stepHabitatAndInnerLife(
         timePhase = env.timePhase,
         isCharging = env.deviceState.isCharging,
         batteryPercent = env.deviceState.batteryPercent,
-        lampActive = env.lampActive,
+        lampActive = env.incenseState.isSessionActive,
         calmTrait = app.calmTrait,
         curiosityTrait = app.curiosityTrait,
-        userTouching = activeFinger != null || holdCharge.active,
+        userTouching = activeFinger != null || holdCharge.active || incenseIgnitionCharge.active,
         fingerPos = activeFinger,
         isDraggingLightTrail = isDraggingLightTrail,
         livingHabits = ses.livingHabits,
         groundKeepsakePos = currentGroundDropPos,
-        favoriteNook = ses.favoriteNook
+        favoriteNook = ses.favoriteNook,
+        incenseState = env.incenseState,
+        incenseIgnitionChargeProgress = ignitionChargeProgress,
+        density = thresholds.density
     )
 
     val isRainOrMistNow = env.weatherAmbience == WeatherAmbience.GENTLE_RAIN ||
@@ -268,13 +306,13 @@ private fun LumiTerrariumState.stepHabitatAndInnerLife(
         creaturePos = Offset(posX, posY),
         timePhase = env.timePhase,
         isCharging = env.deviceState.isCharging,
-        lampActive = env.lampActive,
+        lampActive = env.incenseState.isSessionActive,
         isMusicActive = env.deviceState.isMusicActive,
         isRainOrMistActive = isRainOrMistNow,
         startupAbsenceMinutes = env.startupAbsenceMinutes,
         currentActivity = habitat.activity,
         hasPlacedTreat = habitat.placedTreat != null,
-        userTouching = activeFinger != null || holdCharge.active,
+        userTouching = activeFinger != null || holdCharge.active || incenseIgnitionCharge.active,
         isPettingOrHugging = (petHappyTimer > 0f || hugBlissTimer > 0f || petStrokeAccum > 30f),
         favoriteNook = ses.favoriteNook,
         innerLife = ses.innerLifeState
@@ -409,21 +447,26 @@ private fun LumiTerrariumState.applyHabitatAndInnerSideEffects(
     }
 
     if (habitatPose.emitLampWatercolor) {
-        val (primaryInk, secondaryInk) = resolveTimeInkPigments(
+        val incense = env.incenseState
+        val kPalette = incense.keepsake?.let {
+            resolveKeepsakeColorPalette(it.resolvedKind(), it.seed, incense.keepsakeCollectedMillis)
+        }
+        val (basePrimary, baseSecondary) = resolveTimeInkPigments(
             timePhase = env.timePhase,
             isNapping = false,
-            isFocusRunning = false,
-            focusProgress = 0f,
+            isFocusRunning = incense.isBurning,
+            focusProgress = incense.burningProgress,
             auraColor = aura
         )
-        val lampAnchor = habitat.lampAnchorPosition(wF, hF)
+        val tipPos = habitat.incenseTipPosition(wF, hF, floorY, thresholds.density, incense.burningProgress)
         watercolorWash.emitInkDissolve(
-            normX = (lampAnchor.x / wF + (Random.nextFloat() - 0.5f) * 0.25f).coerceIn(0.14f, 0.86f),
-            normY = (lampAnchor.y / hF - 0.16f + (Random.nextFloat() - 0.5f) * 0.18f).coerceIn(0.16f, 0.68f),
+            normX = (tipPos.x / wF + (Random.nextFloat() - 0.5f) * 0.25f).coerceIn(0.14f, 0.86f),
+            normY = (tipPos.y / hF - 0.16f + (Random.nextFloat() - 0.5f) * 0.18f).coerceIn(0.16f, 0.68f),
             isMajor = true,
             isUserTap = false,
-            primaryColor = primaryInk,
-            secondaryColor = secondaryInk
+            primaryColor = kPalette?.mid ?: basePrimary,
+            secondaryColor = kPalette?.rim ?: baseSecondary,
+            lampGentle = true
         )
     }
 }

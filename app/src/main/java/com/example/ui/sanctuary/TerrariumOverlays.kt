@@ -1,5 +1,6 @@
 package com.example.ui.sanctuary
 
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -13,6 +14,8 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -37,6 +40,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -46,6 +50,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -59,6 +64,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -68,7 +74,11 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -87,6 +97,7 @@ import com.example.ui.theme.LocalSanctuaryAtmosphere
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.hypot
 
 /**
  * Ultra-minimal bottom-right corner luminous dot trigger and floating line-art tool strip.
@@ -341,6 +352,13 @@ private fun LineArtToolButton(
  * - Each fragment renders procedurally with seed-unique craft & month-locked seasonal form,
  *   paired only with a tiny low-contrast MM.dd date. Tapping blooms soft light and rings its bell tone.
  */
+private data class ShelfItemHitTarget(
+    val itemKey: String,
+    val entry: KeepsakeEntry,
+    val normX: Float,
+    val bounds: Rect
+)
+
 @Composable
 fun SilentKeepsakeShelfOverlay(
     keepsakes: List<KeepsakeEntry>,
@@ -391,11 +409,96 @@ fun SilentKeepsakeShelfOverlay(
             .padding(horizontal = 24.dp, vertical = 18.dp)
     ) {
         if (keepsakes.isNotEmpty()) {
+            val gridState = rememberLazyGridState()
+            val glissandoController = remember { KeepsakeShelfGlissandoController() }
+            val itemBoundsMap = remember { mutableMapOf<String, ShelfItemHitTarget>() }
+            var containerCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+            val latestShelfTimeSec by rememberUpdatedState(shelfTimeSec)
+            val latestOnTap by rememberUpdatedState(onTapKeepsake)
+            val latestOnTapSpatial by rememberUpdatedState(onTapKeepsakeSpatial)
+
+            val triggerHit: (ShelfItemHitTarget) -> Unit = { target ->
+                tapGlowStartSec[target.itemKey] = latestShelfTimeSec
+                val spatialCb = latestOnTapSpatial
+                if (spatialCb != null) {
+                    spatialCb(target.entry, target.normX)
+                } else {
+                    latestOnTap(target.entry)
+                }
+            }
+
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
                     .widthIn(max = 680.dp)
                     .align(Alignment.Center)
+                    .onGloballyPositioned { containerCoords = it }
+                    .pointerInput(keepsakes) {
+                        val touchSlop = viewConfiguration.touchSlop
+                        awaitEachGesture {
+                            val down = awaitFirstDown(
+                                requireUnconsumed = false,
+                                pass = PointerEventPass.Initial
+                            )
+                            val downPos = down.position
+                            var modeLocked = false
+                            var glissandoActive = false
+                            glissandoController.resetPointer()
+
+                            fun findHit(pos: Offset): ShelfItemHitTarget? {
+                                for (target in itemBoundsMap.values) {
+                                    if (target.bounds.contains(pos)) return target
+                                }
+                                return null
+                            }
+
+                            while (true) {
+                                val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                    ?: event.changes.firstOrNull()
+                                    ?: break
+                                if (change.changedToUpIgnoreConsumed() || !change.pressed) {
+                                    if (glissandoActive) {
+                                        change.consume()
+                                    }
+                                    glissandoController.resetPointer()
+                                    break
+                                }
+
+                                val pt = change.position
+                                if (!modeLocked) {
+                                    val dx = pt.x - downPos.x
+                                    val dy = pt.y - downPos.y
+                                    if (hypot(dx, dy) > touchSlop) {
+                                        modeLocked = true
+                                        val canScroll = gridState.canScrollForward || gridState.canScrollBackward
+                                        glissandoActive = shouldCaptureShelfGlissando(dx, dy, canScroll)
+                                        if (glissandoActive) {
+                                            val nowMs = SystemClock.uptimeMillis()
+                                            findHit(downPos)?.let { startHit ->
+                                                if (glissandoController.evaluateMove(startHit.itemKey, nowMs)) {
+                                                    triggerHit(startHit)
+                                                }
+                                            }
+                                            findHit(pt)?.let { currentHit ->
+                                                if (glissandoController.evaluateMove(currentHit.itemKey, nowMs)) {
+                                                    triggerHit(currentHit)
+                                                }
+                                            }
+                                            change.consume()
+                                        }
+                                    }
+                                } else if (glissandoActive) {
+                                    change.consume()
+                                    val hit = findHit(pt)
+                                    val nowMs = SystemClock.uptimeMillis()
+                                    if (glissandoController.evaluateMove(hit?.itemKey, nowMs) && hit != null) {
+                                        triggerHit(hit)
+                                    }
+                                }
+                            }
+                        }
+                    }
             ) {
                 val columns = when {
                     maxWidth >= 820.dp -> 5
@@ -403,6 +506,7 @@ fun SilentKeepsakeShelfOverlay(
                     else -> 3
                 }
                 LazyVerticalGrid(
+                    state = gridState,
                     columns = GridCells.Fixed(columns),
                     modifier = Modifier
                         .fillMaxSize()
@@ -424,6 +528,10 @@ fun SilentKeepsakeShelfOverlay(
                         val dateLabel = remember(resolvedMillis) {
                             dateFormatter.format(Date(resolvedMillis))
                         }
+                        val normX = ((index % columns) + 0.5f) / columns.toFloat()
+                        DisposableEffect(itemKey) {
+                            onDispose { itemBoundsMap.remove(itemKey) }
+                        }
                         val tapStart = tapGlowStartSec[itemKey]
                         val glowBoost = if (tapStart != null) {
                             val age = (shelfTimeSec - tapStart).coerceAtLeast(0f)
@@ -443,13 +551,23 @@ fun SilentKeepsakeShelfOverlay(
                                 .fillMaxWidth()
                                 .testTag("keepsake_item_$itemKey")
                                 .semantics { contentDescription = "$itemCd $dateLabel" }
+                                .onGloballyPositioned { coords ->
+                                    val parent = containerCoords
+                                    if (parent != null && parent.isAttached && coords.isAttached) {
+                                        itemBoundsMap[itemKey] = ShelfItemHitTarget(
+                                            itemKey = itemKey,
+                                            entry = entry,
+                                            normX = normX,
+                                            bounds = parent.localBoundingBoxOf(coords, clipBounds = false)
+                                        )
+                                    }
+                                }
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null, // light bloom IS the visual feedback
                                     role = Role.Button,
                                     onClick = {
                                         tapGlowStartSec[itemKey] = shelfTimeSec
-                                        val normX = ((index % columns) + 0.5f) / columns.toFloat()
                                         if (onTapKeepsakeSpatial != null) {
                                             onTapKeepsakeSpatial(entry, normX)
                                         } else {

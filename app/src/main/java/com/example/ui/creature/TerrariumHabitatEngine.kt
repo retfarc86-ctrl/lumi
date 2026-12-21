@@ -4,6 +4,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -11,6 +12,8 @@ import androidx.compose.ui.graphics.lerp
 import com.example.data.AuraColor
 import com.example.data.FavoriteNookProfile
 import com.example.data.HabitatActivity
+import com.example.data.IncenseOfLightState
+import com.example.data.IncensePhase
 import com.example.data.LivingHabitProfile
 import com.example.data.TimeOfDayPhase
 import com.example.data.TreatItem
@@ -140,8 +143,42 @@ class TerrariumHabitatState {
     private var chargingSparkTimer: Float = 0f
     private var prevLampActive: Boolean = false
 
+    fun incenseBasePosition(width: Float, height: Float, floorY: Float, density: Float): Offset =
+        Offset(
+            x = width * 0.42f,
+            y = (floorY + 6f * density).coerceAtMost(height - 56f * density)
+        )
+
+    fun incenseFullHeight(height: Float, density: Float): Float =
+        (height * 0.185f).coerceIn(108f * density, 152f * density)
+
+    fun incenseTipPosition(
+        width: Float,
+        height: Float,
+        floorY: Float,
+        density: Float,
+        progress: Float
+    ): Offset {
+        val base = incenseBasePosition(width, height, floorY, density)
+        val fullH = incenseFullHeight(height, density)
+        val remaining = (1f - progress.coerceIn(0f, 1f)).coerceAtLeast(0.05f)
+        return Offset(base.x, base.y - fullH * remaining)
+    }
+
+    /**
+     * Placed slightly right-front of the incense (between the incense and Lumi),
+     * kept far from the left-side floor drop zone (normX = 0.14..0.34).
+     */
+    fun incenseKeepsakePosition(width: Float, height: Float, floorY: Float, density: Float): Offset {
+        val base = incenseBasePosition(width, height, floorY, density)
+        return Offset(
+            x = (base.x + 34f * density).coerceAtMost(width * 0.60f),
+            y = (base.y + 8f * density).coerceAtMost(height - 46f * density)
+        )
+    }
+
     fun lampAnchorPosition(width: Float, height: Float): Offset =
-        Offset(width * 0.30f, height * 0.62f)
+        Offset(width * 0.42f, height * 0.62f)
 
     fun chargingSipPosition(width: Float, height: Float, radius: Float): Offset =
         Offset(width * 0.50f, (height - radius * 1.48f).coerceIn(height * 0.66f, height * 0.84f))
@@ -383,7 +420,10 @@ class TerrariumHabitatState {
         isDraggingLightTrail: Boolean,
         livingHabits: LivingHabitProfile = LivingHabitProfile(),
         groundKeepsakePos: Offset? = null,
-        favoriteNook: FavoriteNookProfile = FavoriteNookProfile()
+        favoriteNook: FavoriteNookProfile = FavoriteNookProfile(),
+        incenseState: IncenseOfLightState = IncenseOfLightState(),
+        incenseIgnitionChargeProgress: Float = 0f,
+        density: Float = 2f
     ): HabitatTargetPose {
         val isLowBattery = !isCharging && batteryPercent < 20
         var moteCaught: Offset? = null
@@ -401,22 +441,29 @@ class TerrariumHabitatState {
             if (dot.life <= 0f) ftIter.remove()
         }
 
-        // Lamp activation glow & periodic quiet watercolor wash timer (NO digits!)
-        val targetLampGlow = if (lampActive) 1f else 0f
-        lampActiveIntensity += (targetLampGlow - lampActiveIntensity) * (3.2f * dt).coerceAtMost(1f)
-        if (lampActive && !prevLampActive) {
-            lampWashTimer = 0.4f // emit gentle initial wash right after lighting the lamp
+        // Lamp / Incense activation glow & periodic quiet watercolor wash timer (NO digits!)
+        val incenseActive = incenseState.isSessionActive || lampActive
+        val targetLampGlow = when (incenseState.phase) {
+            IncensePhase.BURNING -> 1f
+            IncensePhase.COMPLETED -> incenseState.completedRemainingFraction.coerceIn(0f, 1f)
+            IncensePhase.AWAITING_IGNITION -> 0.40f + incenseIgnitionChargeProgress.coerceIn(0f, 1f) * 0.45f
+            IncensePhase.PREPARING -> incenseState.preparingProgress * 0.30f
+            IncensePhase.OFF -> if (lampActive) 1f else 0f
+        }
+        lampActiveIntensity += (targetLampGlow - lampActiveIntensity) * (3.6f * dt).coerceAtMost(1f)
+        if (incenseActive && !prevLampActive) {
+            lampWashTimer = 0.8f
             activity = HabitatActivity.LAMP_COMPANION
             freeMoteActive = false
-        } else if (!lampActive && prevLampActive) {
+        } else if (!incenseActive && prevLampActive) {
             if (activity == HabitatActivity.LAMP_COMPANION) {
                 activity = if (isCharging) HabitatActivity.CHARGING_SIP else HabitatActivity.WANDER_DRIFT
                 activityTimer = 7f
             }
         }
-        prevLampActive = lampActive
+        prevLampActive = incenseActive
 
-        if (lampActive) {
+        if (incenseState.isBurning || (incenseState.phase == IncensePhase.OFF && lampActive)) {
             lampWashTimer -= dt
             if (lampWashTimer <= 0f) {
                 lampWashTimer = 10.5f + Random.nextFloat() * 4.5f
@@ -546,7 +593,7 @@ class TerrariumHabitatState {
 
         // Determine high-priority state transitions
         when {
-            lampActive -> {
+            incenseActive -> {
                 activity = HabitatActivity.LAMP_COMPANION
                 freeMoteActive = false
             }
@@ -696,14 +743,120 @@ class TerrariumHabitatState {
             }
 
             HabitatActivity.LAMP_COMPANION -> {
-                val lamp = lampAnchorPosition(width, height)
-                targetX = (lamp.x + radius * 1.48f).safeCoerceIn(radius * 1.15f, width - radius * 1.25f)
-                targetY = (lamp.y + radius * 0.10f).safeCoerceIn(height * 0.44f, floorY)
-                gazeTarget = lamp
-                cozyCurl = true
-                sleepyEyes = true
-                extraTiltDeg = -5.5f
-                stiffness = 10.5f
+                val base = incenseBasePosition(width, height, floorY, density)
+                val fullH = incenseFullHeight(height, density)
+                val tip = incenseTipPosition(width, height, floorY, density, incenseState.burningProgress)
+                val besideX = (base.x + maxOf(radius * 1.44f, 90f * density))
+                    .safeCoerceIn(radius * 1.15f, width - radius * 1.15f)
+                val besideY = (floorY - radius * 0.24f).safeCoerceIn(height * 0.44f, floorY)
+
+                when (incenseState.phase) {
+                    IncensePhase.PREPARING -> {
+                        val p = incenseState.preparingProgress
+                        val shelfPos = Offset(
+                            x = (width * 0.78f).safeCoerceIn(radius * 1.15f, width - radius * 1.1f),
+                            y = (floorY - radius * 0.22f).safeCoerceIn(height * 0.46f, floorY)
+                        )
+                        val carryPos = Offset(
+                            x = (base.x + radius * 0.52f).safeCoerceIn(radius * 1.15f, width - radius * 1.15f),
+                            y = (base.y - radius * 0.52f).safeCoerceIn(height * 0.36f, floorY)
+                        )
+                        when {
+                            p < 0.35f -> {
+                                // Glide quietly toward the keepsake shelf edge
+                                val t = (p / 0.35f).coerceIn(0f, 1f)
+                                val eased = 1f - (1f - t) * (1f - t)
+                                targetX = besideX + (shelfPos.x - besideX) * eased
+                                targetY = besideY + (shelfPos.y - besideY) * eased
+                                gazeTarget = shelfPos
+                                extraTiltDeg = 7f * eased
+                                stiffness = 14f
+                            }
+                            p < 0.68f -> {
+                                // Carry incense stick & keepsake gently to center-left floor spot
+                                val t = ((p - 0.35f) / 0.33f).coerceIn(0f, 1f)
+                                val eased = 1f - (1f - t) * (1f - t)
+                                targetX = shelfPos.x + (carryPos.x - shelfPos.x) * eased
+                                targetY = shelfPos.y + (carryPos.y - shelfPos.y) * eased
+                                gazeTarget = base
+                                extraTiltDeg = -6f
+                                stiffness = 16f
+                            }
+                            p < 0.82f -> {
+                                // Little dip to plant the incense upright into the floor
+                                val t = ((p - 0.68f) / 0.14f).coerceIn(0f, 1f)
+                                val dip = sin(t * PI.toFloat())
+                                targetX = carryPos.x
+                                targetY = carryPos.y + dip * radius * 0.28f
+                                gazeTarget = base
+                                extraTiltDeg = -9f * dip
+                                stiffness = 20f
+                            }
+                            else -> {
+                                // Gently place keepsake at right-front, then step back beside it
+                                val t = ((p - 0.82f) / 0.18f).coerceIn(0f, 1f)
+                                val eased = 1f - (1f - t) * (1f - t)
+                                targetX = carryPos.x + (besideX - carryPos.x) * eased
+                                targetY = carryPos.y + (besideY - carryPos.y) * eased
+                                gazeTarget = Offset(base.x, base.y - fullH * 0.45f)
+                                extraTiltDeg = -4f
+                                stiffness = 14f
+                            }
+                        }
+                    }
+
+                    IncensePhase.AWAITING_IGNITION -> {
+                        val charge = incenseIgnitionChargeProgress.coerceIn(0f, 1f)
+                        val leanX = -charge * radius * 0.28f
+                        val leanY = (tip.y - besideY) * charge * 0.18f
+                        targetX = (besideX + leanX).safeCoerceIn(radius * 1.15f, width - radius * 1.15f)
+                        targetY = (besideY + leanY).safeCoerceIn(height * 0.42f, floorY)
+                        if (charge > 0.02f) {
+                            gazeTarget = tip
+                            extraTiltDeg = -8.5f - charge * 4f
+                        } else {
+                            // Alternate gentle glances between the unlit tip and the user
+                            val lookAtTip = sin(timeSec * 1.15f) > -0.15f
+                            gazeTarget = if (lookAtTip) tip else Offset(targetX, targetY)
+                            extraTiltDeg = if (lookAtTip) -7.5f else 2.5f
+                        }
+                        stiffness = if (charge > 0.02f) 15f else 11f
+                    }
+
+                    IncensePhase.BURNING -> {
+                        targetX = besideX
+                        targetY = besideY + sin(timeSec * 0.9f) * (radius * 0.025f)
+                        val smokeCycle = sin(timeSec * 0.42f)
+                        gazeTarget = if (smokeCycle > 0.35f) {
+                            Offset(tip.x + sin(timeSec * 0.8f) * 14f * density, (tip.y - 68f * density).coerceAtLeast(height * 0.14f))
+                        } else {
+                            tip
+                        }
+                        cozyCurl = true
+                        sleepyEyes = smokeCycle < 0.22f
+                        extraTiltDeg = if (smokeCycle > 0.35f) -3.5f else -6.0f
+                        stiffness = 10f
+                    }
+
+                    IncensePhase.COMPLETED -> {
+                        targetX = besideX
+                        targetY = besideY
+                        gazeTarget = Offset(base.x, base.y - fullH * 0.30f)
+                        extraTiltDeg = -3.0f
+                        stiffness = 10.5f
+                    }
+
+                    IncensePhase.OFF -> {
+                        val lamp = lampAnchorPosition(width, height)
+                        targetX = (lamp.x + radius * 1.48f).safeCoerceIn(radius * 1.15f, width - radius * 1.25f)
+                        targetY = (lamp.y + radius * 0.10f).safeCoerceIn(height * 0.44f, floorY)
+                        gazeTarget = lamp
+                        cozyCurl = true
+                        sleepyEyes = true
+                        extraTiltDeg = -5.5f
+                        stiffness = 10.5f
+                    }
+                }
             }
 
             HabitatActivity.SHADOW_PLAY -> {
@@ -1055,6 +1208,283 @@ fun DrawScope.drawQuietLampFlame(
             radius = emberR * 2.4f,
             center = Offset(flameCenter.x + driftX, emberY)
         )
+    }
+}
+
+/**
+ * Renders the 25-minute non-verbal "Incense of Light" stick (Sky: Garden of Serenity feel).
+ * Uses a reused [smokePath] to stay zero-allocation at 60fps.
+ * Displays zero digits, timers, or progress bars — only the quietly receding luminous core.
+ */
+fun DrawScope.drawIncenseOfLight(
+    habitat: TerrariumHabitatState,
+    incense: IncenseOfLightState,
+    auraColor: AuraColor,
+    timePhase: TimeOfDayPhase,
+    timeSec: Float,
+    floorY: Float,
+    creatureCenter: Offset,
+    creatureRadius: Float,
+    ignitionChargeProgress: Float,
+    igniteFloorRippleProgress: Float, // 0f = inactive, 0f..1f expanding
+    keepsakeGlowBoost: Float,
+    smokePath: Path
+) {
+    if (!incense.isSessionActive) return
+    val isDark = timePhase == TimeOfDayPhase.NIGHT
+    val base = habitat.incenseBasePosition(size.width, size.height, floorY, density)
+    val fullH = habitat.incenseFullHeight(size.height, density)
+    val topY = base.y - fullH
+    val tipPos = habitat.incenseTipPosition(size.width, size.height, floorY, density, incense.burningProgress)
+    val keepsakePos = habitat.incenseKeepsakePosition(size.width, size.height, floorY, density)
+
+    val keepsake = incense.keepsake
+    val palette = keepsake?.let {
+        resolveKeepsakeColorPalette(it.resolvedKind(), it.seed, incense.keepsakeCollectedMillis)
+    }
+    val smokeColor = palette?.halo ?: auraColor.haloGlow
+    val washAccent = palette?.mid ?: auraColor.bodyEdge
+    val warmEmber = Color(0xFFFFE5A8)
+
+    val globalAlpha = when (incense.phase) {
+        IncensePhase.COMPLETED -> incense.completedRemainingFraction.coerceIn(0f, 1f)
+        IncensePhase.PREPARING -> (incense.preparingProgress / 0.35f).coerceIn(0.35f, 1f)
+        else -> 1f
+    }
+
+    // Determine rendered stick anchor while Lumi carries it vs planted upright
+    val stickBase: Offset
+    val stickTop: Offset
+    if (incense.phase == IncensePhase.PREPARING && incense.preparingProgress < 0.68f) {
+        val holdX = creatureCenter.x - creatureRadius * 0.42f
+        val holdY = creatureCenter.y + creatureRadius * 0.38f
+        stickBase = Offset(holdX, holdY)
+        stickTop = Offset(holdX - 4f * density, holdY - fullH * 0.85f)
+    } else {
+        val plantBounce = if (incense.phase == IncensePhase.PREPARING && incense.preparingProgress in 0.68f..0.82f) {
+            val t = ((incense.preparingProgress - 0.68f) / 0.14f).coerceIn(0f, 1f)
+            sin(t * PI.toFloat()) * 4f * density
+        } else 0f
+        stickBase = Offset(base.x, base.y + plantBounce)
+        stickTop = Offset(base.x, topY + plantBounce)
+    }
+
+    // Subtle grounding base stone / floor halo once planted
+    if (incense.phase != IncensePhase.PREPARING || incense.preparingProgress >= 0.68f) {
+        val baseGlowW = 54f * density
+        val baseGlowH = 12f * density
+        drawOval(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    washAccent.copy(alpha = (if (incense.isBurning) 0.24f else 0.13f) * globalAlpha),
+                    Color.Transparent
+                ),
+                center = stickBase,
+                radius = baseGlowW * 0.56f
+            ),
+            topLeft = Offset(stickBase.x - baseGlowW * 0.5f, stickBase.y - baseGlowH * 0.5f),
+            size = Size(baseGlowW, baseGlowH)
+        )
+        drawLine(
+            color = Color.White.copy(alpha = 0.34f * globalAlpha),
+            start = Offset(stickBase.x - 10f * density, stickBase.y),
+            end = Offset(stickBase.x + 10f * density, stickBase.y),
+            strokeWidth = 1.6f * density,
+            cap = StrokeCap.Round
+        )
+    }
+
+    // One-time keepsake-colored ripple across the floor upon ignition
+    if (igniteFloorRippleProgress in 0.005f..0.999f) {
+        val rEased = 1f - (1f - igniteFloorRippleProgress) * (1f - igniteFloorRippleProgress)
+        val rAlpha = (1f - igniteFloorRippleProgress) * 0.42f
+        val rw = (38f + rEased * 220f) * density
+        val rh = (10f + rEased * 44f) * density
+        drawOval(
+            color = washAccent.copy(alpha = rAlpha),
+            topLeft = Offset(keepsakePos.x - rw * 0.5f, keepsakePos.y - rh * 0.5f),
+            size = Size(rw, rh),
+            style = Stroke(width = (2.2f - rEased * 1.3f).coerceAtLeast(0.8f) * density)
+        )
+    }
+
+    // Borrowed keepsake resting at right-front of the incense (never consumed)
+    val showKeepsake = keepsake != null &&
+        (incense.phase != IncensePhase.PREPARING || incense.preparingProgress >= 0.78f)
+    if (showKeepsake && keepsake != null) {
+        val kAppear = if (incense.phase == IncensePhase.PREPARING) {
+            ((incense.preparingProgress - 0.78f) / 0.14f).coerceIn(0f, 1f)
+        } else {
+            globalAlpha
+        }
+        val kRadius = (13.5f * density) * (0.65f + 0.35f * kAppear)
+        drawKeepsakeFragment(
+            kind = keepsake.resolvedKind(),
+            seed = keepsake.seed,
+            collectedMillis = incense.keepsakeCollectedMillis,
+            center = keepsakePos,
+            baseRadius = kRadius,
+            timeSec = timeSec,
+            glowBoost = keepsakeGlowBoost + if (incense.isBurning) 0.14f else 0f,
+            restingOnFloor = true
+        )
+    }
+
+    // Incense stick shaft: translucent burnt ash trace above tip, serene luminous core below tip
+    val currentTip = if (incense.phase == IncensePhase.BURNING || incense.phase == IncensePhase.COMPLETED) {
+        tipPos
+    } else {
+        stickTop
+    }
+    if (incense.isBurning || incense.phase == IncensePhase.COMPLETED) {
+        if (currentTip.y > stickTop.y + 2f * density) {
+            // Consumed upper section fades to delicate pale ash-light
+            drawLine(
+                color = Color.White.copy(alpha = 0.14f * globalAlpha),
+                start = stickTop,
+                end = currentTip,
+                strokeWidth = 1.6f * density,
+                cap = StrokeCap.Round
+            )
+        }
+    }
+
+    val coreWidth = 2.8f * density
+    drawLine(
+        brush = Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.90f * globalAlpha),
+                lerp(warmEmber, washAccent, 0.32f).copy(alpha = 0.74f * globalAlpha),
+                lerp(auraColor.bodyEdge, warmEmber, 0.40f).copy(alpha = 0.44f * globalAlpha)
+            ),
+            startY = currentTip.y,
+            endY = stickBase.y
+        ),
+        start = currentTip,
+        end = stickBase,
+        strokeWidth = coreWidth,
+        cap = StrokeCap.Round
+    )
+
+    // Tip glow & warm-hold ignition ring / burning ember + delicate single smoke strand
+    val breathe = 0.92f + 0.08f * sin(timeSec * 2.6f)
+    when (incense.phase) {
+        IncensePhase.OFF,
+        IncensePhase.PREPARING -> Unit
+
+        IncensePhase.AWAITING_IGNITION -> {
+            val charge = ignitionChargeProgress.coerceIn(0f, 1f)
+            val pulse = 0.65f + 0.35f * sin(timeSec * 2.1f)
+            val dotR = (7.5f + charge * 9.5f) * density
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.55f + charge * 0.42f),
+                        warmEmber.copy(alpha = 0.24f * pulse + charge * 0.46f),
+                        Color.Transparent
+                    ),
+                    center = currentTip,
+                    radius = dotR * 2.2f
+                ),
+                radius = dotR * 2.2f,
+                center = currentTip
+            )
+            if (charge > 0.01f) {
+                val outerR = (38f - 17f * charge) * density
+                drawArc(
+                    color = Color.White.copy(alpha = 0.58f + charge * 0.32f),
+                    startAngle = -90f,
+                    sweepAngle = 360f * charge,
+                    useCenter = false,
+                    topLeft = Offset(currentTip.x - outerR, currentTip.y - outerR),
+                    size = Size(outerR * 2f, outerR * 2f),
+                    style = Stroke(width = 1.6f * density, cap = StrokeCap.Round)
+                )
+            }
+        }
+
+        IncensePhase.BURNING, IncensePhase.COMPLETED -> {
+            val emberIntensity = if (incense.phase == IncensePhase.COMPLETED) {
+                globalAlpha * 0.72f
+            } else {
+                1f
+            }
+            val swayX = sin(timeSec * 2.0f) * 1.4f * density
+            val emberCenter = Offset(currentTip.x + swayX, currentTip.y)
+
+            // Wide tranquil warm ambient pool radiating gently around the ember
+            val poolR = 112f * density * breathe * emberIntensity
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colorStops = arrayOf(
+                        0.0f to warmEmber.copy(alpha = (if (isDark) 0.26f else 0.18f) * emberIntensity),
+                        0.45f to washAccent.copy(alpha = (if (isDark) 0.13f else 0.10f) * emberIntensity),
+                        1.0f to Color.Transparent
+                    ),
+                    center = emberCenter,
+                    radius = poolR
+                ),
+                radius = poolR,
+                center = emberCenter
+            )
+
+            // Crisp soft white-warm glowing ember tip
+            val tipR = 8.0f * density * breathe * (0.65f + 0.35f * emberIntensity)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.96f * emberIntensity),
+                        warmEmber.copy(alpha = 0.80f * emberIntensity),
+                        washAccent.copy(alpha = 0.28f * emberIntensity),
+                        Color.Transparent
+                    ),
+                    center = emberCenter,
+                    radius = tipR * 2.2f
+                ),
+                radius = tipR * 2.2f,
+                center = emberCenter
+            )
+
+            // Single slender curling strand of luminous smoke tinted faintly by the borrowed keepsake
+            smokePath.reset()
+            val smokeHeight = (if (incense.phase == IncensePhase.COMPLETED) 115f else 175f) * density
+            val segments = 14
+            smokePath.moveTo(emberCenter.x, emberCenter.y - 3f * density)
+            for (i in 1..segments) {
+                val frac = i.toFloat() / segments.toFloat()
+                val sy = emberCenter.y - 3f * density - frac * smokeHeight
+                val wave = sin(timeSec * 1.45f - frac * 5.2f) * (5f + frac * 18f) * density +
+                    cos(timeSec * 0.92f - frac * 3.1f) * (2.5f + frac * 8f) * density
+                smokePath.lineTo(emberCenter.x + wave, sy)
+            }
+            drawPath(
+                path = smokePath,
+                brush = Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to Color.White.copy(alpha = 0.42f * emberIntensity),
+                        0.28f to smokeColor.copy(alpha = 0.30f * emberIntensity),
+                        0.72f to smokeColor.copy(alpha = 0.14f * emberIntensity),
+                        1.0f to Color.Transparent
+                    ),
+                    startY = emberCenter.y,
+                    endY = emberCenter.y - smokeHeight
+                ),
+                style = Stroke(width = 2.0f * density, cap = StrokeCap.Round)
+            )
+
+            // 2 subtle rising motes drifting with the smoke
+            for (i in 0 until 2) {
+                val phase = ((timeSec * (0.18f + i * 0.05f)) + i * 0.48f) % 1f
+                val driftX = sin(timeSec * 1.25f - phase * 4.5f + i * 1.7f) * (8f + phase * 18f) * density
+                val my = emberCenter.y - (10f + phase * smokeHeight * 0.85f)
+                val alpha = sin(phase * PI.toFloat()).coerceIn(0f, 1f) * 0.44f * emberIntensity
+                drawCircle(
+                    color = lerp(Color.White, smokeColor, 0.45f).copy(alpha = alpha),
+                    radius = (1.6f + (1f - phase) * 1.1f) * density,
+                    center = Offset(emberCenter.x + driftX, my)
+                )
+            }
+        }
     }
 }
 

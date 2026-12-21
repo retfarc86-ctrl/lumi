@@ -12,6 +12,7 @@ import com.example.data.FavoriteNookProfile
 import com.example.data.GestureTriggerEvent
 import com.example.data.GroundKeepsakeDrop
 import com.example.data.GrowthStage
+import com.example.data.IncenseOfLightState
 import com.example.data.InitiativeBidKind
 import com.example.data.InnerLifeRuntimeState
 import com.example.data.KeepsakeEntry
@@ -109,7 +110,7 @@ class SanctuaryViewModel(
         scope = viewModelScope
     )
 
-    private val environmentCoordinator = SanctuaryEnvironmentCoordinator(
+    private val environmentCoordinator: SanctuaryEnvironmentCoordinator = SanctuaryEnvironmentCoordinator(
         repository = repository,
         currentUserId = currentUserId,
         localPrefs = localPrefs,
@@ -119,10 +120,12 @@ class SanctuaryViewModel(
         currentProfileProvider = { (companionState.value as? UiState.Success)?.data },
         currentTimePhaseProvider = { preferencesCoordinator.currentTimePhase() },
         currentWeatherAmbienceProvider = { preferencesCoordinator.currentWeatherAmbience() },
-        currentWeatherLabelProvider = { preferencesCoordinator.currentWeatherLabel() }
+        currentWeatherLabelProvider = { preferencesCoordinator.currentWeatherLabel() },
+        keepsakesProvider = { (keepsakesState.value as? UiState.Success)?.data ?: emptyList() },
+        innerMoodProvider = { innerLifeCoordinator.innerLifeState.value.mood }
     )
 
-    private val innerLifeCoordinator = InnerLifeCoordinator(
+    private val innerLifeCoordinator: InnerLifeCoordinator = InnerLifeCoordinator(
         localPrefs = localPrefs,
         mindEngine = mindEngine,
         scope = viewModelScope,
@@ -175,6 +178,8 @@ class SanctuaryViewModel(
     val favoriteNook: StateFlow<FavoriteNookProfile> = preferencesCoordinator.favoriteNook
     val groundKeepsake: StateFlow<GroundKeepsakeDrop?> = preferencesCoordinator.groundKeepsake
     val lampActive: StateFlow<Boolean> = environmentCoordinator.lampActive
+    val incenseState: StateFlow<IncenseOfLightState> = environmentCoordinator.incenseState
+    val incenseEffectEvent: StateFlow<IncenseEffectEvent?> = environmentCoordinator.incenseEffectEvent
     val localKeepsakeTimestamps: StateFlow<Map<String, Long>> = environmentCoordinator.localKeepsakeTimestamps
     val innerLifeState: StateFlow<InnerLifeRuntimeState> = innerLifeCoordinator.innerLifeState
     val activeVoiceEmotion: StateFlow<VoiceEmotion?> = voiceAndGestureCoordinator.activeVoiceEmotion
@@ -359,6 +364,7 @@ class SanctuaryViewModel(
     // ---- Preferences, Weather & Lifecycle Delegation ----
 
     fun onSessionResumed() {
+        environmentCoordinator.onSessionResumed()
         innerLifeCoordinator.ingestPendingPeekEyeContact()
         val backgroundedAt = lastBackgroundedInSessionMillis
         if (backgroundedAt > 0L) {
@@ -370,6 +376,7 @@ class SanctuaryViewModel(
 
     fun onSessionBackgrounded() {
         lastBackgroundedInSessionMillis = System.currentTimeMillis()
+        environmentCoordinator.onSessionBackgrounded()
         preferencesCoordinator.onSessionBackgrounded()
     }
 
@@ -391,14 +398,48 @@ class SanctuaryViewModel(
     fun onWakeDisturbed(fromShake: Boolean) =
         innerLifeCoordinator.recordWakeDisturbedIfEligible(fromShake)
 
-    // ---- Environment, Lamp & Keepsakes Delegation ----
+    // ---- Environment, Lamp / Incense of Light & Keepsakes Delegation ----
 
     fun updateDevicePower(isCharging: Boolean, batteryPercent: Int) =
         environmentCoordinator.updateDevicePower(isCharging, batteryPercent)
 
     fun toggleLamp() {
-        setLampActive(!lampActive.value)
+        onToolLampTapped()
     }
+
+    fun onToolLampTapped() {
+        environmentCoordinator.onToolLampTapped(
+            onLampActivated = {
+                innerLifeCoordinator.onLampActivatedQuietPresence()
+                _activeSheet.value = TerrariumSheet.NONE
+            },
+            onLampQuirkTick = { quirk, amount ->
+                innerLifeCoordinator.onAmbientQuirkSignal(quirk, amount)
+            },
+            onLampEpisodicMoment = { kind, summary, weight, dSerenity, dReserve, quirkHint, quirkGain ->
+                innerLifeCoordinator.recordEpisodicEvent(
+                    kind = kind,
+                    summary = summary,
+                    weight = weight,
+                    dSerenity = dSerenity,
+                    dReserve = dReserve,
+                    quirkHint = quirkHint,
+                    quirkGain = quirkGain
+                )
+            }
+        )
+    }
+
+    fun igniteIncense() = environmentCoordinator.igniteIncense()
+
+    fun extinguishIncense() = environmentCoordinator.extinguishIncense()
+
+    fun cancelIncenseIfPreBurn() = environmentCoordinator.cancelIncenseIfPreBurn()
+
+    fun swapIncenseKeepsake() = environmentCoordinator.swapIncenseKeepsake()
+
+    fun consumeIncenseEffectEvent(eventId: Long) =
+        environmentCoordinator.consumeIncenseEffectEvent(eventId)
 
     fun setLampActive(active: Boolean) {
         environmentCoordinator.setLampActive(

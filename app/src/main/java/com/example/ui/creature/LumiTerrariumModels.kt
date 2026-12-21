@@ -12,6 +12,7 @@ import com.example.data.FocusTimerUiState
 import com.example.data.GestureTriggerEvent
 import com.example.data.GroundKeepsakeDrop
 import com.example.data.GrowthStage
+import com.example.data.IncenseOfLightState
 import com.example.data.InitiativeBidKind
 import com.example.data.InkDissolvePulse
 import com.example.data.InnerLifeRuntimeState
@@ -32,6 +33,7 @@ import com.example.sensory.DeviceSensorState
 import com.example.sensory.LiveWeatherSnapshot
 import com.example.sensory.LunarPhaseInfo
 import com.example.sensory.computeLunarPhase
+import com.example.viewmodel.IncenseEffectEvent
 import com.example.viewmodel.PendingTreatEvent
 
 internal enum class AutonomousBehavior {
@@ -67,7 +69,7 @@ data class LumiTerrariumAppearance(
 )
 
 /**
- * Circadian sky, weather, room sensors, lamp, and rhythm environment state.
+ * Circadian sky, weather, room sensors, lamp/incense, and rhythm environment state.
  */
 @Immutable
 data class LumiTerrariumEnvironment(
@@ -78,6 +80,7 @@ data class LumiTerrariumEnvironment(
     val lunarPhase: LunarPhaseInfo = computeLunarPhase(),
     val deviceState: DeviceSensorState = DeviceSensorState(),
     val lampActive: Boolean = false,
+    val incenseState: IncenseOfLightState = IncenseOfLightState(),
     val isDeskMode: Boolean = false,
     val rhythmTab: CompanionRhythmTab = CompanionRhythmTab.CLOCK,
     val focusTimerState: FocusTimerUiState = FocusTimerUiState(),
@@ -105,6 +108,7 @@ data class LumiTerrariumSession(
     val evolutionCelebrationStage: GrowthStage? = null,
     val inkDissolvePulse: InkDissolvePulse? = null,
     val groundKeepsake: GroundKeepsakeDrop? = null,
+    val incenseEffectEvent: IncenseEffectEvent? = null,
     val livingHabits: LivingHabitProfile = LivingHabitProfile(),
     val favoriteNook: FavoriteNookProfile = FavoriteNookProfile(),
     val innerLifeState: InnerLifeRuntimeState = InnerLifeRuntimeState()
@@ -124,6 +128,9 @@ class LumiTerrariumCallbacks(
     val onCanvasInteracted: () -> Unit = {},
     val onCancelVoiceListen: () -> Unit = {},
     val onCollectKeepsake: (GroundKeepsakeDrop) -> Unit = {},
+    val onIgniteIncense: () -> Unit = {},
+    val onExtinguishIncense: () -> Unit = {},
+    val onSwapIncenseKeepsake: () -> Unit = {},
     val onRecordTactileNook: (Float, Float, TactileHabitKind) -> Unit = { _, _, _ -> },
     val onNotifyUserTouchPulse: () -> Unit = {},
     val onNotifyGlassKnock: () -> Unit = {},
@@ -143,6 +150,10 @@ internal data class LumiTerrariumThresholds(
     val bodyTapSlopPx: Float,
     val keepsakeHitRadiusPx: Float,
     val bubbleHitRadiusPx: Float,
+    val incenseIgniteHitRadiusPx: Float,
+    val incenseExtinguishHitRadiusPx: Float,
+    val incenseKeepsakeHitRadiusPx: Float,
+    val incenseHoldSlopPx: Float,
     val keepsakeFloorOffsetPx: Float,
     val keepsakeTapSlopPx: Float,
     val dotTargetInsetPx: Float,
@@ -157,6 +168,10 @@ internal data class LumiTerrariumThresholds(
                 bodyTapSlopPx = 14.dp.toPx(),
                 keepsakeHitRadiusPx = 48.dp.toPx(),
                 bubbleHitRadiusPx = 46.dp.toPx(),
+                incenseIgniteHitRadiusPx = 46.dp.toPx(),
+                incenseExtinguishHitRadiusPx = 44.dp.toPx(),
+                incenseKeepsakeHitRadiusPx = 40.dp.toPx(),
+                incenseHoldSlopPx = 28.dp.toPx(),
                 keepsakeFloorOffsetPx = 14.dp.toPx(),
                 keepsakeTapSlopPx = 36.dp.toPx(),
                 dotTargetInsetPx = 38.dp.toPx(),
