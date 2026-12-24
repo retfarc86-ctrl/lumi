@@ -14,6 +14,7 @@ import com.example.data.selectWeightedIncenseKeepsake
 import com.example.sensory.AcousticAsset
 import com.example.sensory.SensoryFeedbackEngine
 import com.example.sensory.SoundCue
+import com.example.ui.creature.TerrariumHabitatState
 import com.example.ui.creature.resolveKeepsakeColorPalette
 import com.example.ui.sanctuary.KeepsakeShelfGlissandoController
 import com.example.ui.sanctuary.LampIdleStage
@@ -302,5 +303,38 @@ class IncenseAndShelfLogicTest {
         val complete = SensoryFeedbackEngine.resolveCueRecipe(SoundCue.INCENSE_COMPLETE)
         assertEquals(1, complete.size)
         assertEquals(AcousticAsset.MARIMBA_WARM_LOW, complete.single().asset)
+    }
+
+    @Test
+    fun incenseGeometry_slantsUpperRightAndShrinksCollinearlyTowardDish() {
+        val habitat = TerrariumHabitatState()
+        val width = 1080f
+        val height = 2400f
+        val floorY = height * 0.73f
+        val density = 3f
+
+        val base = habitat.incenseBasePosition(width, height, floorY, density)
+        val fullTop = habitat.incenseFullTopPosition(width, height, floorY, density)
+        val tipStart = habitat.incenseTipPosition(width, height, floorY, density, progress = 0f)
+        val tipMid = habitat.incenseTipPosition(width, height, floorY, density, progress = 0.5f)
+        val tipLate = habitat.incenseTipPosition(width, height, floorY, density, progress = 0.9f)
+        val keepsakePos = habitat.incenseKeepsakePosition(width, height, floorY, density)
+
+        assertEquals(fullTop.x, tipStart.x, 0.01f)
+        assertEquals(fullTop.y, tipStart.y, 0.01f)
+        // Upper-right slant
+        assertTrue("Expected tipStart.x (${tipStart.x}) > base.x (${base.x})", tipStart.x > base.x)
+        assertTrue("Expected tipStart.y (${tipStart.y}) < base.y (${base.y})", tipStart.y < base.y)
+        // Midpoint lies halfway between base and full tip
+        assertEquals((base.x + tipStart.x) * 0.5f, tipMid.x, 0.05f)
+        assertEquals((base.y + tipStart.y) * 0.5f, tipMid.y, 0.05f)
+        // Progress moves tip down-left toward dish base
+        assertTrue(tipMid.x < tipStart.x && tipLate.x < tipMid.x && tipLate.x > base.x)
+        assertTrue(tipMid.y > tipStart.y && tipLate.y > tipMid.y && tipLate.y < base.y)
+        // Borrowed keepsake stays well right of the left floor-drop safe zone (normX <= 0.34f)
+        assertTrue(
+            "Expected keepsakePos.x (${keepsakePos.x}) > floorDropMax (${width * 0.34f})",
+            keepsakePos.x > width * 0.34f
+        )
     }
 }

@@ -510,7 +510,7 @@ internal class LumiTerrariumState(
             IncenseTransitionEvent.PLANTED -> {
                 squashX = 1.12f
                 squashY = 0.89f
-                spawnRipple(base, 54f * d, Color(0xFFFFE5A8), 0.36f)
+                spawnRipple(base, 72f * d, Color(0xFFFFE5A8), 0.36f)
                 spawnSymbols(base, 4, Color(0xFFFFE5A8), ParticleShape.SPARKLE, upwardDrift = 28f)
             }
             IncenseTransitionEvent.IGNITED -> {
@@ -519,13 +519,13 @@ internal class LumiTerrariumState(
                 incenseIgniteFloorRippleTimer = 1.6f
                 incenseKeepsakeGlowTimer = 1.2f
                 triggerVocalPulse(0.28f)
-                spawnRipple(tip, 68f * d, Color(0xFFFFE5A8), 0.48f)
+                spawnRipple(tip, 92f * d, Color(0xFFFFE5A8), 0.48f)
                 spawnSymbols(tip, 6, accent, ParticleShape.SPARKLE, upwardDrift = 52f)
             }
             IncenseTransitionEvent.EXTINGUISHED -> {
                 incenseIgniteFloorRippleTimer = 0f
                 spawnSymbols(tip, 9, keepsakePalette?.halo ?: appearance.auraColor.haloGlow, ParticleShape.DOT, upwardDrift = 58f)
-                spawnRipple(tip, 44f * d, Color.White.copy(alpha = 0.8f), 0.28f)
+                spawnRipple(tip, 62f * d, Color.White.copy(alpha = 0.8f), 0.28f)
             }
             IncenseTransitionEvent.COMPLETED -> {
                 autoBehavior = AutonomousBehavior.STRETCH
