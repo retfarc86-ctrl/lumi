@@ -109,6 +109,24 @@ jobs:
       - name: Ensure gradlew is executable
         run: chmod +x gradlew
 
+      - name: Run Unit Tests
+        run: |
+          set +e
+          ./gradlew :app:testDebugUnitTest --stacktrace --console=plain 2>&1 | tee gradle-test.log
+          EXIT_CODE=${PIPESTATUS[0]}
+          set -e
+          if [ "${EXIT_CODE}" -ne 0 ]; then
+            {
+              echo "### Unit Test Error Details"
+              echo '```text'
+              grep -E '^(FAILURE:|> |e: |Caused by:|Execution failed|.*FAILED)' gradle-test.log | tail -n 60 || tail -n 60 gradle-test.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            FIRST_ERR="$(grep -m 1 -E '^(> |e: |Caused by:|.*FAILED)' gradle-test.log || tail -n 1 gradle-test.log)"
+            echo "::error::${FIRST_ERR}"
+            exit "${EXIT_CODE}"
+          fi
+
       - name: Build Debug APK
         run: |
           set +e

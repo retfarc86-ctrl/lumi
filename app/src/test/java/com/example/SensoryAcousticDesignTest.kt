@@ -19,7 +19,7 @@ import org.junit.Test
  * - 7-material Keepsake assignment with ±5% deterministic seed individuality
  * - Perceptual volume scaling & 65% night/lamp environment attenuation
  */
-class ExampleUnitTest {
+class SensoryAcousticDesignTest {
 
     @Test
     fun subtractedPhysicalCues_resolveToSilence() {

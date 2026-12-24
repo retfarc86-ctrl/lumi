@@ -1,7 +1,6 @@
 *.iml
 .gradle
 .kotlin
-/local.properties
 /.idea/caches
 /.idea/libraries
 /.idea/modules.xml
@@ -15,9 +14,17 @@
 .cxx
 local.properties
 .env
-debug.keystore
+.env.*
+!.env.example
+google-services.json
+app/google-services.json
+*.jks
+*.keystore
+debug.keystore.base64
 my-upload-key.jks
 .build-outputs/
 .android-preview/
 *-debug.log
+gradle-build.log
+gradle-test.log
 public/assets/aistudio/
