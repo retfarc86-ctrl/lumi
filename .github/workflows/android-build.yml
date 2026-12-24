@@ -145,13 +145,15 @@ jobs:
             exit "${EXIT_CODE}"
           fi
 
-      - name: Upload Debug APK artifact
-        uses: actions/upload-artifact@v6
-        with:
-          name: Lumi-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-          retention-days: 14
+      # Public 公開期間中は Firebase 設定入り APK の外部ダウンロードを防ぐため一時的に無効化。
+      # Private に戻したあと以下のコメントを外すと Lumi-debug-apk のアップロードが復活します。
+      # - name: Upload Debug APK artifact
+      #   uses: actions/upload-artifact@v6
+      #   with:
+      #     name: Lumi-debug-apk
+      #     path: app/build/outputs/apk/debug/*.apk
+      #     if-no-files-found: error
+      #     retention-days: 14
 
   build-release:
     name: Build Signed Release APK & AAB

@@ -138,10 +138,18 @@ Firestore セキュリティルール（`firestore.rules`）は、Firestore Emul
 
 ## クレジット
 
-同梱フォント（`app/src/main/res/font/`）:
+### 同梱フォント（`app/src/main/res/font/`）
 
 - **M PLUS Rounded 1c**（SIL Open Font License 1.1）
 - **Quicksand**（SIL Open Font License 1.1）
+
+### 同梱音源の元素材（`app/src/main/res/raw/`）
+
+一部の効果音 WAV は、以下の自由利用可能な実録音サンプルを加工・トリミングして作成しています。
+
+- **University of Iowa Electronic Music Studios — Musical Instrument Samples (MIS) / Marimba**（Lawrence Fritts / [theremin.music.uiowa.edu/MIS.html](https://theremin.music.uiowa.edu/MIS.html)）— 制限なくあらゆるプロジェクトで利用可能（`lumi_marimba_warm_low.wav`, `lumi_marimba_warm_mid.wav`, `lumi_wood_pop.wav`）
+- **VSCO 2 CE - Keys - Upright Piano** by `sgossner` / Versilian Studios（[Freesound Pack #21055](https://freesound.org/people/sgossner/packs/21055/)）— Creative Commons 0（CC0 1.0）（`lumi_tap_bright.wav`, `lumi_tap_soft.wav`）
+- **Water (`Water drop 1.wav`)** by `deleted_user_2104797`（[Freesound Pack #10339](https://freesound.org/people/deleted_user_2104797/packs/10339/)）— Creative Commons 0（CC0 1.0）（`lumi_water_drop.wav`）
 
 ---
 
@@ -149,4 +157,4 @@ Firestore セキュリティルール（`firestore.rules`）は、Firestore Emul
 
 **All Rights Reserved（ライセンス未付与）**
 
-本リポジトリはポートフォリオ・閲覧参考用として公開しているものです。ソースコード・デザイン・独自アセットの無断転載・再配布・改変公開・商用利用はご遠慮ください。
+本リポジトリはポートフォリオ・閲覧参考用として公開しているものです。上記クレジット記載の第三者素材を除き、ソースコード・デザイン・独自アセットの無断転載・再配布・改変公開・商用利用はご遠慮ください。
